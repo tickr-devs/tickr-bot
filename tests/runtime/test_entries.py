@@ -15,6 +15,7 @@ from tickr.api.history import trade_strategy
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
+from tickr.demo.world import cash_account
 from tickr.engine.core import Engine, Fence, Leg
 from tickr.observers.log import DecisionLog
 from tickr.research.records import load_records
@@ -346,70 +347,6 @@ def test_the_window_bottom_must_sit_between_the_stop_and_the_limit(tmp_path):
                                entry_low_price=D("9.75"))
 
 
-class Clock:
-    def __init__(self, at: datetime) -> None:
-        self.at = at
-
-    def __call__(self) -> datetime:
-        return self.at
-
-
-def _round_trip(engine: Engine, broker: FakeBroker, clock: Clock, symbol: str,
-                opened: datetime, closed: datetime, exit_price: str) -> str:
-    """Open, fill and close one trade (10 shares bought at 10.05) through the fake broker."""
-    clock.at = opened
-    trade_id = engine.open_trade(symbol, D(10), D("10.10"), D("9.75"), D("3.50"))
-    broker.fill(engine.orders(trade_id)[0].client_order_id, D(10), D("10.05"))
-    for _ in range(3):
-        engine.step()
-    (stop,) = [o for o in engine.orders(trade_id) if o.leg is Leg.STOP and o.live]
-    clock.at = closed
-    broker.fill(stop.client_order_id, D(10), D(exit_price))
-    for _ in range(3):
-        engine.step()
-    assert not engine.trades(), "the trade should be closed"
-    return trade_id
-
-
-def test_cooldown_is_built_from_the_store_across_a_restart(tmp_path):
-    def at(day: int, hh: int, mm: int) -> datetime:
-        return datetime(2026, 11, day, hh, mm, tzinfo=NEW_YORK)
-
-    clock = Clock(at(13, 11, 0))
-    broker = FakeBroker(funds=FUNDS)
-    path = tmp_path / "db.sqlite3"
-    store = Store.open(path, busy_timeout_seconds=0, now=clock)
-    engine = Engine(store, broker, CFG, "run00001", lambda: GateResult(True, "t"))
-    engine.recover()
-    # Yesterday (Friday) ABC lost: another New York day, no pause today.
-    _round_trip(engine, broker, clock, "ABC", at(13, 11, 0), at(13, 11, 5), "9.75")
-    # Today: ABC won at 10:10 (no pause), ABC lost at 10:41, XYZ won.
-    _round_trip(engine, broker, clock, "ABC", at(16, 10, 0), at(16, 10, 10), "10.50")
-    _round_trip(engine, broker, clock, "ABC", at(16, 10, 30), at(16, 10, 41), "9.75")
-    _round_trip(engine, broker, clock, "XYZ", at(16, 10, 45), at(16, 10, 50), "10.50")
-    store.close()
-
-    # Restart: a new store connection, engine and desk read the same database.
-    clock.at = at(16, 11, 0)
-    store = Store.open(path, busy_timeout_seconds=0, now=clock)
-    engine = Engine(store, broker, CFG, "run00002", lambda: GateResult(True, "t"))
-    engine.recover()
-    desk = EntryDesk(engine, CFG, calendar=CALENDAR, last_broker_read_at=clock,
-                     log=DecisionLog(tmp_path / "decisions"))
-    assert desk._inputs(decision(), quote(), clock.at).symbol_last_loss_at == at(16, 10, 41)
-    assert desk._inputs(decision(symbol="XYZ"), quote(), clock.at).symbol_last_loss_at is None
-
-    def decide(now: datetime):
-        clock.at = now
-        q = Quote("ABC", D("10.04"), D("10.05"), D(100), D(100), now, now)
-        return desk.on_decision(decision(), bar_start=now - timedelta(minutes=1), quote=q,
-                                now=now)
-
-    # The 30-minute pause after the 10:41 loss ends at 11:11 exactly.
-    assert decide(at(16, 11, 10)).refusal_cause.startswith("SYMBOL_COOLDOWN")
-    assert decide(at(16, 11, 11)).admission == "taken"
-
-
 # --- manual trades are ignored: one rule for admission and the guard ------
 
 
@@ -519,18 +456,33 @@ def test_a_percent_limit_reads_the_equity_and_refuses_when_it_is_unknown(tmp_pat
     assert desk2.admission == "taken", desk2.refusal_cause
 
 
-def test_the_collar_blocks_entries_only(tmp_path):
-    """Price collar on (backlog T10) with no references: an ENTER is refused and sends nothing;
-    an EXIT of an open trade still goes out, and nothing about its stop changes."""
+def test_an_entry_is_sized_into_the_percent_limits_admission_checks(tmp_path):
+    """The desk's config in force carries the dollar amounts of the latest equity; its admission
+    limits stay the percents."""
+    desk = Desk(tmp_path, FakeBroker(funds=cash_account(D(10_000))))
+    risk = replace(CFG.risk, planned_loss_percent=D("0.1"), position_notional_cap_percent=D(1))
+    desk.desk.adopt(risk, None)
+    assert desk.desk.in_force.risk == risk  # no equity yet: nothing to count from
+    desk.desk.refresh_equity(NOW)
+    sized = desk.desk.in_force.risk
+    equity = desk.desk.equity().usd
+    assert equity is not None
+    assert (sized.planned_loss_usd, sized.position_notional_cap_usd) == (
+        equity / 1000, equity / 100)
+    assert sized.max_daily_loss_usd == CFG.risk.max_daily_loss_usd  # its percent is off
+    assert desk.desk.limits.planned_loss_usd == CFG.risk.planned_loss_usd
+    desk.desk.refresh_equity(NOW)
+    assert desk.broker.balance_reads == 1  # one read per age
+    over = desk.decide(decision(quantity=D(100)))
+    assert over.admission == "refused"
+    fits = desk.decide(decision(quantity=sized.position_notional_cap_usd // D("10.10")))
+    assert fits.admission == "taken", fits.refusal_cause
+
+
+def test_with_every_percent_off_no_equity_is_read_for_sizing(tmp_path):
     desk = Desk(tmp_path)
-    desk.desk.limits = replace(desk.desk.limits, collar_bar_ratio=D("0.01"),
-                               collar_quote_ratio=D("0.01"))
-    refused = desk.decide(decision())
-    assert refused.refusal_cause == "PRICE_COLLAR_UNKNOWN: no last completed bar"
-    assert desk.broker.sent == [] and desk.engine.trades() == []
-    trade = desk.engine.open_trade("ABC", D(1), D(10), D(9), D(1))
-    assert desk.decide(decision(Verdict.EXIT)).admission == "not_applicable"
-    assert desk.engine.trade(trade).exit_requested == "strategy-exit"
+    desk.desk.refresh_equity(NOW)
+    assert desk.broker.balance_reads == 0 and desk.desk.in_force.risk == CFG.risk
 
 
 def test_a_post_market_entry_is_cancelled_at_its_own_window_last_entry(tmp_path):

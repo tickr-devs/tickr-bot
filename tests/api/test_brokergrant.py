@@ -17,7 +17,7 @@ NOW = datetime(2026, 11, 30, 15, 0, tzinfo=UTC)
 IAT = int(NOW.timestamp())
 RULES = Rules(issuer="https://tickr.bot", audience="https://api.tickr.bot/broker",
               owners=frozenset({"1"}), environments=frozenset({"sandbox", "production"}),
-              max_lifetime_seconds=60, clock_skew_seconds=5)
+              max_lifetime_seconds=60, max_read_lifetime_seconds=720, clock_skew_seconds=5)
 PRIVATE = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 KEY = signin.load_key(PRIVATE.public_key().public_bytes(
     serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode())
@@ -134,3 +134,12 @@ def test_a_sign_in_grant_is_never_a_broker_grant_and_back():
 def test_the_used_grant_digest_is_the_sign_in_one():
     assert brokergrant.jti_digest("g-1") == signin.jti_digest("g-1")
     assert "g-1" not in brokergrant.jti_digest("g-1")
+
+
+def test_only_a_read_may_live_as_long_as_a_change_takes():
+    longest = RULES.max_read_lifetime_seconds
+    assert _check(_claims("read", exp=IAT + longest), Action.READ).action is Action.READ
+    with pytest.raises(BrokerGrantRefused):
+        _check(_claims("read", exp=IAT + longest + 1), Action.READ)
+    with pytest.raises(BrokerGrantRefused):
+        _check(_claims("create", exp=IAT + longest))

@@ -35,6 +35,13 @@
 # start. With it such an early start is refused, and the units (After= tickr-secrets.service)
 # start those services once the file exists. ops/auth/compose.yaml does the same.
 
+# Broker keys entered on the site (docs/broker-keys.md): the credentials worker's folders, at the
+# same path on the host and in the containers ([broker_keys] in bot.toml). TICKR_KEYS_OFF is true
+# while no environment names a credential_state_file: Docker may then make a missing folder, owned
+# by root, and nothing reads it. Once keys are entered on the site it is false: a missing folder
+# refuses the start, and deploy-server.sh refuses one Docker made before. The API gets the socket and the key state only, never the key or
+# the bot's report.
+
 # Project name: the host units (tickr-bot-restart.service passes -p tickr) and a person typing
 # compose commands act on the same containers, whatever folder compose runs from.
 name: tickr
@@ -94,12 +101,60 @@ x-with-env: &with-env
     - type: bind
       source: ${TICKR_DATA_HOST:?run render-systemd and load its limits.env}
       target: /app/data
-    # Production only: the owner authorization file read by trading_gate(), for example
-    # ([environments.production] authorization_file = "authorization/production.toml"):
-    # - type: bind
-    #   source: /absolute/path/to/authorization
-    #   target: /app/authorization
-    #   read_only: true
+
+# Jobs that trade or watch the account (preflight, bot, watchdog): the same, and the broker key the
+# credentials worker handed over, loaded by the entrypoint after the env file, with the folder
+# the bot writes its report of that key to.
+x-with-key: &with-key
+  environment:
+    TICKR_ENV_FILE: /run/tickr/env
+    TICKR_KEY_FILES: ${TICKR_KEY_FILES?run render-systemd and load its limits.env}
+    TICKR_KEY_NAMES: ${TICKR_KEY_NAMES?run render-systemd and load its limits.env}
+  volumes:
+    - type: bind
+      source: ${TICKR_CONFIG_HOST:?absolute path of bot.toml}
+      target: /app/config/bot.toml
+      read_only: true
+      bind:
+        create_host_path: false  # see "Missing host files" above
+    - type: bind
+      source: ${TICKR_ENV_FILE_HOST:?absolute path of the env file}
+      target: /run/tickr/env
+      read_only: true
+      bind:
+        create_host_path: false  # see "Missing host files" above
+    # The data folder ([run] data_dir): the host folder TICKR_DATA_HOST (the server's data disk,
+    # /srv/tickr/data), written by render-systemd into limits.env. A host folder, not a Docker
+    # volume, so host units (tickr-bot-restart.path) see the same files as the containers.
+    - type: bind
+      source: ${TICKR_DATA_HOST:?run render-systemd and load its limits.env}
+      target: /app/data
+    - type: bind
+      source: ${TICKR_KEYS_STATE:?run render-systemd and load its limits.env}
+      target: ${TICKR_KEYS_STATE:?run render-systemd and load its limits.env}
+      read_only: true
+      bind:
+        create_host_path: ${TICKR_KEYS_OFF:?run render-systemd and load its limits.env}  # see "Broker keys" above
+    - type: bind
+      source: ${TICKR_KEYS_HANDOVER:?run render-systemd and load its limits.env}
+      target: ${TICKR_KEYS_HANDOVER:?run render-systemd and load its limits.env}
+      read_only: true
+      bind:
+        create_host_path: ${TICKR_KEYS_OFF:?run render-systemd and load its limits.env}  # see "Broker keys" above
+    - type: bind
+      source: ${TICKR_KEYS_REPORT:?run render-systemd and load its limits.env}
+      target: ${TICKR_KEYS_REPORT:?run render-systemd and load its limits.env}
+      bind:
+        create_host_path: ${TICKR_KEYS_OFF:?run render-systemd and load its limits.env}  # see "Broker keys" above
+    # The owner authorizations ([environments.*] authorization_file), read by trading_gate() and
+    # written only by `tickr authorize-environment` (docs/deploy-server.md). Docker makes a missing
+    # folder, owned by root and empty: no record, and the gate stays closed.
+    - type: bind
+      source: ${TICKR_AUTHORIZATION_HOST:?run render-systemd and load its limits.env}
+      target: /app/authorization
+      read_only: true
+      bind:
+        create_host_path: true
 
 services:
   # The API is internet-facing: it gets no env file and no credential, and every environment's
@@ -136,6 +191,26 @@ services:
         read_only: true
         bind:
           create_host_path: false  # a missing folder refuses the start, never made root-owned
+      # The credentials worker's socket folder and the key state, read-only.
+      - type: bind
+        source: ${TICKR_KEYS_SOCKET:?run render-systemd and load its limits.env}
+        target: ${TICKR_KEYS_SOCKET:?run render-systemd and load its limits.env}
+        read_only: true
+        bind:
+          create_host_path: ${TICKR_KEYS_OFF:?run render-systemd and load its limits.env}  # see "Broker keys" above
+      - type: bind
+        source: ${TICKR_KEYS_STATE:?run render-systemd and load its limits.env}
+        target: ${TICKR_KEYS_STATE:?run render-systemd and load its limits.env}
+        read_only: true
+        bind:
+          create_host_path: ${TICKR_KEYS_OFF:?run render-systemd and load its limits.env}  # see "Broker keys" above
+      # The owner authorizations, read-only: GET /readiness shows the record of each environment.
+      - type: bind
+        source: ${TICKR_AUTHORIZATION_HOST:?run render-systemd and load its limits.env}
+        target: /app/authorization
+        read_only: true
+        bind:
+          create_host_path: true
     restart: unless-stopped
     # Memory cap = [runtime] api_memory_limit_mb in bot.toml, through the rendered limits.env: an
     # API that outgrows it is killed inside its own cgroup and restarted, never the bot or the
@@ -177,7 +252,7 @@ services:
           create_host_path: false  # see "Missing host files" above
 
   preflight:
-    <<: [*with-env, *tickr]
+    <<: [*with-key, *tickr]
     profiles: ["jobs"]
     command: ["python", "-m", "tickr.runtime", "--config", "/app/config/bot.toml",
               "preflight"]
@@ -205,7 +280,7 @@ services:
     restart: "no"
 
   bot:
-    <<: [*with-env, *tickr]
+    <<: [*with-key, *tickr]
     profiles: ["jobs"]
     command: ["python", "-m", "tickr.runtime", "--config", "/app/config/bot.toml",
               "run-bot", "--", "python", "-m", "tickr.cli", "--config",
@@ -222,7 +297,7 @@ services:
     pid: host
 
   watchdog:
-    <<: [*with-env, *tickr]
+    <<: [*with-key, *tickr]
     profiles: ["jobs"]
     command: ["python", "-m", "tickr.runtime", "--config", "/app/config/bot.toml",
               "watchdog"]

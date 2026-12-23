@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from tickr.api import signin
 from tickr.api.brokergrant import BrokerGrantRefused, Rules
+from tickr.api.contract import parse_time
 from tickr.broker import keyentry
 from tickr.broker.enrollment import (
     AttemptBook,
@@ -35,7 +36,7 @@ OPENER = Opener(WORKER.private_bytes(serialization.Encoding.PEM,
                                      serialization.NoEncryption()))
 RULES = Rules(issuer="https://tickr.bot", audience="https://api.tickr.bot/broker",
               owners=frozenset({"1"}), environments=frozenset({"paper"}),
-              max_lifetime_seconds=60, clock_skew_seconds=5)
+              max_lifetime_seconds=60, max_read_lifetime_seconds=720, clock_skew_seconds=5)
 
 
 def _b64(data: bytes) -> str:
@@ -77,18 +78,21 @@ class Check:
         return TokenState.APPROVED
 
     def accounts(self) -> list[BrokerAccount]:
-        return [BrokerAccount("ACC-0001-4821", "Margin", True)]
+        return [BrokerAccount("ACC-0001-4821", "5XA14821", "Margin", True)]
+
+    def token(self) -> str:
+        return "TOKEN-1"
 
 
 class Store:
     def __init__(self) -> None:
-        self.kept: dict[int, tuple[str, str]] = {}
+        self.kept: dict[int, tuple[str, str, str | None]] = {}
         self.fails = False
 
-    def put(self, generation, candidate, account_id) -> None:
+    def put(self, generation, candidate, account_id, token) -> None:
         if self.fails:
             raise OSError(f"could not write {candidate.app_secret}")
-        self.kept[generation] = (candidate.app_key, account_id)
+        self.kept[generation] = (candidate.app_key, account_id, token)
 
     def keep_only(self, generation) -> None:
         if self.fails:
@@ -134,7 +138,7 @@ def _offered(worker, desk, generation=None):
     assert worker.create(desk.create(envelope, generation), envelope, NOW).state \
         is AttemptState.PENDING
     worker.poll(NOW)
-    view = worker.latest(desk.grant("read"), NOW)
+    view = worker.read(desk.grant("read"), NOW).attempt
     assert view.state is AttemptState.VALID
     return view
 
@@ -146,9 +150,11 @@ def _select(worker, desk, view, generation=None):
 
 def test_a_first_key_is_stored_then_committed_and_waits_for_the_bot(worker, desk, state, store):
     assert _select(worker, desk, _offered(worker, desk)) == 1
-    assert store.kept == {1: (PAIR["app_key"], "ACC-0001-4821")}
+    assert store.kept == {1: (PAIR["app_key"], "ACC-0001-4821", "TOKEN-1")}
     record = state.read()
-    assert (record.owner, record.generation, record.pending) == ("1", 1, "connect")
+    assert (record.owner, record.generation, record.pending) == ("1", 1, "replace")
+    assert (record.key_last4, record.account_label) == (PAIR["app_key"][-4:], "••••4821")
+    assert parse_time(record.changing_since) == NOW
 
 
 def test_a_new_key_leaves_the_old_generation_in_the_store(worker, desk, state, store):
@@ -182,15 +188,15 @@ def test_a_repeated_read_never_asks_the_broker(worker, desk):
     worker.create(desk.create(envelope), envelope, NOW)
     token = desk.grant("read")
     for _ in range(3):
-        assert worker.latest(token, NOW).state is AttemptState.PENDING
+        assert worker.read(token, NOW).attempt.state is AttemptState.PENDING
     worker.poll(NOW)
-    assert worker.latest(token, NOW).state is AttemptState.VALID
+    assert worker.read(token, NOW).attempt.state is AttemptState.VALID
 
 
 def test_the_relay_cannot_swap_the_key(worker, desk):
     with pytest.raises(EnvelopeRefused, match="another envelope"):
         worker.create(desk.create(desk.seal()), desk.seal(), NOW)
-    assert worker.latest(desk.grant("read"), NOW) is None
+    assert worker.read(desk.grant("read"), NOW).attempt is None
 
 
 def test_a_change_under_way_or_an_old_view_starts_nothing(worker, desk, state):
@@ -198,7 +204,7 @@ def test_a_change_under_way_or_an_old_view_starts_nothing(worker, desk, state):
     envelope = desk.seal(1)
     with pytest.raises(EnrollmentRefused, match="changed since"):
         worker.create(desk.create(envelope, 1), envelope, NOW)
-    state.begin("connect", None)
+    state.begin("replace", None, NOW)
     envelope = desk.seal()
     with pytest.raises(EnrollmentRefused, match="under way"):
         worker.create(desk.create(envelope), envelope, NOW)
@@ -224,7 +230,7 @@ def test_a_key_stored_but_not_committed_never_shares_its_number(
         broken.setattr(state, "install", fails)
         with pytest.raises(KeyStateRefused, match="written"):
             _select(worker, desk, view)
-    assert (state.read().pending, state.read().generation) == ("connect", 0)  # entries closed
+    assert (state.read().pending, state.read().generation) == ("replace", 0)  # entries closed
     state.settle()
     assert _select(worker, desk, _offered(worker, desk)) == 2
     assert set(store.kept) == {1, 2}
@@ -242,7 +248,7 @@ def test_a_failed_store_keeps_the_active_key_and_says_nothing_of_the_new_one(
 
 def test_the_worker_takes_grants_for_its_environment_only(worker, desk, state, store):
     with pytest.raises(BrokerGrantRefused, match="environment"):
-        worker.latest(desk.grant("read", environment="other"), NOW)
+        worker.read(desk.grant("read", environment="other"), NOW)
     with pytest.raises(ValueError, match="only"):
         KeyWorker("other", opener=OPENER, grant_key=worker._grant_key, rules=RULES,
                   book=worker._book, state=state, store=store)
@@ -253,7 +259,7 @@ def _connected(worker, desk):
     assert worker.adopted(1)
 
 
-def _never_asked() -> bool:
+def _never_asked(_change: int) -> bool:
     raise AssertionError("the broker must not be asked")
 
 
@@ -274,7 +280,7 @@ def test_a_removal_at_once_deletes_the_key_when_the_bot_runs_without_it(
     worker.remove(desk.grant("remove", generation=1, mode="now"), NOW)
     record = state.read()
     assert (record.generation, record.account_digest, record.pending) == (0, None, "remove_now")
-    assert worker.latest(desk.grant("read"), NOW) is None  # the key being checked is dropped
+    assert worker.read(desk.grant("read"), NOW).attempt is None  # the key being checked is dropped
     assert not worker.adopted(1)
     assert set(store.kept) == {1}
     assert worker.adopted(0)
@@ -285,10 +291,10 @@ def test_a_removal_when_flat_waits_for_the_broker(worker, desk, state):
     _connected(worker, desk)
     worker.advance_removal(_never_asked)  # no removal is under way
     worker.remove(desk.grant("remove", generation=1, mode="when_flat"), NOW)
-    worker.advance_removal(lambda: False)
+    worker.advance_removal(lambda _change: False)
     assert (state.read().generation, state.read().pending) == (1, "remove_when_flat")
     assert not worker.adopted(1)  # a restart while it waits does not end it
-    worker.advance_removal(lambda: True)
+    worker.advance_removal(lambda _change: True)
     assert (state.read().generation, state.read().pending) == (0, "remove_when_flat")
     worker.advance_removal(_never_asked)
     assert worker.adopted(0)
@@ -307,7 +313,7 @@ def test_a_waiting_removal_can_be_hastened_but_not_slowed(worker, desk, state):
 
 def test_a_removal_a_crash_interrupted_is_finished(worker, desk, state):
     _connected(worker, desk)
-    state.begin("remove_now", 1)
+    state.begin("remove_now", 1, NOW)
     worker.advance_removal(_never_asked)
     assert (state.read().generation, state.read().pending) == (0, "remove_now")
 
@@ -323,7 +329,7 @@ def test_a_removal_that_does_not_fit_changes_nothing(worker, desk, state, store)
     with pytest.raises(BrokerGrantRefused, match="not for remove"):
         worker.remove(desk.grant("select", generation=1, attempt=view.attempt_id), NOW)
     assert (state.read(), set(store.kept)) == (before, {1})
-    assert worker.latest(desk.grant("read"), NOW).state is AttemptState.VALID
+    assert worker.read(desk.grant("read"), NOW).attempt.state is AttemptState.VALID
 
 
 def test_a_failed_deletion_leaves_the_change_pending_and_is_tried_again(
@@ -340,7 +346,7 @@ def test_a_failed_deletion_leaves_the_change_pending_and_is_tried_again(
 
 def test_a_change_a_crash_interrupted_ends_with_the_key_the_bot_runs(worker, desk, state, store):
     _connected(worker, desk)
-    state.begin("replace", 1)
+    state.begin("replace", 1, NOW)
     store.kept[2] = ("half-made change", "ACC")
     assert worker.adopted(1)
     assert (state.read().generation, state.read().pending, set(store.kept)) == (1, None, {1})
@@ -361,7 +367,7 @@ def test_no_removal_starts_while_a_new_key_waits_for_the_bot(
 def test_a_removal_that_already_took_the_key_out_is_not_hastened(worker, desk, state):
     _connected(worker, desk)
     worker.remove(desk.grant("remove", generation=1, mode="when_flat"), NOW)
-    worker.advance_removal(lambda: True)
+    worker.advance_removal(lambda _change: True)
     before = state.read()
     with pytest.raises(KeyStateRefused, match="changed since"):
         worker.remove(desk.grant("remove", generation=1, mode="now"), NOW)
@@ -377,7 +383,7 @@ def test_a_removal_repeated_after_a_restart_changes_nothing(worker, desk, state,
     with pytest.raises(KeyStateRefused):
         restarted.remove(token, NOW)
     assert state.read() == before
-    worker.advance_removal(lambda: True)
+    worker.advance_removal(lambda _change: True)
     assert worker.adopted(0)
     _select(restarted, desk, _offered(restarted, desk))
     assert restarted.adopted(state.read().generation)

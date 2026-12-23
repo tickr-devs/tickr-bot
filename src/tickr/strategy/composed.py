@@ -15,7 +15,7 @@ The planned loss and notional cap per position are the platform's (`SymbolContex
 config/bot.toml [risk]), never the file's.
 
 Signals are decided on the last bar only, so a signal can fire again after an exit (re-entry);
-the platform's own rules (symbol pause after a loss, slots, daily loss ceiling, last entry
+the platform's own rules (slots, daily loss ceiling, last entry
 time, session flatten) still apply. Unknown blocks, unknown or missing keys and bad values
 raise ValueError, so a strategy.toml that names something this module cannot do is refused at
 load. Adding a block is a code change made once, here; strategies that use it need none.

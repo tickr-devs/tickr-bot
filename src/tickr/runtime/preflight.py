@@ -66,7 +66,6 @@ from tickr.runtime.alerts import (
 )
 from tickr.runtime.jobtimes import PRIVATE_MODE_MASK, check_timings
 from tickr.store import (
-    DATABASE_FILE,
     MIGRATIONS,
     EnvironmentMismatch,
     Store,
@@ -164,6 +163,13 @@ class PreflightResult:
             return True
         return any(not c.passed and c.cause is not PreflightCause.STRATEGY_REFUSED
                    for c in self.checks)
+
+    @property
+    def only_operator_stop(self) -> bool:
+        """True when the operator's stop marker is all that keeps the bot from starting: the
+        operator's own choice, not a failure."""
+        return [c.cause for c in self.checks if not c.passed] == [
+            PreflightCause.STOPPED_BY_OPERATOR]
 
     def journal_body(self) -> dict[str, object]:
         """Also names the config it used (resolved path and full digest) and the data folder
@@ -414,7 +420,7 @@ def _check_stop_marker(cfg: config_module.Config) -> Check:
 
 def _check_database(cfg: config_module.Config) -> Check:
     """Read-only: never creates, migrates or writes the bot's database."""
-    database = cfg.root / cfg.run.data_dir / DATABASE_FILE
+    database = cfg.database
     if not database.exists():
         return Check(CheckName.DATABASE, True, "not created yet")
     try:

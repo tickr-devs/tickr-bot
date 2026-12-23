@@ -12,7 +12,8 @@ On an open market day (half days too: a position after the flatten time is wrong
   `watchdog_before_close_seconds` before the regular close, it reads positions and open orders.
   Any position or any open order (ours or not) alerts `watchdog-not-flat`; a failed read alerts
   `watchdog-cannot-check`. Checks whose time passed before the job started collapse into one
-  check at once.
+  check at once. With broker keys entered on the site (docs/broker-keys.md) an account that looks
+  flat is no answer while the bot last ran with another key: `watchdog-cannot-check` too.
 - every `watchdog_bot_check_seconds` in the regular session until its last check: unless the
   bot looks alive, while the database shows an open trade, it alerts `bot-down-with-open-trade`.
   Alive means BOTH a live pid in the bot's lock file AND a status file (`[api] status_file`,
@@ -44,8 +45,8 @@ On an open market day (half days too: a position after the flatten time is wrong
   started bot cancels every working entry at startup and protects any fill. Same refusals
   (operator stop marker, unreadable record, wrong day) and alerts. That run takes no new entry:
   at startup the bot reads this record and, when it is today's, sets the `watchdog-started`
-  fence, which only the operator clears (runtime/service.py), so a bot started unattended
-  still never opens a trade on its own. After an early restart, a later not-flat check alerts
+  fence, which clears once the broker shows no working entry and every position protected
+  (`Engine._settle_fences`). After an early restart, a later not-flat check alerts
   `watchdog-not-flat` (the "after a restart" rule above reads the flatten restart record only).
 At every hour, every day (the `Sentinel`, every `watchdog_bot_check_seconds`; the job runs
 continuously: its timer starts it at `watchdog_start_local`):
@@ -59,6 +60,12 @@ continuously: its timer starts it at `watchdog_start_local`):
 - free space on the data disk below `[runtime] disk_warn_free_mb` alerts `disk-low` once, and
   once more below `min_free_disk_mb` (where preflight refuses to start the bot); back above the
   warning level re-arms it.
+- once a day with a session, from `[runtime] operator_hold_reminder_local` (New York time), while
+  the operator's stop marker, their entry-stop fence or the bot's stops-refused fence set before
+  that time is in force: one `operator-hold` reminder. It only reads them; none is ever cleared
+  here.
+- another broker key was handed over: it ends to be started again with that one
+  (`Sentinel.broker_key`).
 - every alert the API raises (`RELAYED_KINDS`: a device signed in or out, sign-ins refused by
   tickr-auth's authority, an address blocked after failed sign-ins, a command that raises risk, a
   credential the API must not hold) is relayed to Telegram and push: the API holds no credential
@@ -93,11 +100,19 @@ from typing import Any, Protocol
 from tickr.api import authlimit, contract
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import NEW_YORK, CalendarCause, CalendarRefused, MarketDay, SessionCalendar
-from tickr.config import Config
-from tickr.engine.core import HANDED_WATCH_ENDED, WINDOW_HANDED_OVER, Leg, SendState, TradeState
+from tickr.config import Config, environment_moved
+from tickr.engine.core import (
+    HANDED_WATCH_ENDED,
+    WINDOW_HANDED_OVER,
+    Fence,
+    Leg,
+    SendState,
+    TradeState,
+    live_orders_in,
+)
 from tickr.lock import recorded_holder
 from tickr.risk.timers import TradingWindow, WindowKind, trading_windows, window_at
-from tickr.runtime import stopmarker
+from tickr.runtime import jobtimes, key_change, stopmarker
 from tickr.runtime.alerts import Alerter, AlertKind, AlertOutcome, feed_path
 from tickr.store import Store
 from tickr.types import OrderDetail, OrderState, Position
@@ -112,8 +127,14 @@ JOURNAL_FAILED = "watchdog-journal-failed"
 CHANNEL_REFUSED = "watchdog-alert-channel-refused"
 DISK = "watchdog-disk"
 STATE_FAILED = "watchdog-state-failed"
+HOLD_UNREADABLE = "watchdog-hold-unreadable"  # the fences that hold entries could not be read
+HOLD_REMINDED = "hold_reminded"  # state-file field: the New York day last reminded of a hold
 UNCLEAN_END = "watchdog-unclean-end"  # the previous run ended without a stop signal
 STOPPED = "watchdog-stopped"  # this run ended on a stop signal
+KEY_ENDED_FOR = "key_ended_for"  # state-file field: environment and key a run ended for
+KEY_NOT_LOADED = "key_not_loaded"  # state-file field: the same of a key alerted as not loaded
+KEY_MOVED = "watchdog-key-moved"  # this run ended to be started again with another broker key
+ENVIRONMENT_MOVED = "watchdog-environment-moved"  # likewise, in the environment the bot moved to
 RUN_MARKER_FAILED = "watchdog-run-marker-failed"
 LOGGED_AT = "logged_at"  # journal field: when the line was written (UTC)
 UNCLEAN_END_FIELD = "unclean_end"  # state-file field: the New York day last alerted
@@ -228,6 +249,37 @@ def open_trades(database: Path) -> int:
     finally:
         store.close()
     return int(rows[0]["n"])
+
+
+def held(database: Path) -> bool:
+    """Whether the bot's database shows an open trade or a live order, read-only. One that cannot
+    be read counts as held: unknown is never "nothing"."""
+    try:
+        if open_trades(database):
+            return True
+        if not database.exists():
+            return False
+        store = Store.open_readonly(database)
+        try:
+            return bool(live_orders_in(store))
+        finally:
+            store.close()
+    except sqlite3.Error:
+        return True
+
+
+def entry_holds(database: Path) -> dict[Fence, datetime]:
+    """The fences that hold entries until the operator allows them again, each with when it was
+    set, read-only; empty when none is set or the database was never created."""
+    if not database.exists():
+        return {}
+    store = Store.open_readonly(database)
+    try:
+        rows = store.query("SELECT name, set_at_epoch FROM fences WHERE name IN (?, ?)",
+                           (Fence.ENTRY_STOP.value, Fence.STOPS_REFUSED.value))
+    finally:
+        store.close()
+    return {Fence(row["name"]): datetime.fromtimestamp(row["set_at_epoch"], UTC) for row in rows}
 
 
 def open_trade_windows(database: Path) -> list[tuple[WindowKind, bool]]:
@@ -411,9 +463,23 @@ def _ny(instant: datetime) -> str:
     return instant.astimezone(NEW_YORK).strftime("%H:%M:%S ET")
 
 
+def _since(at: datetime | None) -> str:
+    """" since Tue Dec 22 15:10 ET", or nothing when the time is unknown."""
+    return "" if at is None else at.astimezone(NEW_YORK).strftime(" since %a %b %d %H:%M ET")
+
+
 def _cause(exc: Exception) -> str:
     # Adapter errors carry names and causes only; anything else is reported by type alone.
     return f"{type(exc).__name__}: {exc}" if isinstance(exc, BrokerError) else type(exc).__name__
+
+
+class Moved(Exception):
+    """A start now would load another broker key or another environment than this process has:
+    end, so the next start loads it. `kind`: the journal record that says which."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
 
 
 class Sentinel:
@@ -437,6 +503,7 @@ class Sentinel:
         self._state_path = data_dir / config.runtime.watchdog_state_file
         self._state = self._load_state()
         self._candidate: str | None = None  # a bot finding seen once, alerted if seen again
+        self._hold_checked: str | None = None  # the New York day whose hold check is done
         self.alerted = False
 
     # --- the alert state that survives a relaunch -----------------------------------------
@@ -454,14 +521,17 @@ class Sentinel:
             self.journal.write(STATE_FAILED, {"read": type(exc).__name__})
             return {}
 
-    def _remember(self, key: str, value: Any) -> None:
+    def _remember(self, key: str, value: Any) -> bool:
+        """False when the value could not be written, so a relaunch would not know it."""
         if self._state.get(key) == value:
-            return
+            return True
         self._state[key] = value
         try:
             contract.write_atomic(self._state_path, json.dumps(self._state, sort_keys=True))
         except OSError as exc:
             self.journal.write(STATE_FAILED, {"write": type(exc).__name__})
+            return False
+        return True
 
     def alert(self, kind: AlertKind, text: str, origin: str | None = None) -> None:
         self.alerted = True
@@ -482,7 +552,33 @@ class Sentinel:
     def check(self, now: datetime) -> None:
         self.bot(now)
         self.disk(now)
+        self.operator_hold(now)
         self.relay()
+        self.broker_key(now)
+        if environment_moved(self.config):
+            raise Moved(ENVIRONMENT_MOVED)
+
+    def broker_key(self, now: datetime) -> None:
+        """End (`Moved`) when a start would load another broker key, but follow the bot: while
+        its database shows an open trade or a live order it stays on its key, whose account they
+        are on. A key taken out stays in no process, whatever is held. It ends once for a key: a
+        start that did not load it would not the next time either, so that one alerts and goes on
+        with every check that needs no key. The same when the state file cannot keep that it
+        ended."""
+        if not key_change.key_moved(self.config):
+            self._remember(KEY_ENDED_FOR, None)
+            return
+        handed = key_change.handed_generation(self.config)
+        if handed is None or (handed and held(self.config.database)):
+            return
+        key = f"{self.config.environment_name} {handed}"  # each environment counts its own keys
+        if self._state.get(KEY_ENDED_FOR) != key and self._remember(KEY_ENDED_FOR, key):
+            raise Moved(KEY_MOVED)
+        self.alert_once(KEY_NOT_LOADED, key, AlertKind.WATCHDOG_CANNOT_CHECK,
+                        f"{_ny(now)}: the broker key changed, but the watchdog does not run with "
+                        "the new one and a restart does not help, so it cannot check positions "
+                        "and orders. Its other checks go on. Read watchdog.jsonl and check the "
+                        "watchdog container's TICKR_KEY_FILES")
 
     # --- the API's relayed alerts (RELAYED_KINDS), to Telegram ------------------------------
 
@@ -604,6 +700,53 @@ class Sentinel:
             return
         self.journal.write(BOT_DOWN, {"at": now.isoformat(), "finding": key})
         self.alert_once("bot_down", key, AlertKind.BOT_DOWN, text)
+
+    # --- what holds trading until the operator ends it -------------------------------------
+
+    def operator_hold(self, now: datetime) -> None:
+        """The day's one reminder of what holds trading until the operator ends it, set before the
+        reminder time: their stop, their entry-stop, the bot's own stops-refused. An unreadable
+        database is journaled: a stop is reminded of anyway, saying that the pause and the
+        block could not be read; without a stop it is tried again at the next check."""
+        local = now.astimezone(NEW_YORK)
+        day = local.date().isoformat()
+        at = jobtimes.hold_reminder(self.config.runtime)
+        due = datetime.combine(local.date(), time(at.hour, at.minute), tzinfo=NEW_YORK)
+        if now < due or day in (self._hold_checked, self._state.get(HOLD_REMINDED)):
+            return
+        try:
+            market_day(self.config, now)
+        except CalendarRefused as refused:
+            if refused.cause in CLOSED_CAUSES:
+                self._hold_checked = day
+                return  # no session: nothing would trade anyway
+        parts = []
+        if stopmarker.describe(self.config) is not None:
+            stopped = stopmarker.since(self.config)
+            if stopped is None or stopped < due:
+                parts.append(f"the bot is stopped{_since(stopped)} by your command and stays "
+                             "stopped until you press Start")
+        holds: dict[Fence, datetime] = {}
+        try:
+            holds = entry_holds(self.config.database)
+        except sqlite3.Error as exc:
+            self.journal.write(HOLD_UNREADABLE, {"at": now.isoformat(),
+                                                 "error": type(exc).__name__})
+            if not parts:
+                return
+            parts.append("whether new entries are paused or blocked too could not be read")
+        self._hold_checked = day
+        paused, refused_at = holds.get(Fence.ENTRY_STOP), holds.get(Fence.STOPS_REFUSED)
+        if paused is not None and paused < due:
+            parts.append(f"new entries are paused{_since(paused)} by your command and stay "
+                         "paused until you resume them")
+        if refused_at is not None and refused_at < due:
+            parts.append(f"the bot itself has blocked new entries{_since(refused_at)}, because the "
+                         "stops of several trades in a row were refused or not confirmed: check "
+                         "the broker, then resume entries")
+        if parts:
+            self.alert_once(HOLD_REMINDED, day, AlertKind.OPERATOR_HOLD,
+                            "Reminder: " + "; ".join(parts))
 
     # --- the disk --------------------------------------------------------------------------
 
@@ -766,7 +909,26 @@ class Watchdog:
         self._background_outcomes(flush=True)
         return 1 if self.alerted or (self.sentinel is not None and self.sentinel.alerted) else 0
 
+    def _nothing_to_read(self) -> bool:
+        """No broker key is connected and the bot left no open trade and no live order: there is
+        no account to check."""
+        return key_change.no_key(self.config) and not held(self._database)
+
+    def _another_key(self) -> bool:
+        """The bot's trades may be on another account than the one this process reads: the bot
+        reported another key, or no key while its database shows something held."""
+        if not self.config.environment.credential_state_file:
+            return False
+        bot = key_change.bot_generation(self.config)
+        if bot is None:
+            return held(self._database)
+        return bot != key_change.running_generation(self.config)
+
     def broker_check(self, now: datetime) -> None:
+        if self._nothing_to_read():
+            self.journal.write(CHECK, {"at": now.isoformat(), "broker_read": False,
+                                       "cause": "no broker key is connected"})
+            return
         try:
             if self._reads is None:
                 self._reads = self._connect()
@@ -783,6 +945,15 @@ class Watchdog:
         left = ([f"position {p.symbol} {p.quantity}" for p in positions]
                 + [f"order {o.client_order_id} {o.symbol} {o.side} {o.order_type}"
                    for o in orders])
+        if not left and self._another_key():
+            cause = "the bot last ran with another broker key than the watchdog"
+            self.journal.write(CHECK, {"at": now.isoformat(), "broker_read": False,
+                                       "cause": cause})
+            self.alert(AlertKind.WATCHDOG_CANNOT_CHECK,
+                       f"{_ny(now)}: {cause}, or did not say which, so the account it traded was "
+                       f"not checked. Open the {self.broker_name} app and check positions and "
+                       f"orders yourself: {self._stop_note(now)}")
+            return
         self.journal.write(CHECK, {"at": now.isoformat(), "broker_read": True,
                                    "positions": len(positions), "open_orders": len(orders)})
         if self._restarted_today():
@@ -931,8 +1102,8 @@ class Watchdog:
         else:
             purpose = ("an entry with a rest time may still work at the broker; the bot "
                        "cancels it at startup and protects any fill. New entries stay "
-                       "blocked (fence watchdog-started) until you look and run: tickr "
-                       "clear-fence watchdog-started" if early else
+                       "blocked (fence watchdog-started) until the broker shows no "
+                       "working entry and every position protected" if early else
                        "so it flattens at the flatten time")
             self.alert(AlertKind.WATCHDOG_RESTARTED_BOT,
                        f"the bot was not running ({why}) with {count} open trade(s): the "
@@ -1005,8 +1176,8 @@ class Watchdog:
                        f"the bot was not running ({why}) and {self.broker_name} holds no stop for "
                        f"{count} position(s) in the {window}: the watchdog started the bot job "
                        f"(attempt {len(attempts) + 1} of 2). It watches and exits them; new "
-                       "entries stay blocked (fence watchdog-started) until you run: tickr "
-                       "clear-fence watchdog-started")
+                       "entries stay blocked (fence watchdog-started) until the broker "
+                       "shows every position protected or closed")
         return True
 
     def _after_restart(self, now: datetime, left: list[str]) -> None:

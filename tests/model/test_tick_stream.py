@@ -193,10 +193,10 @@ def test_a_refused_login_stops_the_stream(creds):
 @pytest.mark.parametrize("mode,keys", [("symbols", ["AAPL", "MSFT"]), ("market", ["*"])])
 def test_a_drop_is_a_gap_of_every_subscribed_symbol_and_the_next_login_resubscribes(
         creds, monkeypatch, mode, keys):
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: False)
     first = FakeSocket([[AUTH], [trade()]], drop=True)
     second = FakeSocket([[AUTH], [trade(q=101)]])
     stream, stop, store, made = make_stream([first, second], with_mode(mode))
+    monkeypatch.setattr(stop, "wait", lambda t=None: False)
     stream.add("AAPL")
     stream.add("MSFT")
     stream.run(stop)
@@ -517,7 +517,8 @@ def test_a_stream_gap_refuses_until_a_complete_backfill_spans_it(creds):
     assert store.snapshot(T0 + 2).refusal("AAPL") is None
     streamed(store, "AAPL", T0 + 3, q=2, t=T0 // MS + 4)  # the last rows seen before the drop
     store.down(["AAPL"], T0 + 10, "ConnectionError", 500)
-    assert store.snapshot(T0 + 15).refusal("AAPL") == "tick_gap"  # still down
+    snap = store.snapshot(T0 + 15)
+    assert snap.refusal("AAPL") == "tick_gap" and not snap.gap_starts("AAPL")  # still down
     store.up(T0 + 20, 520)
     assert store.gaps["AAPL"][0].duration_ns == 20
     # resubscribed, but delivery after it is not verified by the send
@@ -526,6 +527,8 @@ def test_a_stream_gap_refuses_until_a_complete_backfill_spans_it(creds):
     snap = store.snapshot(T0 + 26)
     assert snap.refusal("AAPL") == "tick_gap"  # delivering, the hole open
     assert snap.repair_from("AAPL") == T0 + 4 * MS  # from the last row seen, in SIP time
+    assert snap.gap_starts("AAPL") == dict.fromkeys(ticks.KINDS, T0 + 4 * MS)
+    assert snap.delivered_ns("AAPL", "trades") == T0 + 5 * MS  # the end of its millisecond
     # a window that starts after the last row seen before the drop leaves a hole
     fill(store, "AAPL", T0 + 5 * MS, T0 + 10 * MS, T0 + 27)
     assert store.snapshot(T0 + 27).refusal("AAPL") == "tick_gap"
@@ -534,7 +537,10 @@ def test_a_stream_gap_refuses_until_a_complete_backfill_spans_it(creds):
     assert store.snapshot(T0 + 28).refusal("AAPL") == "tick_gap"
     fill(store, "AAPL", T0 + 4 * MS, T0 + 10 * MS, T0 + 30)
     assert store.snapshot(T0 + 29).refusal("AAPL") == "tick_gap"  # the fill arrived later
-    assert store.snapshot(T0 + 30).refusal("AAPL") is None
+    snap = store.snapshot(T0 + 30)
+    assert snap.refusal("AAPL") is None and not snap.gap_starts("AAPL")
+    assert not snap.whole_since("AAPL", T0 + 3)  # the hole alone, not the day from midnight
+    assert snap.whole_since("AAPL", T0 + 1) and not snap.whole_since("AAPL", T0 + 2)
 
 
 def test_the_repair_starts_at_the_last_row_received_not_the_highest_sip_time(creds):
@@ -606,11 +612,11 @@ def test_a_reset_after_new_york_midnight_is_a_gap_repaired_from_midnight(creds):
 
 def test_a_reconnect_acknowledgment_does_not_prove_the_gap_was_delivered(creds, monkeypatch):
     """A subscription send or an ACK alone does not establish delivery."""
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: False)
     ack = {"ev": "status", "status": "success", "message": "subscribed to: T.AAPL"}
     first = FakeSocket([[AUTH], [ack], [trade(q=1), quote(q=1)]], drop=True)
     second = FakeSocket([[AUTH], [ack]])
     stream, stop, store, _ = make_stream([first, second])
+    monkeypatch.setattr(stop, "wait", lambda t=None: False)
     stream.add("AAPL")
     stream.run(stop)
     up = store.gaps["AAPL"][0].up_ns
@@ -706,3 +712,81 @@ def test_unknown_subscription_mode_is_refused_by_the_config(tmp_path):
     (tmp_path / "config" / "bot.toml").write_text(text, "utf-8")
     with pytest.raises(config.ConfigError):
         config.load(tmp_path / "config" / "bot.toml")
+
+
+def _trade(ticker, seq, ts, price=10.0):
+    return {**dict.fromkeys(ticks.TRADE_COLUMNS), "ticker": ticker, "exchange": 4,
+            "price": price, "size": 100, "sip_timestamp": ts, "sequence_number": seq}
+
+
+def test_settle_releases_what_is_done_and_keeps_what_came_later():
+    """Settled: the events of the named symbols before their time, received by the cutoff. Kept:
+    other symbols, later events, and a version received after the cutoff. The lag of a symbol
+    survives; a snapshot as of an earlier cutoff refuses instead of showing a partial day."""
+    store = ticks.TickStore(DAY)
+    store.add("trades", [_trade("A", 1, T0), _trade("A", 2, T0 + 60), _trade("B", 1, T0)],
+              T0 + 100, ticks.STREAM)
+    store.add("trades", [_trade("A", 3, T0 + 1), _trade("A", 1, T0, 11.0)], T0 + 200,
+              ticks.STREAM)
+    before = store.snapshot(T0 + 100)
+    assert store.settle({"A": T0 + 50}, T0 + 100) == 1
+    after = store.snapshot(T0 + 200)
+    assert [(r[0], r[7], r[4]) for r in after.rows["trades"]] == [
+        ("A", 1, 11.0), ("A", 3, 10.0), ("A", 2, 10.0), ("B", 1, 10.0)]
+    assert len(before.rows["trades"]) == 3
+    assert store.settle({"A": T0 + 100}, T0 + 200) == 3
+    left = store.snapshot(T0 + 300)
+    assert [r[0] for r in left.rows["trades"]] == ["B"]
+    assert left.lag("A") == after.lag("A") and left.lag("A") is not None
+    with pytest.raises(ModelRefused) as exc:
+        store.snapshot(T0 + 199)
+    assert exc.value.cause == "tick_snapshot_settled"
+
+
+def test_a_row_handed_in_between_the_snapshot_and_its_settlement_stays_for_the_next_one():
+    """Its receipt is before the cutoff (it waited in a queue), but the conversion never saw it."""
+    store = ticks.TickStore(DAY)
+    store.add("trades", [_trade("A", 1, T0)], T0 + 90, ticks.STREAM)
+    store.snapshot(T0 + 100)
+    store.add("trades", [_trade("A", 2, T0 + 1), _trade("A", 1, T0, 11.0)], T0 + 95, ticks.STREAM)
+    assert store.settle({"A": T0 + 50}, T0 + 100) == 1
+    assert [(r[7], r[4]) for r in store.snapshot(T0 + 200).rows["trades"]] == [(1, 11.0), (2, 10.0)]
+
+
+@pytest.mark.parametrize(("seq", "repeated"), [
+    (3, True),    # of the last settled minute
+    (1, True),    # of a minute before it
+    (4, False),   # below the last minute's highest, never seen: a new event out of order
+    (9, False)])
+def test_a_settled_event_that_comes_again_with_a_later_time_refuses_its_symbol(
+        monkeypatch, seq, repeated):
+    monkeypatch.setattr(ticks.TickSnapshot, "_coverage", lambda *_: None)
+    store = ticks.TickStore(DAY)
+    minute = ticks.NS_PER_MINUTE
+    for k, rows in enumerate(([1, 2], [3, 5])):
+        store.add("trades", [_trade("A", s, T0 + k * minute + s) for s in rows],
+                  T0 + k * minute + 100, ticks.STREAM)
+        cutoff = T0 + (k + 1) * minute
+        store.snapshot(cutoff)
+        store.settle({"A": cutoff}, cutoff)
+    now = T0 + 2 * minute + 100
+    store.add("trades", [_trade("A", seq, now - 1)], now, ticks.STREAM)
+    assert store.snapshot(now - 1).repeated == frozenset()
+    store.subscribe(["A"], T0)
+    assert store.snapshot(now).refusal("A") == ("tick_conflict" if repeated else None)
+
+
+@pytest.mark.parametrize("second", [1, 2])
+def test_the_earliest_receipt_of_a_settled_event_counts_in_any_order(monkeypatch, second):
+    """The same settled event twice, or two of them: handed in latest receipt first."""
+    monkeypatch.setattr(ticks.TickSnapshot, "_coverage", lambda *_: None)
+    store = ticks.TickStore(DAY)
+    end = T0 + ticks.NS_PER_MINUTE
+    store.add("trades", [_trade("A", s, T0 + s) for s in (1, 2)], T0 + 100, ticks.STREAM)
+    store.snapshot(end)
+    store.settle({"A": end}, end)
+    store.subscribe(["A"], T0)
+    store.add("trades", [_trade("A", 1, end + 10)], end + 200, ticks.STREAM)
+    store.add("trades", [_trade("A", second, end + 10)], end + 150, ticks.STREAM)
+    assert store.snapshot(end + 149).refusal("A") is None
+    assert store.snapshot(end + 180).refusal("A") == "tick_conflict"

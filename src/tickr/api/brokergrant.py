@@ -1,11 +1,11 @@
-"""The owner's grant for one broker key action, issued by tickr.bot's Broker page and checked
-here before any /broker route acts (the routes are not wired yet).
+"""The owner's grant for one broker key action, signed by tickr-auth for tickr.bot's Broker
+page and checked here by the credentials worker before it acts.
 
-tickr.bot signs it with RS256 like the sign-in grant (`api/signin.py` checks the signature and
+tickr-auth signs it with RS256 like the sign-in grant (`api/signin.py` checks the signature and
 times), but it is a different token: its header says `typ: tickr-broker+jwt` (explicit typing,
 RFC 8725 section 3.11), its audience is the broker audience, and its `scope` is exactly
-`broker`, so neither grant is ever accepted in place of the other. tickr.bot issues one only to
-an allowed owner after a fresh passkey check; this module trusts that promise from the
+`broker`, so neither grant is ever accepted in place of the other. tickr-auth issues one only to
+the owner after a fresh passkey check; this module trusts that promise from the
 signature and checks every claim itself:
 
 - `action`: read | create | select | remove, and a grant does that one action only;
@@ -18,8 +18,9 @@ signature and checks every claim itself:
 - `mode`: now | when_flat (only on remove).
 
 A grant that changes something is used once: the caller spends `jti_digest(grant.jti)` before it
-acts. A read grant may be used again until it expires, so a read must have no effect. Each refusal
-is a `BrokerGrantRefused` with one cause that names a claim, never the grant itself.
+acts. A read grant may be used again until it expires, so a read must have no effect; it may live
+longer, to watch a change from the key to the chosen account. Each refusal is a
+`BrokerGrantRefused` with one cause that names a claim, never the grant itself.
 """
 
 from __future__ import annotations
@@ -47,10 +48,12 @@ class BrokerGrantRefused(Exception):
 
 
 class Action(StrEnum):
-    READ = "read"  # GET /broker: masked state only
-    CREATE = "create"  # POST /broker/attempts: a new candidate key
-    SELECT = "select"  # POST /broker/attempts/<id>/select: choose its account
-    REMOVE = "remove"  # POST /broker/remove
+    """The steps of a key change, `action` of POST /broker/key (api/keyrelay.py)."""
+
+    READ = "read"  # the latest attempt and the key state, masked
+    CREATE = "create"  # a new candidate key
+    SELECT = "select"  # its account; the key takes the active one's place
+    REMOVE = "remove"  # the active key, now or when flat
 
 
 class RemoveMode(StrEnum):
@@ -69,7 +72,8 @@ class Rules:
     audience: str
     owners: frozenset[str]
     environments: frozenset[str]
-    max_lifetime_seconds: int  # exp - iat may not exceed this
+    max_lifetime_seconds: int  # exp - iat of a grant that changes something, at most
+    max_read_lifetime_seconds: int  # the same for a read grant, which covers a whole change
     clock_skew_seconds: int  # how far the issuer's clock may run ahead of the bot's
 
 
@@ -94,8 +98,9 @@ def check(token: str, key: signin.PublicKey, rules: Rules, action: Action,
         header, claims = signin.signed_claims(token, key)
         if header.get("typ") != TYPE:
             raise BrokerGrantRefused("the grant is not a broker grant")
-        expires_at = signin.lifetime(claims, rules.max_lifetime_seconds,
-                                     rules.clock_skew_seconds, now)
+        longest = rules.max_read_lifetime_seconds if action is Action.READ \
+            else rules.max_lifetime_seconds
+        expires_at = signin.lifetime(claims, longest, rules.clock_skew_seconds, now)
     except signin.SignInRefused as exc:
         raise BrokerGrantRefused(exc.cause.replace("; sign in again", "; ask again")) from exc
     # Claims are read only once the signature holds: nothing unsigned decides anything.

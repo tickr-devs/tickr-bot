@@ -250,6 +250,36 @@ def test_rollback_restores_the_values_of_an_earlier_version(served):
     assert config.effective(root / "config/bot.toml") == original
 
 
+def _retire(server, key: str) -> None:
+    """Rename `key` to a setting the bot no longer has, as files of an older version hold it."""
+    gone = min(schema.RETIRED)
+    for path in (_paths(server).history, _owner_file(server)):
+        if path.exists():
+            path.write_text(path.read_text("utf-8").replace(key, gone), "utf-8")
+
+
+def test_rollback_leaves_out_a_setting_the_bot_no_longer_has(served):
+    server, root = served
+    assert _apply(server, ("platform", SLOTS, "5"), ("platform", STREAK, "3"))[0].status == 200
+    _retire(server, STREAK)
+    resp, body = _rollback(server, 0, biometric=True)
+    assert resp.status == 200
+    assert [c["key"] for c in body["version"]["changes"]] == [SLOTS]
+    assert promote(_paths(server), T0 + timedelta(days=1)) is not None
+    assert _value(root, "platform", SLOTS) == 20
+
+
+def test_promote_leaves_out_a_setting_the_bot_no_longer_has(served):
+    server, root = served
+    assert _apply(server, ("platform", SLOTS, "5"))[0].status == 200
+    assert _apply(server, ("platform", SLOTS, "6"), ("platform", QUOTE_AGE, "6"),
+                  biometric=True)[0].status == 200
+    _retire(server, QUOTE_AGE)
+    version = promote(_paths(server), T0 + timedelta(days=1))
+    assert version is not None and [c.key for c in version.changes] == [SLOTS]
+    assert _value(root, "platform", SLOTS) == 6
+
+
 def test_rollback_that_loosens_needs_the_biometric_flag(served):
     server, _ = served
     assert _apply(server, ("platform", SLOTS, "5"))[0].status == 200

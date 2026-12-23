@@ -15,7 +15,6 @@ from tickr import config
 from tickr.api.reasons import gate_reason
 from tickr.broker.webull import Route
 from tickr.cli import main
-from tickr.risk.admission import AdmissionLimits
 
 ROOT = Path(__file__).resolve().parent.parent
 BOT = ROOT / "config" / "bot.toml"
@@ -26,6 +25,7 @@ def _copy(tmp_path: Path, text: str | None = None) -> Path:
     (tmp_path / "config").mkdir()
     target = tmp_path / "config" / "bot.toml"
     target.write_text(text if text is not None else BOT.read_text("utf-8"), "utf-8")
+    shutil.copy(ROOT / "config" / "settings_schema.toml", tmp_path / "config")
     return target
 
 
@@ -141,18 +141,18 @@ def test_environments_have_identical_keys():
 # purpose (spec section 4): they count as one home. Every strategy.toml counts as one file, and
 # settings_schema.toml only describes keys that live elsewhere, so it is not scanned.
 # Add a name here only after checking that the two keys really are different settings.
+TWO_WORKERS = "two processes under two accounts: tickr-auth, [broker_keys] credentials worker"
 SAME_NAME_DIFFERENT_MEANING = {
     "api_key_variable": "different services: [advisor] Anthropic, [massive] Massive",
     "request_timeout_seconds": "different servers: [advisor] one proposal, [api] one idle client",
     "history_dir": "different caches: [market_data] live bars, [massive] model minute files",
     "history_max_pages": "different routes: [brokers.webull.probe] probe H2, "
                          "[brokers.webull.<environment>] display read",
-    "enabled": "different switches: [model] the trained model, [trailing_stop] stop tightening",
+    "enabled": "different switches: [model], [live_activity], [offsite_alarm]",
     "atr_period": "research.toml measures moves in ATR itself, not the strategy indicator",
     "environment": "config/demo.toml names the demo run, bot.toml [run] the real one",
     "observers": "config/demo.toml is the demo copy of bot.toml [strategy] observers",
     "max_open_positions": "config/demo.toml is the demo copy of bot.toml [risk]",
-    "max_session_dollar_volume_usd": "rules of different strategies ([liquidity] vs [signal])",
     "lookback_bars": "different strategy features: [breakout] and [spike]",
     "window_minutes": "different strategy features: [no_progress] and [signal]",
     "block": "structural key of strategy rule lists, not a setting",
@@ -163,6 +163,15 @@ SAME_NAME_DIFFERENT_MEANING = {
     "symbol": "structural key of demo scenario lists, not a setting",
     "development": "the APNs environment names keying [alerts] apns_hosts (push) and "
                    "apns_channel_hosts (channel management): different hosts",
+    "store_dir": TWO_WORKERS,
+    "data_key_variable": TWO_WORKERS,
+    "handle_bytes": TWO_WORKERS,
+    "socket_dir": TWO_WORKERS,
+    "reader_uid": TWO_WORKERS,
+    "answer_timeout_seconds": TWO_WORKERS,
+    "max_request_bytes": TWO_WORKERS,
+    "grant_audience": "signer and checker, two processes that read no shared file; "
+                      "tests/auth/test_broker_grant.py keeps the values equal",
     "production": "the APNs environment names keying [alerts] apns_hosts (push) and "
                   "apns_channel_hosts (channel management): different hosts",
 }
@@ -259,31 +268,6 @@ def test_wrong_type_refused(tmp_path):
         config.load(_copy(tmp_path, text))
 
 
-def test_cooldown_defaults():
-    risk = config.load(BOT).risk
-    assert (risk.symbol_cooldown_after_loss_enabled, risk.symbol_cooldown_minutes_after_loss) \
-        == (True, 30)
-
-
-@pytest.mark.parametrize("enabled", ["true", "false"])
-def test_cooldown_below_one_minute_refused(tmp_path, enabled):
-    # Zero is never a hidden "off": the _enabled key is the only off switch.
-    text = re.sub(r"(?m)^symbol_cooldown_minutes_after_loss = \d+",
-                  "symbol_cooldown_minutes_after_loss = 0", BOT.read_text("utf-8"))
-    text = re.sub(r"(?m)^symbol_cooldown_after_loss_enabled = \w+",
-                  f"symbol_cooldown_after_loss_enabled = {enabled}", text)
-    with pytest.raises(config.ConfigError, match="must be at least 1"):
-        config.load(_copy(tmp_path, text))
-
-
-def test_cooldown_turned_off_loads(tmp_path):
-    text = re.sub(r"(?m)^symbol_cooldown_after_loss_enabled = \w+",
-                  "symbol_cooldown_after_loss_enabled = false", BOT.read_text("utf-8"))
-    cfg = config.load(_copy(tmp_path, text))
-    assert cfg.risk.symbol_cooldown_after_loss_enabled is False
-    assert AdmissionLimits.from_config(cfg).symbol_cooldown_minutes_after_loss is None
-
-
 @pytest.mark.parametrize("value", ["-1", str(CEILING), str(CEILING + 1)])
 def test_min_daily_room_must_sit_below_the_ceiling(tmp_path, value):
     text = re.sub(r"(?m)^min_daily_room_usd = \S+", f"min_daily_room_usd = {value}",
@@ -298,19 +282,62 @@ def test_the_live_feature_wait_stays_unmeasured_until_set():
     assert model.live_wait_after_minute_seconds == "" and config.live_wait_seconds(model) is None
 
 
+@pytest.mark.parametrize("key", ["live_table_workers", "tick_enter_symbols",
+                                 "history_step_seconds", "backfill_workers",
+                                 "backfill_look_seconds"])
 @pytest.mark.parametrize("value", ["0", "-1"])
-def test_live_table_workers_must_be_at_least_one(tmp_path, value):
-    text = re.sub(r"(?m)^live_table_workers = \S+", f"live_table_workers = {value}",
-                  BOT.read_text("utf-8"))
-    with pytest.raises(config.ConfigError, match="live_table_workers"):
+def test_live_model_counts_and_paces_must_be_above_zero(tmp_path, key, value):
+    text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=key):
         config.load(_copy(tmp_path, text))
 
 
-@pytest.mark.parametrize(("key", "value"), [("entry_level", '"1.5"'),
-                                          ("entry_stop_fraction", '"0"'), ("exit_head", '""')])
-def test_config_load_refuses_a_bad_model_level_or_head(tmp_path, key, value):
+@pytest.mark.parametrize("key", ["backfill_wait_seconds", "stream_gap_hold_seconds"])
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_a_close_may_wait_for_nothing_but_not_a_negative_time(tmp_path, key, value):
+    text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}",
+                  BOT.read_text("utf-8"))
+    path = _copy(tmp_path, text)
+    if value == "0":
+        assert getattr(config.load(path).model, key) == 0
+    else:
+        with pytest.raises(config.ConfigError, match=key):
+            config.load(path)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    *((key, "0") for key in (
+        "grant_max_lifetime_seconds", "read_grant_max_lifetime_seconds",
+        "answer_timeout_seconds", "socket_backlog", "max_request_bytes", "loop_seconds",
+        "approve_seconds", "choose_seconds", "handle_bytes", "shown_digits",
+        "report_max_age_seconds", "reader_uid", "worker_uid",
+        "relay_timeout_seconds")),
+    ("loop_seconds", "-5"), ("worker_uid", "-1"), ("relay_timeout_seconds", "-5"),
+    ("report_max_age_seconds", "5"),
+    *((key, '"run/keys"') for key in (
+        "socket_dir", "store_dir", "state_dir", "handover_dir", "report_dir")),
+    ("data_key_variable", '""'), ("digest_key_variable", '"TICKR_KEYS_DATA_KEY"')])
+def test_values_the_credentials_worker_could_not_work_with_are_refused(tmp_path, key, value):
+    head, keys = BOT.read_text("utf-8").split("[broker_keys]\n", 1)
+    changed, count = re.subn(rf"(?m)^{key} = \S+", f"{key} = {value}", keys, count=1)
+    assert count == 1
+    with pytest.raises(config.ConfigError, match=rf"\[broker_keys\].*{key}"):
+        config.load(_copy(tmp_path, f"{head}[broker_keys]\n{changed}"))
+
+
+@pytest.mark.parametrize("key", ["relay_max_waiting_bytes", "relay_mark_seconds"])
+def test_the_model_relay_needs_a_bound_and_a_pace(tmp_path, key):
+    text = re.sub(rf"(?m)^{key} = \S+", f"{key} = 0", BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=key):
+        config.load(_copy(tmp_path, text))
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("process_lead_minutes", "0"), ("process_nice", "-1"), ("process_nice", "20"),
+    ("live_tick_dir", '"../data"'), ("live_tick_dir", '""')])
+def test_the_model_process_keys_are_bounded(tmp_path, key, value):
     text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
-    with pytest.raises(config.ConfigError, match=r"\[model\]"):
+    with pytest.raises(config.ConfigError, match=key):
         config.load(_copy(tmp_path, text))
 
 
@@ -417,6 +444,18 @@ def test_the_stop_listing_polls_are_not_negative(tmp_path):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize(("key", "value"), [
+    ("store_file", '"../live.sqlite3"'), ("record_keep_days", "0"),
+    ("holding_max_age_seconds", "0"), ("absent_after_request_times", "0"),
+    ("environment_file", '"../in-use.txt"'), ("follow_seconds", "0"),
+    ("confirm_seconds", "0")])
+def test_each_live_switch_value_has_its_own_refusal(tmp_path, key, value):
+    text, changed = re.subn(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
+    assert changed == 1
+    with pytest.raises(config.ConfigError, match=rf"\[live\] {key} must be"):
+        config.load(_copy(tmp_path, text))
+
+
 def test_the_regular_trail_needs_a_broker_that_replaces_stops(tmp_path):
     text = re.sub(r"(?m)^replaces_stops = \S+", "replaces_stops = false",
                   re.sub(r"(?m)^regular_stop_trails = \S+", "regular_stop_trails = true",
@@ -517,12 +556,58 @@ def _enabled_gated(tmp_path: Path) -> config.Config:
 
 
 def _authorize(cfg: config.Config, **overrides: str) -> None:
-    record = {"environment": cfg.environment_name, "config_digest": cfg.digest,
+    record = {"environment": cfg.environment_name,
+              "config_digest": config.config_digests(cfg).fixed,
               "approved_on": "2026-11-14", "statement": "I approve."}
     record.update(overrides)
     path = cfg.root / cfg.environment.authorization_file
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(f'{k} = "{v}"\n' for k, v in record.items()), "utf-8")
+    path.write_text("revision = 1\n"
+                    + "".join(f'{k} = "{v}"\n' for k, v in record.items()), "utf-8")
+
+
+@pytest.mark.parametrize("revision", ["0", "-1", "true", '"1"', "1.0"])
+def test_gate_refuses_an_authorization_without_a_revision_number(tmp_path, revision):
+    cfg = _enabled_gated(tmp_path)
+    _authorize(cfg)
+    path = cfg.root / cfg.environment.authorization_file
+    path.write_text(path.read_text("utf-8").replace("revision = 1", f"revision = {revision}"),
+                    "utf-8")
+    assert _code(cfg) == "authorization_no_revision"
+
+
+def _changed(cfg: config.Config, old: str, new: str) -> config.Config:
+    path = cfg.root / "config" / "bot.toml"
+    text = path.read_text("utf-8")
+    assert text.count(old) == 1
+    path.write_text(text.replace(old, new), "utf-8")
+    return config.load(path)
+
+
+def test_an_authorization_outlives_only_changes_the_owner_makes_in_an_app(tmp_path):
+    cfg = _enabled_gated(tmp_path)
+    _authorize(cfg)
+    before = config.config_digests(cfg)
+    slots = _changed(cfg, f"max_open_positions = {cfg.risk.max_open_positions}",
+                     "max_open_positions = 1")
+    assert config.trading_gate(slots).open
+    after = config.config_digests(slots)
+    assert (after.fixed == before.fixed, after.limits == before.limits) == (True, False)
+    rest = _changed(slots, f"max_entry_rest_bars = {cfg.risk.max_entry_rest_bars}",
+                    f"max_entry_rest_bars = {cfg.risk.max_entry_rest_bars + 1}")
+    assert config.config_digests(rest) == after  # an app may change it, and it is no money limit
+    noted = _changed(rest, "\n[run]\n", "\n# a comment changes no value\n[run]\n")
+    assert config.config_digests(noted) == after
+    own = _changed(noted, f'data_dir = "{cfg.run.data_dir}"', 'data_dir = "elsewhere"')
+    assert config.config_digests(own).limits == after.limits
+    assert _code(own) == "authorization_digest_mismatch"
+
+
+def test_an_unreadable_settings_schema_closes_an_authorized_gate(tmp_path):
+    cfg = _enabled_gated(tmp_path)
+    _authorize(cfg)
+    lost = replace(cfg, api=replace(cfg.api, settings_schema_file="config/none.toml"))
+    assert _code(lost) == "authorization_not_checked"
 
 
 def test_gate_requires_authorization_file(tmp_path):
@@ -561,7 +646,7 @@ def test_gate_refuses_extra_fields(tmp_path):
     path.write_text(path.read_text("utf-8") + 'extra = "x"\n', "utf-8")
     assert not config.trading_gate(cfg).open
     assert gate_reason(config.trading_gate(cfg).cause).params == {
-        "keys": "approved_on, config_digest, environment, statement"}
+        "keys": "approved_on, config_digest, environment, revision, statement"}
 
 
 def test_source_never_names_environments():
@@ -849,41 +934,6 @@ def test_apns_off_needs_no_hosts_or_topics(tmp_path):
     assert config.load(_copy(tmp_path, text)).alerts.apns_topics == ()
 
 
-def test_trailing_stop_ships_off_with_the_backlog_starting_values():
-    trailing = config.load(BOT).trailing_stop
-    assert trailing.enabled is False
-    assert (trailing.atr_multiple, trailing.breakeven_after_r, trailing.min_move_usd) == (
-        Decimal("1.5"), Decimal("1.0"), Decimal(0))
-
-
-@pytest.mark.parametrize("value", ["0", "0.05"])
-def test_trailing_stop_min_move_accepts_zero_and_a_positive_step(tmp_path: Path, value: str):
-    text = BOT.read_text("utf-8")
-    assert "min_move_usd = 0\n" in text
-    cfg = config.load(_copy(tmp_path, text.replace("min_move_usd = 0\n",
-                                                   f"min_move_usd = {value}\n", 1)))
-    assert cfg.trailing_stop.min_move_usd == Decimal(value)
-
-
-@pytest.mark.parametrize(("old", "new"), [
-    ("[trailing_stop]\n", None),
-    ("atr_multiple = 1.5", "atr_multiple = 0"),
-    ("breakeven_after_r = 1.0", "breakeven_after_r = -1"),
-    ("min_move_usd = 0\n", "min_move_usd = -0.01\n"),
-])
-def test_trailing_stop_refuses_on_and_non_positive_values(tmp_path: Path, old: str,
-                                                          new: str | None):
-    text = BOT.read_text("utf-8")
-    if new is None:  # switch it on
-        head, tail = text.split(old, 1)
-        new_text = head + old + tail.replace("enabled = false", "enabled = true", 1)
-    else:
-        assert old in text
-        new_text = text.replace(old, new, 1)
-    with pytest.raises(config.ConfigError, match=r"\[trailing_stop\]"):
-        config.load(_copy(tmp_path, new_text))
-
-
 # ------------------------------------------------------- broker key generation (trading gate)
 
 STATE = "broker-state.json"
@@ -891,14 +941,16 @@ DIGEST = "ab" * 32
 
 
 def _with_state(cfg: config.Config) -> config.Config:
-    env = replace(cfg.environment, credential_state_file=STATE)
+    env = replace(cfg.environment,
+                  credential_state_file=str(cfg.root / cfg.run.data_dir / STATE))
     return replace(cfg, environments={**cfg.environments, cfg.environment_name: env})
 
 
 def _write(cfg: config.Config, **overrides: object) -> None:
     record: dict[str, object] = {"format": 1, "environment": cfg.environment_name, "owner": "1",
                                  "generation": 3, "issued": 4, "account_digest": DIGEST,
-                                 "pending": None}
+                                 "key_last4": "8K2Q", "account_label": "••••4821",
+                                 "pending": None, "changing_since": None}
     record.update(overrides)
     path = cfg.root / cfg.run.data_dir / STATE
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -917,6 +969,30 @@ def _code(cfg: config.Config) -> str:
     assert gate.open is (gate_reason(gate.cause).code in ("trading_enabled",
                                                            "authorization_valid"))
     return gate_reason(gate.cause).code
+
+
+def _with_key_states(tmp_path, states: list[str]) -> Path:
+    text = BOT.read_text("utf-8")
+    for state in states:  # each takes the next environment
+        text = text.replace('\ncredential_state_file = ""\n',
+                            f'\ncredential_state_file = "{state}"\n', 1)
+    return _copy(tmp_path, text)
+
+
+@pytest.mark.parametrize("states", [
+    ["keys.json"], ["/srv/tickr-keys/keys.json"], ["/srv/tickr-keys/state/deep/keys.json"],
+    ["/srv/tickr-keys/state/.."], ["/srv/tickr-keys/state/a.json"] * 2,
+    ["/srv/tickr-keys/state/a.json", "/srv/tickr-keys/state/./a.json"],
+    ["/srv/tickr-keys/state/a.json", "/srv/tickr-keys/state//a.json/"]])
+def test_a_key_state_outside_its_folder_or_shared_is_refused_at_load(tmp_path, states):
+    with pytest.raises(config.ConfigError, match="credential_state_file"):
+        config.load(_with_key_states(tmp_path, states))
+
+
+def test_each_environment_may_have_its_own_key_state(tmp_path):
+    states = ["/srv/tickr-keys/state/a.json", "/srv/tickr-keys/state/b.json"]
+    cfg = config.load(_with_key_states(tmp_path, states))
+    assert [e.credential_state_file for e in cfg.environments.values()] == states
 
 
 def test_the_shipped_config_checks_no_generation():

@@ -83,7 +83,7 @@ from tickr.runtime.signals import (
     restore_handlers,
 )
 from tickr.runtime.supervisor import supervise
-from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
+from tickr.store import MIGRATIONS, EnvironmentMismatch, Store
 
 TITLE = ALERT_TITLE
 SYSTEMD_TEMPLATE_DIR = Path("ops") / "systemd"
@@ -229,7 +229,9 @@ def _preflight(config_path: Path, failure: AlertKind, job: PreflightJob) -> Pref
                            token_probe=TOKEN_PROBE(config_path))
     _emit("preflight", result.journal_body())
     _record(result, job, started)
-    if result.cause is not None:
+    # A bot the operator stopped is no failure: the watchdog reminds of it once a day
+    # (operator-hold) instead of two failure alerts every morning.
+    if result.cause is not None and not result.only_operator_stop:
         # A refused strategy alone does not stop the bot job: say "preflight failed", not
         # "bot did not start".
         kind = failure if result.blocks_start else AlertKind.PREFLIGHT_FAILED
@@ -415,6 +417,11 @@ def _watchdog(config_path: Path) -> int:
             running.unlink(missing_ok=True)
         journal.write(watchdog.STOPPED, {"signal": stop.signal_name})
         code = int(ExitCode.READY)
+    except watchdog.Moved as moved:
+        for outcome in sentinel.completed(flush=True):  # this process ends: wait for its sends
+            journal.write(watchdog.ALERT, outcome.journal_body())
+        journal.write(moved.kind, {})
+        code = int(ExitCode.READY)
     finally:
         restore_handlers(previous)
     if marked:
@@ -550,7 +557,7 @@ def _require_flat(config_path: Path) -> int:
     elif body["positions"] or body["open_orders"]:
         cause = f"not flat: positions {body['positions']}, open orders {body['open_orders']}"
     else:
-        count = watchdog.open_trades(cfg.root / cfg.run.data_dir / DATABASE_FILE)
+        count = watchdog.open_trades(cfg.database)
         if count:
             cause = f"not flat: the database has {count} open trade(s)"
     _emit(REQUIRE_FLAT, {"flat": cause is None, "cause": cause})
@@ -570,7 +577,7 @@ def _migrate_database(config_path: Path) -> int:
     code is refused untouched. Prints one JSON line: from, to and the cause of a refusal."""
     cfg = config_module.load(config_path)
     data = cfg.root / cfg.run.data_dir
-    database = data / DATABASE_FILE
+    database = cfg.database
     target = len(MIGRATIONS)
     if not database.exists() or database.stat().st_size == 0:
         _emit(MIGRATE_DATABASE, {"from": None, "to": None, "cause": None,

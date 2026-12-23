@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from tickr import config as config_module
 from tickr import overrides
@@ -25,6 +25,7 @@ from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
 from tickr.data.base import MarketData, QuoteSource
 from tickr.data.massive_lists import MassiveScreeners, StreamTotals
 from tickr.data.massive_profiles import MassiveProfiles
+from tickr.data.security_types import TypesLog
 from tickr.engine.core import GONE_CLOSED, ORDER_OBSERVED, ORDER_RESOLVED, Engine, EntryRefused
 from tickr.engine.manual import (
     CLOSE_WAITS,
@@ -45,6 +46,7 @@ from tickr.lock import (
 from tickr.model.stream import GapBarSink
 from tickr.risk.timers import current_window
 from tickr.runtime import stopmarker
+from tickr.runtime.bar_arrivals import BarArrivals
 from tickr.runtime.extended_watch import ExtendedWatchFeed
 from tickr.runtime.massive_bars import StreamBars
 from tickr.runtime.massive_feed import MassiveFeed
@@ -56,19 +58,22 @@ from tickr.runtime.massive_market import (
     known_by,
 )
 from tickr.runtime.trade_events import TradeEventWakes
-from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
+from tickr.store import MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
 
 if TYPE_CHECKING:
+    from tickr.live.control import Switch
+    from tickr.live.fence import LiveFence
     from tickr.observers.runner import ObserverSet
     from tickr.runtime.account import DisplayReads
     from tickr.runtime.evaluation import Evaluator
     from tickr.runtime.market import StreamInbox
+    from tickr.runtime.model_process import ModelProcess
 
 
 def data_paths(cfg: config_module.Config) -> tuple[Path, Path]:
     data = cfg.root / cfg.run.data_dir
-    return data / DATABASE_FILE, data / LOCK_FILE
+    return cfg.database, data / LOCK_FILE
 
 
 def _code_version(cfg: config_module.Config) -> str:
@@ -161,10 +166,11 @@ def _configured_broker(cfg: config_module.Config) -> Broker:
 
 @dataclass(frozen=True)
 class RunAdapters:
-    """What `tickr run` talks to: the broker, market data, and a stream lifecycle of the market
-    data's own (the demo's and the tests' fakes). `on_feed`, when set, gives the run's market
-    data on the run's Massive feed (`runtime.massive_market`: every quote from that stream);
-    without it `market` is used as it is (one of the two is set)."""
+    """What `tickr run` talks to: the broker, market data, and the start and stop of what runs
+    beside the Massive feed (the arrival record; the demo's and the tests' own streams).
+    `on_feed`, when set, gives the run's market data on the run's Massive feed
+    (`runtime.massive_market`: every quote from that stream); without it `market` is used as it
+    is (one of the two is set)."""
 
     broker: Broker
     market: MarketData | None
@@ -181,6 +187,8 @@ class RunAdapters:
     # The last four characters of each environment's app key (broker-v1); None when there is no
     # real broker, which writes no broker file.
     key_endings: Mapping[str, str | None] | None = None
+    # The Live switch's fence inside `broker`; None in an environment without one.
+    live_fence: LiveFence | None = None
 
 
 def _configured_run_adapters(cfg: config_module.Config,
@@ -188,27 +196,32 @@ def _configured_run_adapters(cfg: config_module.Config,
                              on_token_pending: Callable[[], None]) -> RunAdapters:
     broker = registry.adapter(cfg).bot_adapters(cfg, on_token_pending)
     profiles = MassiveProfiles(cfg, now=NOW)
-    # the one pair of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
-    # the lists' whole-market totals, both in the stream's bars slot
+    # the one set of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
+    # the lists' whole-market totals, in the stream's bars slot with the arrival record
     built: list[tuple[StreamBars, GuardedTotals]] = []
+    arrivals = BarArrivals(cfg, on_stream_error) if cfg.massive.arrival_log_enabled else None
 
     def stream_bars(calendar: SessionCalendar) -> GapBarSink:
         built.append((StreamBars(cfg, calendar, known_by(profiles)),
                       GuardedTotals(StreamTotals(cfg, calendar), on_stream_error)))
-        return BarSinks(*built[-1])
+        return BarSinks(*built[-1], *(() if arrivals is None else (arrivals,)))
 
     def on_feed(feed: MassiveFeed) -> MarketData:
         if len(built) != 1:  # run builds exactly one bars sink, before it builds the feed
             raise RuntimeError(f"on_feed needs one stream_bars sink, has {len(built)}")
         bars, totals = built[0]
-        lists = DayLists(cfg, MassiveScreeners(cfg, totals), now=NOW)
+        if arrivals is not None:
+            arrivals.live_since = feed.stream.bars_live_since
+        lists = DayLists(cfg, MassiveScreeners(
+            cfg, totals, record=TypesLog(cfg, now=NOW, on_error=on_stream_error)), now=NOW)
         return MassiveMarket(cfg, lists, profiles, bars, feed, now=NOW,
                              on_error=on_stream_error)
 
-    return RunAdapters(broker, None, _nothing, _nothing, display_reads=broker,
+    return RunAdapters(broker, None, _nothing if arrivals is None else arrivals.start,
+                       _nothing if arrivals is None else arrivals.stop, display_reads=broker,
                        key_endings=registry.adapter(cfg).app_key_endings(cfg),
                        on_feed=on_feed,
-                       stream_bars=stream_bars)
+                       stream_bars=stream_bars, live_fence=broker.fence)
 
 
 def _nothing() -> None:
@@ -296,15 +309,21 @@ class _Interrupt:
 @contextmanager
 def _engine(path: Path, broker: Broker | None = None,
             precheck: Callable[[Engine], None] | None = None, *,
-            opens_trades: bool, recover: bool = True) -> Iterator[Engine]:
+            opens_trades: bool, recover: bool = True,
+            environment: str | None = None) -> Iterator[Engine]:
     """Lock, open the store, recover (not with `recover=False`: a command that must send
     nothing, such as resolve-order, gets the engine before any reconcile or step; the next
     bot start recovers as always). `precheck` runs on the records before recovery (which
     may already send cancels or orders). A command that can open a trade (`opens_trades`)
     refuses without a code version; one that only manages, exits or unfences existing trades
     (resume, exit-all, clear-fence) is never blocked by it: it records "-" (shown as null) and
-    prints the cause, because closing a position must always work."""
+    prints the cause, because closing a position must always work. `environment`: whose
+    records to open, when not the one the bot runs in."""
+    from tickr.runtime.live_switch import keep_pause
+
     cfg = config_module.load(path)
+    if environment is not None:
+        cfg = dataclasses.replace(cfg, run=dataclasses.replace(cfg.run, environment=environment))
     try:
         version = _code_version(cfg)
     except CodeVersionUnknown as exc:
@@ -317,6 +336,7 @@ def _engine(path: Path, broker: Broker | None = None,
     with SingleInstanceLock(lock_path):
         store = Store.open(database, busy_timeout_seconds=cfg.run.database_busy_timeout_seconds)
         _require_environment(store, cfg)
+        keep_pause(cfg, store)
         run_id = store.start_run(environment=cfg.environment_name, config_digest=cfg.digest,
                                  strategy="manual", strategy_version="-", code_version=version)
         cause = "crashed"
@@ -574,28 +594,6 @@ def _probe_trailing(args: argparse.Namespace) -> int:
         return code
 
 
-def _probe_tradability(args: argparse.Namespace) -> int:
-    """Read-only probe T8 (docs/manual-trade.md): how a halted or non-tradable instrument shows
-    in the instrument profile and the trade instrument. Sends no orders. Exit 0 when every
-    read was answered, 3 otherwise."""
-    from tickr.engine import session_probe, tradability_probe
-
-    bad = [s for s in args.symbols if not session_probe.SYMBOL.match(s)]
-    if bad:
-        print(f"refused: not a symbol: {', '.join(bad)}", file=sys.stderr)
-        return 2
-    cfg = config_module.load(args.config)
-    broker, _ = PROBE_ADAPTERS(cfg)
-    if not isinstance(broker, tradability_probe.TradabilitySources):
-        print("refused: this broker cannot run probe T8", file=sys.stderr)
-        return 2
-    folder = session_probe.evidence_folder(cfg, NOW(), "tradability")
-    print(f"probe-tradability {' '.join(args.symbols)}; evidence in {folder}")
-    code = tradability_probe.run(broker, args.symbols, folder, print)
-    print(f"answers: {folder / tradability_probe.READS_FILE}")
-    return code
-
-
 def _configured_trade_events_source(cfg: config_module.Config, broker: Any = None) -> Any:
     return registry.adapter(cfg).trade_events_source_from_config(cfg, broker)
 
@@ -851,10 +849,28 @@ def _maintain(args: argparse.Namespace) -> int:
 
 
 def _clear_stop(path: Path) -> int:
+    """Remove the operator's stop and withdraw a stop-bot still waiting for a bot that is down,
+    as Start does. Exit 0 something was removed, 1 nothing was or it failed."""
+    from tickr.api import contract
+
     cfg = config_module.load(path)
-    if not stopmarker.clear(cfg):
-        print("no stop marker: starts were not refused")
+    data = cfg.root / cfg.run.data_dir
+    try:
+        running = recorded_holder(data / LOCK_FILE) is not None
+        cleared, withdrawn = stopmarker.clear(
+            stopmarker.path(cfg),
+            None if running else data / cfg.api.commands_dir / contract.INBOX)
+    except OSError as exc:
+        print(f"the stop could not be cleared ({type(exc).__name__}): it stays in force",
+              file=sys.stderr)
         return 1
+    for command_id in withdrawn:
+        print(f"waiting stop-bot {command_id} withdrawn")
+    if running:
+        print("a bot process is still running: a stop-bot waiting for it is not withdrawn")
+    if not cleared:
+        print("no stop marker: starts were not refused")
+        return 0 if withdrawn else 1
     print("stop marker removed: the bot may start again (the next scheduled start, or Start "
           "in the apps)")
     return 0
@@ -999,16 +1015,16 @@ def _run(path: Path) -> int:
     from tickr.api.settingsapply import promote_at_start
     from tickr.data.capture import BOT_START, BOT_STOP, CaptureError, CaptureWriter
     from tickr.data.health import StreamHealth
-    from tickr.observers import ignition as ignition_module
+    from tickr.live.control import StoreUnusable
     from tickr.observers.errors import ObserverError
     from tickr.runtime import service
     from tickr.runtime.account import AccountReads
     from tickr.runtime.alert_routing import routing_path, skipped_by
     from tickr.runtime.alerts import ALERT_TITLE, Alerter, AlertKind, token_pending_text
     from tickr.runtime.chart_live import ChartBars, ChartLiveFile, ChartMinutes, regular_in
+    from tickr.runtime.live_switch import LiveSwitch, keep_pause
     from tickr.runtime.liveprotection import LiveProtection
     from tickr.runtime.market import (
-        IGNITION_NOT_LOADED,
         MarketRuntime,
         StreamInbox,
         journal_capture_failed,
@@ -1039,6 +1055,7 @@ def _run(path: Path) -> int:
         store = Store.open(database, busy_timeout_seconds=cfg.run.database_busy_timeout_seconds,
                            now=NOW)
         _require_environment(store, cfg)
+        keep_pause(cfg, store)
         run_id = store.start_run(environment=cfg.environment_name, config_digest=cfg.digest,
                                  strategy=strategy.name, strategy_version=strategy.version,
                                  code_version=version)
@@ -1056,6 +1073,7 @@ def _run(path: Path) -> int:
         chart_file: ChartLiveFile | None = None
         feed: MassiveFeed | None = None
         watch_feed: ExtendedWatchFeed | None = None
+        model: ModelProcess | None = None
         try:
             alerter = Alerter(cfg.alerts, f"{ALERT_TITLE} {cfg.environment_name}",
                               NOTIFIER(cfg), clock=NOW,
@@ -1094,6 +1112,8 @@ def _run(path: Path) -> int:
                             monotonic=MONOTONIC,
                             window_now=lambda: current_window(calendar, cfg.session, NOW()),
                             market_live=feed.up)
+            live = LiveSwitch.of(engine, adapters.live_fence, NOW)
+            engine.gate = live.gate
             capture = CaptureWriter.from_config(cfg, source.provider)
             # Marks the start in the capture, so a gap in the screener lists is visibly downtime.
             # Best effort: a capture that cannot be written never keeps the bot from starting.
@@ -1102,17 +1122,10 @@ def _run(path: Path) -> int:
             except CaptureError as exc:
                 journal_capture_failed(store, run_id, BOT_START, exc,
                                        cfg.market_data.failure_detail_max_chars)
-            try:
-                ignition = ignition_module.from_config(cfg)
-            except ignition_module.IgnitionError as exc:  # trading goes on without it
-                ignition = None
-                with store.transaction():
-                    store.append(IGNITION_NOT_LOADED, {"cause": str(exc)}, run_id=run_id)
             market = MarketRuntime(engine, cfg, source,
                                    health=StreamHealth.from_config(cfg), inbox=inbox,
                                    capture=capture, calendar=calendar,
-                                   now=NOW, monotonic=MONOTONIC, spawn=DISCOVERY_SPAWN,
-                                   ignition=ignition)
+                                   now=NOW, monotonic=MONOTONIC, spawn=DISCOVERY_SPAWN)
             watch = Watch(engine, cfg, alerter, NOW)
 
             def observers_refused(cause: str) -> None:
@@ -1123,8 +1136,19 @@ def _run(path: Path) -> int:
             entries_off = None
             evaluator, observers = None, None
             try:
-                wired = _evaluator(cfg, engine, source, inbox, calendar,
-                                   lambda: bot.last_broker_read_at, observers_refused)
+                if cfg.model.enabled:  # the model decides instead of the strategy
+                    wired = None
+                    if calendar is not None:
+                        from tickr.runtime.model_start import model_evaluator
+                        evaluator, model = model_evaluator(
+                            cfg, engine, inbox, calendar, feed.stream,
+                            last_broker_read_at=lambda: bot.last_broker_read_at, now=NOW,
+                            alert=lambda text: watch.alert(AlertKind.STRATEGY_NOT_LOADED, text))
+                        strategy = dataclasses.replace(
+                            strategy, settings_version=evaluator.desk.settings_version)
+                else:
+                    wired = _evaluator(cfg, engine, source, inbox, calendar,
+                                       lambda: bot.last_broker_read_at, observers_refused)
             except ObserverError as exc:  # the bot still protects and exits; no entries
                 wired, entries_off = None, _entries_off(store, watch, run_id, exc)
             if wired is not None:
@@ -1150,7 +1174,7 @@ def _run(path: Path) -> int:
                                   chart_file=chart_file,
                                   disk_free=DISK_FREE,
                                   protection=LiveProtection(cfg, Path(path)),
-                                  trade_events=_trade_event_wakes(cfg, engine))
+                                  trade_events=_trade_event_wakes(cfg, engine), live=live)
             market.bind()
             feed.start()
             adapters.start_stream()
@@ -1161,13 +1185,17 @@ def _run(path: Path) -> int:
             clean = bot.run(should_stop=lambda: stop.requested, sleep=SLEEP,
                             monotonic=MONOTONIC)
             how = (f"operator command {bot.stopped_by}" if bot.stopped_by is not None
-                   else stop.signal_name)
+                   else "broker key removed" if bot.key_removed else stop.signal_name)
             cause = f"stopped ({how})" if clean else "shutdown-deadline"
+        except StoreUnusable as exc:  # Live trades here: no start without its switch
+            cause = str(exc)
+            raise
         finally:
             # Each step guarded: a failing SDK disconnect must not skip recording the run end.
             # The discovery pass in flight ends before the capture files close.
             discovery_stop = float(cfg.runtime.discovery_stop_seconds)
             for step in ((adapters.stop_stream if adapters is not None else None),
+                         ((lambda: model.close(0)) if model is not None else None),
                          ((lambda: feed.stop(0)) if feed is not None else None),
                          ((lambda: watch_feed.close()) if watch_feed is not None else None),
                          ((lambda: account_reads.stop(0)) if account_reads is not None
@@ -1228,6 +1256,108 @@ def _check_config(path: Path) -> int:
     return 1 if problems else 0
 
 
+def _typed(name: str, purpose: str) -> bool:
+    """Whether the operator typed `name`; without a terminal (docker run without -it), no."""
+    try:
+        return input(f"Type {name} {purpose}: ").strip() == name
+    except EOFError:
+        return False
+
+
+def _authorize(args: argparse.Namespace) -> int:
+    """Shows what the record will name, and writes it only when the owner types the
+    environment's name (docs/deploy-server.md)."""
+    from tickr.live import authorize
+
+    cfg = config_module.load(args.config)
+    try:
+        found = authorize.draft(cfg, args.environment, datetime.now(UTC))
+        print(f"environment: {found.environment}")
+        print(f"broker key: ••••{found.key.key_last4} (generation {found.key.generation}) of the "
+              f"account {found.key.account_label}")
+        print(f"owner of the key: Tickr account {found.key.owner}")
+        print(f"most lost in a day: {cfg.risk.max_daily_loss_usd} USD, largest position: "
+              f"{cfg.risk.position_notional_cap_usd} USD (both can be changed in the app)")
+        print("This allows trading with real money once live trading is turned on.")
+        if not _typed(found.environment, "to authorize"):
+            print("nothing was written")
+            return 1
+        authorize.write(found)
+    except authorize.AuthorizeRefused as exc:
+        print(f"refused: {exc}")
+        return 1
+    print(f"written: {found.path}, revision {found.revision}")
+    return 0
+
+
+class _NoKey:
+    """The broker of an account no key reads: nothing can be read or sent."""
+
+    def __getattr__(self, name: str) -> object:
+        raise BrokerError("no key reads this account")
+
+
+def _unread(cfg: config_module.Config, armed: Switch) -> str | None:
+    """The digest of the account the key in place reads, None without a key. ManualRefused if it
+    is the one live trading ran on, or if which one it is cannot be told: never taken as gone."""
+    from tickr.live.control import Winding
+
+    named = dataclasses.replace(cfg, run=dataclasses.replace(cfg.run,
+                                                             environment=armed.environment))
+    key = config_module.committed_key(named, named.environment)
+    if isinstance(key, config_module.GateResult):
+        if key.cause != config_module.NO_KEY:
+            raise ManualRefused(key.cause)
+        return None
+    if key.account_digest != armed.account_digest:
+        return key.account_digest
+    if armed.winding is Winding.LIMITS:
+        raise ManualRefused("live trading waits for its changed money limits: confirm them or "
+                            "turn it off in the app")
+    raise ManualRefused("the key in place is for the account live trading ran on, so the bot turns "
+                        "it off itself once nothing is open; if that account is gone, remove its "
+                        "key on the site first")
+
+
+def _give_up_live(args: argparse.Namespace) -> int:
+    """Turn a Live switch off whose account no key reads any more (docs/operations.md)."""
+    from tickr.live.control import LiveRefused, State, StoreUnusable
+    from tickr.live.environments import live_environments, open_store
+
+    cfg = config_module.load(args.config)
+    name = args.environment
+    if name not in live_environments(cfg):
+        raise ManualRefused(f"live trading cannot be turned on for {name}")
+    try:
+        store = open_store(cfg)
+        armed = store.switch(name)
+        if armed.state is not State.WINDING_DOWN:
+            raise ManualRefused("live trading is not being turned off")
+        _unread(cfg, armed)
+        with _engine(args.config, cast(Broker, _NoKey()), opens_trades=False, recover=False,
+                     environment=name) as engine:
+            print("Look in the broker's app first: whatever the old account still holds stays "
+                  "there, and the bot will not watch it.")
+            for trade in engine.trades():
+                print(f"open in the records, closed there only: {trade.trade_id} {trade.symbol}")
+            for order in engine.live_orders():
+                print(f"order in the records, ended there only: {order.client_order_id} "
+                      f"{order.symbol}")
+            if not _typed(name, "to turn live trading off"):
+                print("nothing was changed")
+                return 1
+            # Again: the site and its key worker ran on while the name was typed.
+            store.give_up(name, _unread(cfg, armed), NOW(), engine.write_off_account)
+    except StoreUnusable as exc:
+        raise ManualRefused(str(exc)) from exc
+    except LiveRefused as exc:
+        raise ManualRefused(exc.cause.value) from exc
+    except sqlite3.Error as exc:
+        raise ManualRefused(f"the records cannot be used ({type(exc).__name__})") from exc
+    print("live trading is off: the bot goes back to paper at its next start")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tickr")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"),
@@ -1273,10 +1403,6 @@ def main(argv: list[str] | None = None) -> int:
     quote = sub.add_parser("check-quote", help="read-only: is the Massive quote fresh enough "
                            "for the probes? Sends no orders")
     quote.add_argument("symbol")
-    tradable = sub.add_parser("probe-tradability", help="read-only probe T8: "
-                              "instrument profile and trade instrument (trade_policy, "
-                              "forbid_reason) of each symbol; sends no orders")
-    tradable.add_argument("symbols", nargs="+")
     events = sub.add_parser("probe-trade-events", help="read-only probe M3: record the "
                             "account's gRPC trade events next to the polling; sends no orders")
     events.add_argument("--minutes", type=int, help="how long to listen (default "
@@ -1327,6 +1453,14 @@ def main(argv: list[str] | None = None) -> int:
                           "shares and orders the broker's traded account does not hold or know "
                           "(a paper account's reset) (docs/operations.md)")
     gone.add_argument("trade_ids", nargs="+", help="the open trades to close, e.g. t232")
+    authorize = sub.add_parser("authorize-environment", help="write the owner authorization of an "
+                               "environment that requires one, for the broker key and the "
+                               "configuration in place now (docs/deploy-server.md)")
+    authorize.add_argument("environment", help="the environment's name in [environments]")
+    give_up = sub.add_parser("give-up-live", help="with the bot stopped: turn live trading off "
+                             "when the account it ran on is no longer read by any key "
+                             "(docs/operations.md)")
+    give_up.add_argument("environment", help="the environment's name in [environments]")
     sub.add_parser("clear-stop", help="allow starts again after an operator stop-bot command")
     sub.add_parser("probe-news-delay", help="read-only, runs until Ctrl-C: polls Massive news, "
                    "Benzinga news and earnings and records each record's receipt time "
@@ -1373,8 +1507,6 @@ def main(argv: list[str] | None = None) -> int:
             return _compare_stream_day(args)
         if args.command == "check-quote":
             return _check_quote(args)
-        if args.command == "probe-tradability":
-            return _probe_tradability(args)
         if args.command == "probe-trade-events":
             return _probe_trade_events(args)
         if args.command == "probe-prev-day":
@@ -1391,6 +1523,10 @@ def main(argv: list[str] | None = None) -> int:
             return _resolve_order(args)
         if args.command == "close-gone":
             return _close_gone(args)
+        if args.command == "authorize-environment":
+            return _authorize(args)
+        if args.command == "give-up-live":
+            return _give_up_live(args)
         if args.command == "clear-stop":
             return _clear_stop(args.config)
         if args.command == "check-config":

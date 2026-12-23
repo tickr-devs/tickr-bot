@@ -51,8 +51,7 @@ def test_state_follows_times_not_recording_order():
     during = b.admit(enter("BBB"), T + 2 * MINUTE, MARKET_DAY)
     assert during.cause is AdmissionCause.POSITION_LIMIT_REACHED
     assert b.admit(enter("BBB"), T + 5 * MINUTE, MARKET_DAY).ok
-    again = b.admit(enter("AAA"), T + 6 * MINUTE, MARKET_DAY)
-    assert again.cause is AdmissionCause.SYMBOL_COOLDOWN
+    assert b.admit(enter("AAA"), T + 5 * MINUTE, MARKET_DAY).ok  # sold at a loss: no pause in it
 
 
 def test_one_trade_per_symbol_and_working_entry_limit():
@@ -64,8 +63,7 @@ def test_one_trade_per_symbol_and_working_entry_limit():
 
 
 def test_wins_offset_losses_under_the_daily_ceiling():
-    b = book(max_daily_loss_usd=Decimal(10), min_daily_room_usd=Decimal(1),
-             symbol_cooldown_minutes_after_loss=None)
+    b = book(max_daily_loss_usd=Decimal(10), min_daily_room_usd=Decimal(1))
     for pnl, symbol in ((Decimal("-9"), "AAA"), (Decimal("4"), "BBB")):
         key = b.entered(symbol, T, b.admit(enter(symbol), T, MARKET_DAY))
         b.ended(key, T + MINUTE, pnl)
@@ -83,5 +81,5 @@ def test_no_calendar_day_refuses():
 def test_label_names_the_values():
     label = SimulationRules.from_config(CFG).label()
     assert f"risk.max_open_positions={CFG.risk.max_open_positions}" in label
-    assert ("not simulated: gate, reconciliation, quote, request_budget, tradability, "
+    assert ("not simulated: gate, reconciliation, quote, request_budget, "
             "buying_power") in label

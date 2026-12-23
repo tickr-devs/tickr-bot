@@ -32,6 +32,7 @@ SECTIONS = (
     "tickr.data.history.HistoryCause",
     "tickr.settings_schema.Cause",
     "tickr.runtime.alerts.AlertKind",
+    "tickr.live.dispatch.Refusal",
 )
 EXTRA = {"tickr.risk.causes.AdmissionCause": {ENGINE_REFUSED}}
 

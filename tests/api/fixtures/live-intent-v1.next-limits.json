@@ -1,0 +1,22 @@
+{
+  "environment": "production",
+  "intent_id": "aWR",
+  "confirms": "next_limits",
+  "message": "tickr-live-on/v2\naWR\nproduction\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n3\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\ncccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n2\n6\n1\nf1\n4",
+  "limits": {
+    "max_daily_loss_usd": "5000",
+    "position_notional_cap_usd": "1000",
+    "max_open_positions": 20
+  },
+  "next_limits": {
+    "max_daily_loss_usd": "7000",
+    "position_notional_cap_usd": "1000",
+    "max_open_positions": 20
+  },
+  "next_from": "2026-11-17T11:00:00.123Z",
+  "changed": [
+    "risk.max_daily_loss_usd"
+  ],
+  "expires_at": "2026-11-16T15:02:00.123Z",
+  "api_version": 1
+}

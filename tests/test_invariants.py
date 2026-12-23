@@ -195,7 +195,8 @@ def plant_canaries(monkeypatch: pytest.MonkeyPatch, cfg: config.Config) -> dict[
     """A unique canary value in every credential variable the config names."""
     names = {cfg.advisor.api_key_variable}
     for env in cfg.webull_connections.values():
-        names |= {env.app_key_variable, env.app_secret_variable, env.account_variable}
+        names |= {env.app_key_variable, env.app_secret_variable, env.account_variable,
+                  env.access_token_variable}
     values = {name: f"CANARY{i}Z{name.lower()[:6]}Q7" for i, name in enumerate(sorted(names))}
     for name, value in values.items():
         monkeypatch.setenv(name, value)
@@ -249,6 +250,10 @@ NETWORK_IMPORTERS = {
                        "no proxy, token by variable name only",
     "auth/syncsocket.py": "tickr-auth's snapshot socket: a Unix socket in [sync] socket_dir, "
                           "answered only for the API's uid (SO_PEERCRED); never a network host",
+    "localsocket.py": "the Unix socket server tickr-auth and the credentials worker share: a path "
+                      "from config, answered only for one uid (SO_PEERCRED); never a network host",
+    "broker/keysocket.py": "the credentials worker's end of such a socket: one request and one "
+                           "answer per connection from the API's account; never a network host",
     "api/authsocket.py": "the API's snapshot fetch and one enrollment request: connects only "
                          "to the Unix sockets [api] auth_sync_socket and "
                          "auth_sync_enroll_socket and checks their owner's uid; never a "
@@ -466,7 +471,7 @@ def gated_repo(tmp_path: Path, authorization: str | None) -> Path:
     if authorization is not None:
         path = cfg.root / cfg.environment.authorization_file
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(authorization.replace("{digest}", cfg.digest)
+        path.write_text(authorization.replace("{digest}", config.config_digests(cfg).fixed)
                         .replace("{env}", cfg.environment_name), "utf-8")
     return bot_toml
 
@@ -474,9 +479,9 @@ def gated_repo(tmp_path: Path, authorization: str | None) -> Path:
 INVALID_AUTHORIZATIONS = {
     "missing": None,
     "stale-digest": ('environment = "{env}"\nconfig_digest = "' + "0" * 64 + '"\n'
-                     'approved_on = "2026-11-14"\nstatement = "I approve."\n'),
+                     'approved_on = "2026-11-14"\nstatement = "I approve."\nrevision = 1\n'),
     "other-environment": ('environment = "elsewhere"\nconfig_digest = "{digest}"\n'
-                          'approved_on = "2026-11-14"\nstatement = "I approve."\n'),
+                          'approved_on = "2026-11-14"\nstatement = "I approve."\nrevision = 1\n'),
     "not-toml": "this is not toml = = =",
 }
 

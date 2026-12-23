@@ -2,22 +2,24 @@
 
 Every `[environments.<name>]` section is evaluated as if it were loaded, without switching to
 it: `trading_gate()` itself runs on a copy of the loaded config whose `[run] environment` names
-that section, so the view shows exactly what the gate would say and never re-implements it. The
-authorization record is shown field by field next to the gate's own authorization check; its
-`statement` is never served.
+that section, so the view shows exactly what the gate would say to a bot started now (the API
+itself runs no broker key) and never re-implements it. The authorization record is
+shown field by field next to the gate's own authorization check; its `statement` is never served.
 
 The checklist only informs. Which environments it is about comes from the config alone: those
 with `requires_owner_authorization`. Code never names an environment (CLAUDE.md rule 5). The
 evidence checks (clean days, today's preflight, the watchdog) are of the loaded environment,
 where the bot runs now.
 
-Nothing here writes: not the config, not the authorization file (the owner creates it by hand),
+Nothing here writes: not the config, not the authorization file (`tickr
+authorize-environment` writes it, live/authorize.py),
 not the bot's files. Credential variables are checked by NAME for presence only (rule 4); the API
 process holds no broker credential, so what it cannot see itself the latest preflight's record says.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from collections.abc import Callable, Mapping
@@ -29,16 +31,18 @@ from tickr.api import contract as api
 from tickr.api import reasons
 from tickr.api.causes import safe_cause
 from tickr.api.history import HistoryUnavailable
-from tickr.api.system import _read_json, _watchdog, morning_check
+from tickr.api.system import _read_json, morning_check
 from tickr.calendar import ny_date_of
 from tickr.config import (
     Config,
     EnvironmentConfig,
     GateResult,
     _authorization_valid,
-    credential_state,
+    committed_key,
+    config_digests,
     trading_gate,
 )
+from tickr.runtime import watchdog
 from tickr.runtime.preflight import RECORD_SCHEMA_VERSION, keys_present, record_path
 
 NOT_HELD = ("this process holds none of them (the API job is started without broker "
@@ -85,8 +89,10 @@ def readiness_document(settings: ReadinessSettings, served_at: datetime,
         if env.requires_owner_authorization:
             checklist += _target(env, recorded_day if env.name in recorded else None)
     return api.ReadinessV1(
-        served_at=served_at, environment=cfg.environment_name, config_digest=cfg.digest,
-        gate=_gate(trading_gate(cfg)), environments=environments, checklist=tuple(checklist))
+        served_at=served_at, environment=cfg.environment_name,
+        config_digest=config_digests(cfg).fixed,
+        gate=_gate(trading_gate(cfg, started_now=True)), environments=environments,
+        checklist=tuple(checklist))
 
 
 def _as_loaded(cfg: Config, name: str) -> Config:
@@ -122,7 +128,7 @@ def _environment(cfg: Config, name: str, environ: Mapping[str, str],
         name=name, loaded=name == cfg.environment_name, trading_enabled=env.trading_enabled,
         requires_owner_authorization=env.requires_owner_authorization,
         keys_present=recorded.get(name) if held is None else held,
-        gate=_gate(trading_gate(as_loaded)),
+        gate=_gate(trading_gate(as_loaded, started_now=True)),
         authorization=(_authorization(as_loaded, env) if env.requires_owner_authorization
                        else None))
 
@@ -135,8 +141,9 @@ def _authorization(cfg: Config, env: EnvironmentConfig) -> api.AuthorizationReco
     """The gate's own check, plus what the file says (never its statement)."""
     # Bound to the committed broker key when keys come from the site: the same state the gate
     # reads; a state that closes the gate is the cause shown.
-    state = credential_state(cfg, env) if env.credential_state_file else None
-    check = state if isinstance(state, GateResult) else _authorization_valid(cfg, env, state)
+    state = committed_key(cfg, env) if env.credential_state_file else None
+    check = state if isinstance(state, GateResult) else _authorization_valid(
+        cfg, env, None if state is None else state.bound)
     path = cfg.root / env.authorization_file if env.authorization_file else None
     present = path is not None and path.is_file()
     record: dict[str, object] = {}
@@ -151,7 +158,7 @@ def _authorization(cfg: Config, env: EnvironmentConfig) -> api.AuthorizationReco
         file=env.authorization_file, present=present,
         environment=_shown(record.get("environment")),
         approved_on=_shown(record.get("approved_on")),
-        digest_matches=None if digest is None else digest == cfg.digest,
+        digest_matches=None if digest is None else digest == config_digests(cfg).fixed,
         valid=check.open, cause=check.cause, code=reason.code, params=reason.params)
 
 
@@ -196,13 +203,30 @@ def _preflight(settings: ReadinessSettings, today: date) -> api.ReadinessCheckV1
                   f"preflight {morning.outcome.value}")
 
 
+def _watchdog_started_day(path: Path) -> date | None:
+    """The New York date of the watchdog's latest start on a session day, from its journal; None
+    when there is none. Raises when a line cannot be read."""
+    try:
+        lines = path.read_text("utf-8").splitlines()
+    except FileNotFoundError:
+        return None
+    started: date | None = None
+    for line in lines:
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        if record["record"] == watchdog.START and "no_session" not in record:
+            started = date.fromisoformat(record["day"])
+    return started
+
+
 def _safeguard(settings: ReadinessSettings, today: date) -> api.ReadinessCheckV1:
     name = settings.config.environment_name
-    watchdog = _watchdog(settings.watchdog_journal, 0)
-    if watchdog.cause is not None:
+    try:
+        started = _watchdog_started_day(settings.watchdog_journal)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         return _check(api.ReadinessCode.UNATTENDED_SAFEGUARD, name, UNKNOWN,
-                      cause=watchdog.cause)
-    started = watchdog.started_day
+                      cause=f"watchdog journal unreadable ({type(exc).__name__})")
     if started is None:
         return _check(api.ReadinessCode.UNATTENDED_SAFEGUARD, name, FAIL, cause=NEVER_STARTED)
     value = started.isoformat()

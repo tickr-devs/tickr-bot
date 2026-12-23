@@ -23,10 +23,6 @@
   "FOREIGN_EXPOSURE",
   "GATE_CLOSED",
   "HALF_DAY",
-  "INSTRUMENT_CLOSE_ONLY",
-  "INSTRUMENT_DENIED",
-  "INSTRUMENT_HALTED",
-  "INSTRUMENT_NOT_TRADABLE",
   "NOTIONAL_OVER_CAP",
   "ORDER_PRICES_INVALID",
   "ORDER_PRICES_MISSING",
@@ -35,8 +31,6 @@
   "OWN_POSITION_OPEN",
   "PLANNED_LOSS_OVER_LIMIT",
   "POSITION_LIMIT_REACHED",
-  "PRICE_COLLAR_BREACH",
-  "PRICE_COLLAR_UNKNOWN",
   "PRICE_OUTSIDE_WINDOW",
   "QUANTITY_BELOW_ONE",
   "QUANTITY_NOT_WHOLE",
@@ -53,8 +47,6 @@
   "STOP_OUT_STREAK",
   "STRATEGY_NOT_EXTENDED",
   "SYMBOL_COOLDOWN",
-  "TRADABILITY_BUDGET_UNAVAILABLE",
-  "TRADABILITY_UNKNOWN",
   "UNRESOLVED_EXPOSURE",
   "WEEKLY_CEILING",
   "WEEKLY_MONEY_INVALID",
@@ -86,6 +78,8 @@
   "daily_money_unknown",
   "entries_not_wired",
   "entry_stop",
+  "model_no_scores",
+  "model_version_open",
   "no_session_today",
   "outside_regular_session",
   "own_trade_open",
@@ -127,6 +121,7 @@
   "status_unknown",
   "stop_held",
   "stop_rejected",
+  "stops_refused",
   "unknown_order",
   "unprotected",
   "unprotected_timeout",
@@ -302,6 +297,9 @@
   "order_not_listed": [
    []
   ],
+  "pause_unknown": [
+   []
+  ],
   "positions_read_failed": [
    [
     "error"
@@ -365,6 +363,12 @@
    [
     "covered",
     "held"
+   ]
+  ],
+  "stops_refused": [
+   [
+    "broker",
+    "trades"
    ]
   ],
   "unprotected_close_by_hand": [
@@ -431,6 +435,14 @@
     "keys"
    ]
   ],
+  "authorization_no_revision": [
+   []
+  ],
+  "authorization_not_checked": [
+   [
+    "cause"
+   ]
+  ],
   "authorization_not_toml": [
    []
   ],
@@ -464,6 +476,21 @@
    [
     "variable"
    ]
+  ],
+  "live_limits_changed": [
+   []
+  ],
+  "live_off": [
+   []
+  ],
+  "live_starting": [
+   []
+  ],
+  "live_turning_off": [
+   []
+  ],
+  "live_unreadable": [
+   []
   ],
   "no_broker_key": [
    []
@@ -904,7 +931,25 @@
     "seconds"
    ]
   ],
+  "command_superseded": [
+   []
+  ],
+  "command_withdrawn": [
+   []
+  ],
   "compare_same_version": [
+   []
+  ],
+  "confirmation_late": [
+   []
+  ],
+  "confirmation_stale": [
+   []
+  ],
+  "confirmation_unknown": [
+   []
+  ],
+  "confirmation_used": [
    []
   ],
   "database_unreadable": [
@@ -1003,6 +1048,15 @@
    [
     "detail"
    ]
+  ],
+  "live_already_on": [
+   []
+  ],
+  "live_still_ending": [
+   []
+  ],
+  "live_switch_unreadable": [
+   []
   ],
   "lock_held": [
    [
@@ -1440,19 +1494,6 @@
     "detail"
    ]
   ],
-  "restart_command_exited": [
-   [
-    "code"
-   ]
-  ],
-  "restart_command_failed": [
-   [
-    "error"
-   ]
-  ],
-  "restart_refused_operator_stop": [
-   []
-  ],
   "result_in_r_only": [
    []
   ],
@@ -1507,6 +1548,9 @@
     "time"
    ]
   ],
+  "sign_in_too_old": [
+   []
+  ],
   "simulation_failed": [
    [
     "detail",
@@ -1528,16 +1572,6 @@
     "setup",
     "symbol",
     "trigger"
-   ]
-  ],
-  "sleep_check_exited": [
-   [
-    "code"
-   ]
-  ],
-  "sleep_check_failed": [
-   [
-    "error"
    ]
   ],
   "start_exited": [
@@ -1593,6 +1627,9 @@
    []
   ],
   "step_up_key_missing": [
+   []
+  ],
+  "step_up_unattested": [
    []
   ],
   "steps_done": [
@@ -1791,10 +1828,6 @@
   "FOREIGN_EXPOSURE",
   "GATE_CLOSED",
   "HALF_DAY",
-  "INSTRUMENT_CLOSE_ONLY",
-  "INSTRUMENT_DENIED",
-  "INSTRUMENT_HALTED",
-  "INSTRUMENT_NOT_TRADABLE",
   "NOTIONAL_OVER_CAP",
   "ORDER_PRICES_INVALID",
   "ORDER_PRICES_MISSING",
@@ -1803,8 +1836,6 @@
   "OWN_POSITION_OPEN",
   "PLANNED_LOSS_OVER_LIMIT",
   "POSITION_LIMIT_REACHED",
-  "PRICE_COLLAR_BREACH",
-  "PRICE_COLLAR_UNKNOWN",
   "PRICE_OUTSIDE_WINDOW",
   "QUANTITY_BELOW_ONE",
   "QUANTITY_NOT_WHOLE",
@@ -1821,8 +1852,6 @@
   "STOP_OUT_STREAK",
   "STRATEGY_NOT_EXTENDED",
   "SYMBOL_COOLDOWN",
-  "TRADABILITY_BUDGET_UNAVAILABLE",
-  "TRADABILITY_UNKNOWN",
   "UNRESOLVED_EXPOSURE",
   "WEEKLY_CEILING",
   "WEEKLY_MONEY_INVALID",
@@ -1968,17 +1997,6 @@
    [
     "limit",
     "open"
-   ]
-  ],
-  "PRICE_COLLAR_BREACH": [
-   [
-    "bar_close",
-    "bar_distance",
-    "bar_max",
-    "limit",
-    "previous_ask",
-    "quote_distance",
-    "quote_max"
    ]
   ],
   "PRICE_OUTSIDE_WINDOW": [

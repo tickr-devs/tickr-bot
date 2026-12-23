@@ -54,16 +54,17 @@ position_notional_cap_usd = 1000
 # Daily loss ceiling in USD: today's NET realized loss (wins offset losses) + open reservations + new planned loss
 # (5000, so the reservations of 20 trades at planned_loss_usd fit); read by safety.
 max_daily_loss_usd = 5000
-# Optional percent-of-equity limits (backlog X2), 0 = off (as shipped: behavior is exactly the USD limits above; the owner
-# picks the values). Unit: percent of the account's net liquidation value (cash plus positions at market) as the broker
+# Optional percent-of-equity limits (backlog X2), 0 = off (as shipped: behavior is exactly the USD limits above; an owner
+# setting of the apps). Unit: percent of the account's net liquidation value (cash plus positions at market) as the broker
 # reported it. When a percent is above 0 its effective limit is the SMALLER of the USD limit and percent / 100 x equity, so
 # a percent can only tighten, never loosen. With any of them on, an entry is refused (EQUITY_UNKNOWN) when the equity is
-# unread, older than buying_power_max_age_seconds or not a positive number: never a fallback to the USD limit. Read by
-# admission (risk.admission) and runtime.entries. Planned loss per trade, percent of equity:
+# unread, older than buying_power_max_age_seconds or not a positive number: never a fallback to the USD limit. The
+# effective amounts size the entry too (risk.equity.at_equity). Read by admission (risk.admission), runtime.entries
+# and runtime.service. Planned loss per trade, percent of equity:
 planned_loss_percent = 0
-# Maximum notional per position, percent of equity (same rules as planned_loss_percent); read by admission.
+# Maximum notional per position, percent of equity (same rules and readers as planned_loss_percent).
 position_notional_cap_percent = 0
-# Daily loss ceiling, percent of equity (same rules as planned_loss_percent); read by admission.
+# Daily loss ceiling, percent of equity (same rules and readers as planned_loss_percent).
 max_daily_loss_percent = 0
 # Smallest daily-loss room a new trade is sized into, USD: near the ceiling a trade is sized down to the room left,
 # but below this room entries stop and status says "daily ceiling" (a smaller trade is not worth
@@ -96,19 +97,9 @@ max_quote_age_seconds = 5
 # Allowed lead of the provider clock over ours, seconds: a quote time up to this far ahead counts as age 0, further ahead = refuse; read by safety.
 # Also the lead a bot status file's written_at may have over the watchdog's clock reading; read by runtime.watchdog.
 max_clock_skew_seconds = 1
-# Per-symbol pause after a loss (spec section 7, check 4): true = after a trade
-# in a symbol closes at a loss today (New York date), no new entry in that symbol for the minutes
-# below; false = off (the minutes are then not read but must still be at least 1); read by safety.
-symbol_cooldown_after_loss_enabled = true
-# Pause length in minutes from the losing trade's close; an entry exactly at the end is allowed; read by safety.
-symbol_cooldown_minutes_after_loss = 30
 # Longest a resting limit entry (a strategy's pullback buy below the ask, Decision.rest_bars) may work, in completed M1
 # bars after the decision bar; a decision asking for more is refused; read by safety.
 max_entry_rest_bars = 10
-# Interval between snapshot reads of a working entry's quote, in seconds. Not read any more:
-# working entries are judged by the Massive stream's quote alone. Kept only as an editable
-# setting the live-protection tests name; removed with its settings entry in the config clean-up.
-entry_snapshot_interval_seconds = 3
 # Weekly loss ceiling in USD (backlog T11): this New York week's NET realized loss after fees (Monday to today, wins
 # offset losses, as the daily rule counts a day) + open reservations + the new trade's planned loss must stay at or
 # below it, else the entry is refused (WEEKLY_CEILING). Blocks new entries only, never exits or protection. 0 = off,
@@ -120,26 +111,6 @@ max_weekly_loss_usd = 0
 # streak; a losing exit that was not a stop fill leaves it as it is. Blocks new entries only, never exits or
 # protection. 0 = off, as shipped: the owner has not decided the number yet; read by safety and the status.
 stop_out_streak_limit = 0
-# Tradability check before an entry (backlog T8): true = for an entry every other check admitted, the bot asks the
-# broker whether the symbol may be opened now and refuses the entry when it is halted (INSTRUMENT_HALTED), close only
-# (INSTRUMENT_CLOSE_ONLY), denied (INSTRUMENT_DENIED) or not tradable (INSTRUMENT_NOT_TRADABLE), and when the answer is
-# missing, unknown or unreadable (TRADABILITY_UNKNOWN); exits are never checked. The broker adapter reads its broker's
-# own words into those states (broker/webull/adapter.py: two reads per admitted entry, counted in the request budget check,
-# TRADABILITY_BUDGET_UNAVAILABLE when they do not fit). false = off. Off until `tickr probe-tradability`
-# (docs/manual-trade.md) has checked the adapter's status lists against what the broker shows; read by safety and
-# runtime.entries.
-tradability_check_enabled = false
-# Price collar on an entry (backlog T10): an entry whose final limit price is further than this ratio from the close
-# of the last completed M1 bar, |limit - close| / close, is refused (PRICE_COLLAR_BREACH). 0 = off. Shipped off: no
-# measured number yet; the owner picks one from `python -m tickr.research collar` over captured days (docs/research.md).
-# While either side is on, an entry needs both references, the bar and the previous quote (PRICE_COLLAR_UNKNOWN
-# otherwise), and the refusal records both distances. Blocks entries only, never an exit or a stop; read by safety.
-entry_collar_bar_ratio = 0
-# Price collar, the quote side: refused when the final limit price is further than this ratio from the ask of the
-# stream quote before the current one, |limit - previous ask| / previous ask; that quote may be no older than
-# max_quote_age_seconds (PRICE_COLLAR_UNKNOWN otherwise). 0 = off, shipped off like the bar side (no measured number
-# yet); read by safety.
-entry_collar_quote_ratio = 0
 
 [session]
 # Market time zone for all session times; read by the calendar and the scheduler.
@@ -329,6 +300,10 @@ probe_client_order_id_prefix = "probe-"
 detail_poll_seconds = 3
 # Extra attempts to place a rejected protective stop before exiting the position; read by protection.
 stop_retry_attempts = 2
+# Trades in a row whose stop the broker refused after every attempt, or never showed working in max_unprotected_seconds,
+# with no accepted stop in between: at this many the
+# bot takes no new entry until the operator allows entries again (fence stops-refused); read by the engine.
+stops_refused_trades_limit = 3
 # Seconds between protective stop attempts; read by protection.
 stop_retry_spacing_seconds = 3
 # Detail reads per engine step (Sandbox Detail route: 30 per 60 s; one read every 3 s = 20 per minute); read by the engine.
@@ -600,9 +575,9 @@ host = "127.0.0.1"
 port = 8766
 # Host names the API answers to; requests whose Host (name:port) or Origin (http://name:port) is not one of these are refused (DNS rebinding / cross-site guard); read by the api server.
 allowed_hosts = ["127.0.0.1", "localhost"]
-# File, relative to data_dir, listing the Host headers (name, or name:port when not 443) the remote port answers to, one per line: the name of the HTTPS proxy in front of it, such as `tailscale serve` on this Mac, e.g. "mac.tailnet-name.ts.net". It names this machine, so it lives with the machine's data, never in this file; missing or empty = remote access off (the remote port is not opened); read by the api server and `pair` at start.
+# File, relative to data_dir, listing the Host headers (name, or name:port when not 443) the remote port answers to, one per line: the name the HTTPS proxy in front of it serves (Caddy on the bot server), e.g. "api.example.com". It names this machine, so it lives with the machine's data, never in this file; missing or empty = remote access off (the remote port is not opened); read by the api server and `pair` at start.
 remote_hosts_file = "remote-hosts.txt"
-# Second loopback port, for remote access only: every request on it must carry the paired bearer token whatever its Host, and `tailscale serve` points here, never at `port`; read by the api server.
+# Second loopback port, for remote access only: every request on it must carry the paired bearer token whatever its Host, and the HTTPS proxy (Caddy) points here, never at `port`; read by the api server.
 remote_port = 8767
 # File that held the SHA-256 (hex) of the one paired phone's bearer token before several devices could be paired, relative to data_dir; no longer written: when found, the api server and `python -m tickr.api devices` move it once into remote_devices_file as the device "default" (so that phone keeps working) and delete it.
 remote_token_hash_file = "remote-token.sha256"
@@ -629,8 +604,8 @@ remote_pairing_code_ttl_seconds = 600
 # are therefore set by the owner's side: how long a device that failed is locked out, and how many failures a correct
 # device can cause by itself. Read by the api server.
 # TCP peer address of the HTTPS proxy in front of the remote port, an IP address: Caddy on the server
-# (ops/aws/bot/files/Caddyfile, reverse_proxy 127.0.0.1, network_mode host) and `tailscale serve` on the Mac both
-# connect from 127.0.0.1. From this peer only, the last X-Forwarded-For entry is the client (each proxy replaces or
+# (tickr-infra ops/aws/bot/files/Caddyfile, reverse_proxy 127.0.0.1, network_mode host)
+# connects from 127.0.0.1. From this peer only, the last X-Forwarded-For entry is the client (each proxy replaces or
 # appends to what its caller sent); from any other peer, or without the header, the client is the peer; read by the api
 # server.
 remote_auth_trusted_proxy = "127.0.0.1"
@@ -765,7 +740,10 @@ web_cors_max_age_seconds = 600
 # change) is reachable with the cookie, but DELETE /devices (sign the account's other devices out) on that socket when
 # "/devices" is listed, and POST /account/onboarding/tour-seen (mark the account's tour seen) when "/account/onboarding"
 # is; read by the api server.
-web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/account/onboarding"]
+web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/account/onboarding", "/broker"]
+# Whether the site's page may enter, choose and remove a broker key (POST /broker/key on its live socket, handed to the
+# credentials worker; needs an environment with a credential_state_file); off answers 404; read by the api server.
+web_broker_keys_enabled = false
 # Whether a signed-in device may list its account's devices and sign others out (GET and DELETE /devices,
 # api/devicelist.py); off answers 404. The model, system and app a device reports at sign-in are kept either way; read by
 # the api server at start.
@@ -839,6 +817,22 @@ step_up_challenge_bytes = 32
 # replaces it), so this bounds memory if many devices ask at once; the oldest is dropped first. Above the handful of
 # devices one owner signs in (Mac, iPhone, iPad); read by the api server.
 step_up_max_open_challenges = 16
+# App ids (Apple team id, a dot, the bundle id; both are public in every build and in tickr.bot's
+# apple-app-site-association) whose App Attest proof of a step-up key is accepted at sign-in: the iPhone and iPad app;
+# read by the api server.
+step_up_ios_app_ids = ["2C66ZTA2N4.bot.tickr.ios"]
+# The same for the Mac app, whose proof must also show a Mac with its full system protections; read by the api server.
+step_up_mac_app_ids = ["2C66ZTA2N4.bot.tickr.mac"]
+# App Attest environments accepted, by Apple's names: "appattestdevelop" = a build signed with the team's own development
+# certificate, as Xcode installs it, "appattest" = every other build (on a Mac also a development one); read by the api
+# server.
+step_up_attest_environments = ["appattestdevelop", "appattest"]
+# May only a device with such a proof turn live trading on or confirm its limits; false = any signed-in device with a
+# step-up key may. Turning it off never needs one; read by the api server.
+step_up_attested_only = true
+# Largest accepted POST /session body in bytes; larger = refused. Apple's sample proof is 5,906 bytes, 7,876 as base64,
+# and the grant and the rest take under 2 KB; read by the api server.
+signin_max_request_bytes = 16384
 # Oldest macOS app build (CFBundleVersion, a whole number), the same rule as app_min_build_ios for the Mac app; read
 # by the api server and served at GET /app-support.
 app_min_build_macos = 0
@@ -921,7 +915,7 @@ live_fast_watch_seconds = 1
 live_watch_seconds = 5
 # Maximum unconsumed commands waiting in the inbox; more = new commands refused; read by the api server.
 max_pending_commands = 20
-# A command older than this many seconds when the bot reads it is refused as expired, never executed late; read by the bot via read_commands, and served at GET /settings so the apps keep a lost send's Idempotency-Key no longer than this.
+# A command older than this many seconds when the bot reads it is refused as expired, never executed late, except entry-stop on and stop-bot (contract.HELD_KINDS), which hold trading back and never expire; read by the bot via read_commands, and served at GET /settings so the apps keep a lost send's Idempotency-Key no longer than this.
 command_max_age_seconds = 60
 # How many of the latest processed commands the bot lists in status.json (recent_commands); read by the bot's status writer.
 status_recent_commands = 10
@@ -990,20 +984,6 @@ trade_whatif_outside_session_only = true
 # "Opens in" overnight and over weekends and holidays; none within them = null with a cause (the longest US closure
 # run is a few days); read by the api server.
 next_session_search_days = 10
-# Machine services GET /system reports under `host`: "mac" (the launchd watchdog's journal and restarts, and
-# caffeinate's no-sleep hold read with sleep_check_command) or "none" (a machine without them: `host` is null with a
-# cause); read by the api server. Server (2026-11-26 cutover): "none", the Linux server has neither launchd nor
-# caffeinate.
-system_services = "none"
-# Command GET /system runs to list the Mac's power assertions (its output is parsed for caffeinate's no-sleep holds,
-# nothing else is kept; on a Mac `["/usr/bin/pmset", "-g", "assertions"]`); used only when system_services = "mac",
-# where it must name a command; empty = none (the server: system_services = "none"); read by the api server.
-sleep_check_command = []
-# Seconds GET /system waits for sleep_check_command before reporting the hold as unknown; read by the api server.
-sleep_check_timeout_seconds = 2
-# Newest watchdog restart records GET /system returns (newest first; the apps show a few and the rest on demand);
-# read by the api server.
-system_restart_rows = 50
 # Training progress file a model training job writes (training-progress-v1, docs/api.md "GET /system"): relative to
 # data_dir, or an absolute or ~/ path outside the release (research jobs never write into it); missing = no job
 # reporting; read by the api server.
@@ -1146,11 +1126,6 @@ forget_symbol_seconds = 600
 # at once. Not counted: a symbol whose running series serves every observer (a copy of it is sent, no history read);
 # count; read by observers.runner.
 history_sends_per_pass = 30
-# Screener-signal observer folder under strategies/ (observers.ignition: paper trades only, signal from the screener rows,
-# exit on the stream's quotes of the symbols it follows and the discovery snapshots; records in
-# <decisions_dir>/<environment>/<NY date>/ignition.jsonl); "" = off; read by cli (run) and runtime.market. Off (paper
-# trades nobody uses after the re-scope to trading the model; the code stays until R28).
-ignition = ""
 
 [advisor]
 # NAME of the environment variable holding the Anthropic API key (the SDK reads it itself; only ANTHROPIC_API_KEY works);
@@ -1185,30 +1160,13 @@ backtest_stop_distance_edges_percent = [1, 2, 4, 8]
 # stop exit until the session end, both measured from the entry, increasing; read by advisor.backtest_evidence.
 backtest_excursion_edges_r = [0, 0.5, 1, 2, 3]
 
-[trailing_stop]
-# Stop tightening by replace (backlog T1): the broker stop of an open position only moves up toward the price, to the
-# best price since entry minus atr_multiple ATR, and to at least the fill price once the best price reached
-# breakeven_after_r R above it. Values provisional (old tracker #153-34, Q10). Nothing in the trading loop reads this
-# table yet; computed by tickr.risk.trailing.
-# Switch: true = the bot replaces its stops by this rule. Must stay false until the loop integration is merged after
-# the Webull replace check (docs/webull-facts.md F5); config load refuses true until then; read by config.load.
-enabled = false
-# Trail distance below the best price since entry, in ATR (the ATR of completed bars, USD per share); provisional
-# starting value from docs/backlog.md T1 ("best price since entry minus 1.5 ATR"); read by tickr.risk.trailing.
-atr_multiple = 1.5
-# Break-even step: once the best price since entry reached fill + this many R (R = fill - initial stop, USD per share),
-# the stop is at least the fill price; R; provisional starting value from docs/backlog.md T1 ("at least the fill price
-# after +1.0 R"); read by tickr.risk.trailing.
-breakeven_after_r = 1.0
-# Smallest tightening worth one replace request, USD per share: a new stop less than this above the current one is
-# not sent. 0 = no minimum step (off) until the owner sets a measured value; the loop PR measures it from the replace
-# request budget; at least 0; read by tickr.risk.trailing.
-min_move_usd = 0
-
 [model]
 # Trained model switch (backlog R24..R26): true = the trained model decides entries; false = it is not loaded and the
-# active strategy above decides as before. Must stay false until the live feed and the decision path are merged (config
-# load refuses true until then); read by config.load and tickr.model.bundle.
+# active strategy above decides as before. config.load refuses true while a bundle or the measured wait below is
+# empty or live_marker_quote is false. The levels, the exit rules and the sessions are in the bundles' manifests
+# (tickr.model.rules). While true the observer strategies do not run; entries
+# outside the regular session also need "model-l1" in [strategy] extended_hours_strategies. Read by config.load,
+# tickr.cli and runtime.
 enabled = false
 # Folder of model bundles, relative to [run] data_dir; one subfolder <name>-<version> per bundle with manifest.json and
 # one LightGBM file per head (docs: tickr.model.bundle); read by tickr.model.bundle.
@@ -1216,6 +1174,9 @@ bundles_dir = "models"
 # Bundle folder name <name>-<version> under bundles_dir that the bot loads when enabled; empty = none chosen; read by
 # tickr.model.bundle.
 bundle = ""
+# The bundle with the exit head, named like `bundle` above and scored for the held symbols only; empty = none chosen;
+# read by tickr.model.bundle and tickr.settings_version.
+exit_bundle = ""
 # Stock groups the frozen tick converter v11 works one after another (its TICK_GROUPS, set by the bot, never
 # inherited): 24 = the converter's default, as in the training's runs, pinned (one group is withdrawn:
 # with one engine thread 1 and 24 gave equal tables on the test day and at 500 synthetic stocks, but one stock-minute
@@ -1227,7 +1188,9 @@ tick_groups = 24
 # last quote weigh to the minute end, as in the training's whole-day tick file whenever the stock quotes again that
 # day; false = the plain prefix (that quote weighs 0). The parity experiment uses it and
 # keeps it out of the raw capture, carried state, counts and next minute; the open-day report measures the final-quote
-# approximation before any activation, so it stays off here with the model; read by tickr.model.live.
+# approximation before any activation, so it stays off here with the model. false also refuses a configured bundle that
+# reads a tick feature (live_marker_quote_off): it was trained with the marker's weights. Read by tickr.model.live and
+# tickr.model.bundle.
 live_marker_quote = false
 # Seconds after a minute's end before tickr.model.live may close that minute (late bars, trades, quotes and REST pages
 # still arriving), written as text, e.g. "2.5". Not measured yet: it awaits the arrival measurement of PR #796, so it
@@ -1238,33 +1201,63 @@ live_wait_after_minute_seconds = ""
 # on chunks of at most 500 tickers, tickr.model.features.incremental); 1 = in the bot's own process, no worker. A count
 # of processes, at least 1; read by config.load and tickr.model.live.
 live_table_workers = 1
-# Entry heads of the model (tickr.model.decide): ENT = the product of these heads' probabilities, as the training's
-# evaluation reads entries (p_enthit x p_entup); names of heads in the entry bundle's manifest; read by
-# tickr.model.decide.
-entry_heads = ["enthit", "entup"]
-# Exit head of the model (tickr.model.decide): a held symbol exits when this head's probability reaches exit_level (the
-# evaluation's p_exdn: the bid falls 10% before it gains 2%, by 19:55); a head name of the exit bundle; read by
-# tickr.model.decide.
-exit_head = "exdn"
-# ENT level at or above which a symbol enters at its first crossing of the day, a probability 0..1 written as text.
-# Empty = not fixed yet (the evaluation fixes it from the stop days): every entry refuses (level_unset); read by
-# config.load and tickr.model.decide.
-entry_level = ""
-# Exit head probability at or above which a held symbol exits, 0..1 written as text. Empty = not fixed yet (the exit
-# evaluation reads a frozen benchmark and stop-day quantiles; no level is chosen): a held symbol holds under its stop
-# (level_unset); read by config.load and tickr.model.decide.
-exit_level = ""
-# Fraction of the entry ask below which the model's entry stop sits, in (0, 1) exclusive written as text. Empty =
-# not fixed yet (the evaluation's replay uses the entry row's stored 10% stop path; its reference price is not
-# confirmed): every entry refuses; read by config.load and tickr.model.decide.
-entry_stop_fraction = ""
+# Symbols whose whole day so far one run of the pinned tick feature code takes when they enter
+# (tickr.model.features.tick_windows): more = fewer runs, but each symbol of a run holds about 60 arrays of the day's 960
+# minutes; no feature value depends on it. A count of symbols, at least 1; read by config.load and tickr.model.live.
+tick_enter_symbols = 100
+# How many places of each list (volume, gain, loss) the model's process follows ahead: the table code makes a row from
+# the first 500, and a symbol near them has its ticks since midnight before it gets there. More = more ticks to keep and
+# convert. A count of places, at least the table code's 500; a chosen margin, not measured on a live day; read by
+# tickr.model.live.
+follow_ahead_rank = 750
+# Histories (a symbol's trades and quotes since midnight, by REST) the model's process fetches at the same time. More =
+# faster, and more memory and requests at once. A count of threads, at least 1; a chosen number, not measured; read by
+# config.load and tickr.model.serve.
+backfill_workers = 8
+# How long one close of the model waits for the histories of its own new symbols before it goes on without them, in
+# seconds, at least 0. More = more minutes with every row, but later scores; a chosen number, not measured on a live day;
+# read by config.load and tickr.model.live.
+backfill_wait_seconds = 5
+# How often a close that waits for those histories looks whether a new symbol's first stream rows have come, so that its
+# history can be sent, in seconds, above 0. More = a history sent later within the wait; less = more idle wakes; a chosen
+# number, not measured; read by config.load and tickr.model.serve.
+backfill_look_seconds = 0.05
+# How long the model makes no scores after a drop of the stream while the missing bars of the whole market and the
+# missing ticks of its symbols are fetched by REST, in seconds, at least 0. When it is over and bars are still missing,
+# the model's day ends (stream_gap_unrepaired). More = a longer drop is survived, and more minutes without exits by the
+# model; a chosen number, not measured; read by config.load and tickr.model.serve.
+stream_gap_hold_seconds = 600
+# How often the model's process, while it waits, sends the history requests of symbols whose first stream rows have come
+# and looks whether a drop's hole is filled, in seconds, above 0. More = a new symbol's history and the first minute
+# after a drop come later; less = more idle wakes; a chosen number, not measured; read by config.load and
+# tickr.model.serve.
+history_step_seconds = 1
+# Stream text the bot may hold for the model's process (tickr.model.relay) when that process reads slower than Massive
+# sends; above it the model is cut off for the run (feed_behind) and the bot goes on without it, so a slow model never
+# takes the bot's memory. Bytes: 67108864 = 64 MiB. A chosen bound, not measured on the live feed; read by config.load
+# and tickr.model.relay.
+relay_max_waiting_bytes = 67108864
+# How long before 04:00 New York the model's process of the day starts: it reads 20 sessions of minute bars first, and
+# its bars must be live at 04:00 (a later start refuses the day). Minutes, at least 1; a chosen margin, not measured on
+# the server; read by config.load and tickr.runtime.model_process.
+process_lead_minutes = 30
+# How far the model's process steps back for the bot when both want the processor (its Unix nice value, 0 = equal, 19 =
+# last); it also tells the kernel to end it before any other process when the memory runs out; read by config.load and
+# tickr.model.serve.
+process_nice = 10
+# Folder of the day's converted ticks, relative to [run] data_dir; its subfolder `today` is emptied when the model's
+# process starts; read by tickr.model.serve.
+live_tick_dir = "model_ticks"
+# How often the bot tells the model's process up to which receipt it has everything (a minute is closed only after
+# such a mark), in seconds. More = later scores, less = more messages between the processes; read by config.load and
+# tickr.model.relay.
+relay_mark_seconds = 0.1
 
 [confidence_sizing]
 # Size by model confidence (backlog R30): true = a position's USD size scales linearly with the model's probability from
 # min_usd (probability 0) to max_usd (probability 1), never above [risk] position_notional_cap_usd; false = every
-# position is sized as before. Shipped off and not wired into the order path yet. Config load refuses true unless the
-# model probability is available ([model] enabled), 0 < min_usd <= max_usd and max_usd <= the position cap. Read by
-# config.load and tickr.risk.confidence_sizing.
+# position is sized as before. Not wired into the order path yet, so config load refuses true. Read by
+# config.load.
 by_confidence = false
 # Smallest position size in USD, at probability 0. The owner picks it (0 = not chosen); unused while by_confidence is
 # false. Read by config.load and tickr.research.__main__ (sizing what-if default).
@@ -1272,27 +1265,6 @@ min_usd = 0
 # Largest position size in USD, at probability 1. The owner picks it (0 = not chosen); unused while by_confidence is
 # false. Read by config.load and tickr.research.__main__ (sizing what-if default).
 max_usd = 0
-
-[exit_chase]
-# Limit-exit chase before a market exit (backlog X3): a close is sent as a SELL LIMIT priced through the bid,
-# re-priced by cancel-then-place (each cancel confirmed by a Detail read before the next order), and after the last
-# price a MARKET in the regular session (outside it: no MARKET, an alert and the stop rules). Read by tickr.engine.
-# Every number below is an old-tracker proposal (old Q22, Q110), not a decision: reconfirm before enabling.
-# Chase switch: false = every close is one MARKET order as before; config load refuses true until the chase is
-# wired to a live bid and ATR; read by tickr.engine.core.
-enabled = false
-# Ticks below the bid each chase price is set, count (one tick: 0.01 USD at or above 1 USD, 0.0001 below); old-tracker
-# proposal, reconfirm; read by tickr.engine.chase.
-ticks_through_bid = 1
-# Seconds a chase order works before it is cancelled and placed again at the new bid; old-tracker proposal,
-# reconfirm; read by tickr.engine.core.
-reprice_seconds = 10
-# Re-prices after the first chase order, count (0 = one LIMIT, then the market exit); old-tracker proposal,
-# reconfirm; read by tickr.engine.chase.
-max_reprices = 6
-# Worst chase price, in multiples of the symbol's ATR (USD per share) below the bid when the chase started: a price
-# below it ends the chase; old-tracker proposal, reconfirm; read by tickr.engine.chase.
-max_worse_atr = 0.5
 
 [massive]
 # Market data vendor of the model's inputs (the model's features come live from Massive, the same
@@ -1360,14 +1332,6 @@ stream_refused_retry_seconds = 60
 # Longest pause, seconds, between connections Massive keeps refusing (see stream_refused_retry_seconds); at least that
 # key (config check). A convenience bound: a renewed plan is picked up within this long; read by tickr.model.stream.
 stream_refused_retry_max_seconds = 900
-# Seconds the shared stream (tickr.model.stream) waits for Massive's acknowledgment of a subscribe parameter before it
-# re-sends that parameter once on the same connection (logged), and again after the re-send before it closes the
-# connection and reconnects with every subscription (a controlled reconnect: the gap is recorded like any drop).
-# EXPERIMENTAL, UNMEASURED: no acknowledgment delay has been measured on the real feed yet; 0 turns the resend and the
-# controlled reconnect off (an unacknowledged channel then stays refused until the next connection). The stream records
-# every send-to-acknowledgment wait on the monotonic clock (SharedStream.ack_waits) so this can be set from a
-# measurement; read by tickr.model.stream.
-stream_ack_timeout_seconds = 0
 # Seconds after a minute ends before Massive's REST aggregate of that minute is taken as complete: the bot's bars
 # (runtime.massive_bars) fill a stream hole and a symbol's day so far from REST only up to the latest minute that ended
 # this long ago, and refuse the bars (bars_gap) until a hole's last minute has. EXPERIMENTAL, UNMEASURED: late trade
@@ -1444,18 +1408,27 @@ news_probe_earnings_lookback_days = 7
 # tickr.model.newsprobe.
 news_probe_dir = "massive/news-probe"
 # Folder, relative to [run] data_dir, of the feed-arrival captures of `tickr probe-feed-arrival` (one sub-folder per New
-# York date, one gzip JSONL file per run): every Massive minute bar with its receipt time, for measurement only; read
-# by tickr.model.arrival.
+# York date, one gzip JSONL file per run) and of the running bot's own captures (arrival_log_enabled): every Massive
+# minute bar with its receipt time; read by tickr.model.arrival for the measurement and by tickr.model.serve for the
+# model's previous session when Massive has not published that day's file yet.
 arrival_dir = "massive/arrival"
+# true: the running bot records when each minute bar reached it, on its own stream connection, in arrival_dir (the
+# record a training row needs to use only bars the live bot had in hand); false: it does not. About 24 bytes a bar on
+# synthetic bars, so an estimated 50 MB a day at 2 million bars (not measured on a live day). The model has no other
+# source for the previous session before Massive publishes its file; read by tickr.runtime.bar_arrivals through
+# tickr.cli.
+arrival_log_enabled = true
 # Seconds between two flushes of the open capture to disk (a crash loses at most this much); a convenience pace of the
-# recorder, no decision depends on it; read by tickr.model.arrival.
+# recorder, no decision depends on it; the running bot writes its waiting bars at the same pace; read by
+# tickr.model.arrival and tickr.runtime.bar_arrivals.
 arrival_flush_seconds = 5
 # Seconds of the recorder's main loop between two checks for the end of the day; a convenience pace; read by
 # tickr.model.arrival.
 arrival_loop_seconds = 1
 # Seconds the recorder keeps listening after the calendar's extended close, for the last minute's bars and their
-# corrections, before it ends by itself; a convenience span of the measurement, not a measured value; read by
-# tickr.model.arrival.
+# corrections, before it ends by itself; a day built from the stream is whole only when the stream delivered until then,
+# so a drop or a stop of the bot within it refuses the day as the model's previous session. A convenience span, not a
+# measured value; read by tickr.model.arrival and, through tickr.model.serve, by tickr.model.streamday.
 arrival_tail_seconds = 300
 # Seconds after a minute's end at which `tickr report-feed-arrival` counts what had arrived (columns of the report:
 # 5 is the label's entry offset). REPORT ONLY: no guard, wait or freshness limit reads these; read by
@@ -1471,6 +1444,11 @@ stream_day_dir = "massive/stream_days"
 # Benzinga delay (receipt - last_updated, receipt - report time, receipt - published); a description of the measured
 # distribution, never a guard (`--out` writes every value); read by tickr.model.revisions.
 revision_report_quantiles = [0.5, 0.9, 0.99]
+# Folder, relative to [run] data_dir, of the dated stock types: the active tickers of stock_types with their type,
+# exchange and company ids, as the lists' once-a-day read of Massive returned them, one gzip JSON file per read whose
+# rows changed (<date>T<HHMMSS>.json.gz); kept forever, because Massive's table answers with today's types only; read by
+# tickr.data.security_types.
+security_types_dir = "massive/security_types"
 # Folder, relative to [run] data_dir, of the instrument profiles cache (tickr.data.massive_profiles): every active
 # stocks ticker of Massive's /v3/reference/tickers, downloaded once per New York day into <folder>/YYYY-MM-DD.json; a
 # file of an earlier day is deleted when today's is written; read by tickr.data.massive_profiles.
@@ -1584,6 +1562,10 @@ bot_exit_timeout_seconds = 120
 # today's; the largest is 292 MB, measured at 1.22 MB of memory per MB of file once parsed) plus its idle size, about
 # 0.8 GB; the rest stays for the bot and the watchdog. Read by runtime.systemd (render-systemd).
 api_memory_limit_mb = 1024
+# Host folder of the owner authorizations ([environments.*] authorization_file, written by `tickr
+# authorize-environment`), mounted read-only into the bot's jobs and the API at /app/authorization; Docker makes it,
+# empty and owned by root, when it is missing; read by render-systemd (limits.env TICKR_AUTHORIZATION_HOST).
+authorization_host_dir = "/srv/tickr/authorization"
 # Seconds after a forwarded SIGTERM before the supervisor alerts "bot did not stop" (must be below bot_exit_timeout_seconds); read by runtime.supervisor.
 stop_alert_after_seconds = 90
 # Preflight job start, server local time HH:MM, before bot_start_local, weekdays below; read by runtime.jobtimes when
@@ -1601,6 +1583,10 @@ launch_weekdays = [1, 2, 3, 4, 5]
 # its calendar-derived broker checks;
 # read by runtime.jobtimes.
 watchdog_start_local = "03:30"
+# Time of the once-a-day reminder that the operator's stop or entry-stop, or the bot's stops-refused block, is still in
+# force, New York time HH:MM, on days with a session: half an hour before the regular open. One set after this time is first reminded of the next day; read
+# by runtime.watchdog.
+operator_hold_reminder_local = "09:00"
 # Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: at
 # the extended close, when the bot's trading day ends (the job refuses to start inside it); it stops itself before the
 # next pre-market open (config/backtest.toml); read by runtime.jobtimes.
@@ -1628,8 +1614,8 @@ watchdog_bot_check_seconds = 60
 watchdog_status_stale_seconds = 60
 # Watchdog journal (JSON lines: checks and alerts), relative to data_dir; never the bot's database; read by runtime.watchdog.
 watchdog_journal_file = "watchdog.jsonl"
-# Watchdog alert state (which crash, disk level and calendar refusal it already alerted), relative to data_dir, so a
-# relaunched watchdog never alerts the same finding twice; read by runtime.watchdog.
+# Watchdog alert state (which crash, disk level and calendar refusal it already alerted, and the broker key it last
+# ended for), relative to data_dir, so a relaunched watchdog never alerts the same finding twice; read by runtime.watchdog.
 watchdog_state_file = "watchdog-state.json"
 # Watchdog run marker, relative to data_dir: written when the watchdog starts, removed when a stop signal (SIGTERM,
 # SIGINT) ends it. Found at a start, the previous run ended any other way (a crash, an out-of-memory kill), its checks
@@ -2017,6 +2003,104 @@ disk_poll_seconds = 0.5
 # 1 float64 ULP, 0 float32 ULP, both variants, identical serial settings; read by tickr.model.parity.
 engine_diagnostics = ["wdc-tburst 2026-11-17 WDC 19:16 tburst 1"]
 
+[broker_keys]
+# Broker keys entered on the site (docs/broker-keys.md). Used only for an environment whose credential_state_file is
+# named; none is today.
+# Public key (PEM) that checks the owner's grants for a key change, tickr-auth's signing key, relative to the
+# checkout; read by the credentials worker, which refuses to start with "".
+grant_key_file = ""
+# The grant's audience (`aud`), exactly; no sign-in grant has it; read by the credentials worker.
+grant_audience = "https://api.tickr.bot/broker"
+# Longest life of a grant that changes a key, exp minus iat, seconds: one relayed request; read by the credentials
+# worker.
+grant_max_lifetime_seconds = 60
+# Longest life of a grant that only looks at a change, exp minus iat, seconds: approve_seconds and choose_seconds below
+# with the time to send the key and a margin, so one passkey check covers the change; config/auth.toml [broker]
+# read_lifetime_seconds; read by the credentials worker.
+read_grant_max_lifetime_seconds = 720
+# Name of the env variable holding the worker's private key that opens sealed keys (base64 of a PKCS#8 PEM, RSA of
+# 3072 bits or more); read by the credentials worker.
+private_key_variable = "TICKR_KEYS_PRIVATE_KEY"
+# Name of the env variable holding the key the stored broker keys are sealed with (base64 of 32 bytes); read by the
+# credentials worker.
+data_key_variable = "TICKR_KEYS_DATA_KEY"
+# Name of the env variable holding the key the account digests are keyed by (base64 of 32 bytes); read by the
+# credentials worker.
+digest_key_variable = "TICKR_KEYS_DIGEST_KEY"
+# Folder of the worker's sockets, one per environment, `<environment>.sock` (absolute; setgid, the API's group);
+# written by the credentials worker.
+socket_dir = "/run/tickr-keys/socket"
+# Uid of the server's tickr-keys account (tickr-infra ops/aws/bot keys_uid): the API hands a request to no socket of
+# another account; read by the api server.
+worker_uid = 1502
+# Seconds the API waits for the worker's answer: a new key's first question to Webull is asked within it; read by the
+# api server.
+relay_timeout_seconds = 20
+# Uid and gid of the only account the worker answers and hands keys to: the bot image's user (TICKR_UID in
+# .github/workflows/server-image.yml); read by the credentials worker.
+reader_uid = 1500
+# Seconds one request may take to arrive, and its answer to leave; read by the credentials worker.
+answer_timeout_seconds = 5
+# Connections waiting while one is answered: one owner, one page; read by the credentials worker.
+socket_backlog = 4
+# Bytes one request may have: a grant (about 1 KB) and a sealed key (about 0.6 KB) with room; read by the credentials
+# worker.
+max_request_bytes = 8192
+# Folder of the sealed key files, one folder per environment in it (absolute, the worker's alone);
+# read and written by the credentials worker.
+store_dir = "/srv/tickr-keys/store"
+# Folder of the key states, one file per environment (absolute): written by the credentials worker, mounted read-only
+# into the containers of the api server and the bot; every credential_state_file lies in it; read by render-systemd.
+state_dir = "/srv/tickr-keys/state"
+# Folder in memory the active key is handed to the bot's start through (absolute; setgid, the bot's group, never
+# mounted into the API's container); written by the credentials worker, loaded by the container's start, and read by
+# runtime/key_change.py in the running bot and the watchdog (the generation's line only: which key a start would load).
+handover_dir = "/run/tickr-keys/handover"
+# Folder in memory where the bot reports which key it runs (absolute, never mounted into the API's container);
+# written by the bot, read by the credentials worker and by the watchdog through runtime/key_change.py.
+report_dir = "/run/tickr-keys/report"
+# Seconds between two rounds of the worker: one question to Webull while a key is being checked (its token routes take
+# 10 per 10 s), and a look at the bot's report; read by the credentials worker.
+loop_seconds = 5
+# Seconds the owner has to approve a new key in the Webull app (Webull gives about 5 minutes); read by the credentials
+# worker.
+approve_seconds = 300
+# Seconds the accounts of a checked key stay offered for a choice; read by the credentials worker.
+choose_seconds = 300
+# Random bytes in an attempt's id and in an account's one-use handle; at most 48, since tickr-auth takes an id of at most
+# 64 characters (auth/keygrant.py); read by the credentials worker.
+handle_bytes = 16
+# Last characters of an account number the page shows; read by the credentials worker.
+shown_digits = 4
+# Seconds after which a report of the bot no longer says what runs now; well above the time of one loop pass of the
+# bot; read by the credentials worker.
+report_max_age_seconds = 60
+
+[live]
+# The switch for an environment that requires owner authorization (docs/live-control.md); no other environment uses it.
+# The switch, its confirmations and the record of every admitted send, one file name in [run] data_dir; read by the
+# broker adapter's fence.
+store_file = "live-control.sqlite3"
+# Days a settled send, a closed confirmation and its receipt stay in that file; read by the broker adapter's fence.
+record_keep_days = 30
+# While Live is off or winding down, a sell is sized on a read of the positions and open orders at most this many seconds
+# old; an older one is read again before the send; read by the broker adapter's fence.
+holding_max_age_seconds = 5
+# A lost request counts as never arrived only in a read begun this many times its longest duration (the connection's
+# connect plus read timeout) after it was sent: once for the request itself, once as a margin; read by the broker
+# adapter's fence.
+absent_after_request_times = 2
+# The environment in use when it is not [run] environment: the bot writes its name here when it moves to the one the
+# owner turned live trading on for, and deletes the file when it moves back; one file name in [run] data_dir; read by
+# config.load in every process.
+environment_file = "environment-in-use.txt"
+# How often the API looks whether the bot moved to another environment, in seconds; it then ends and is started again
+# there (the watchdog looks at each of its checks); read by the api server.
+follow_seconds = 2
+# How long the owner has to confirm live trading with Face ID or Touch ID after the app asked for the text to sign, in
+# seconds; read by the api server.
+confirm_seconds = 120
+
 [environments.sandbox]
 # The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter
 # factory and the config checks.
@@ -2027,21 +2111,27 @@ trading_enabled = true
 requires_owner_authorization = false
 # Owner authorization file, relative to the repo root (empty = none); read by the trading gate.
 authorization_file = ""
-# State file of broker keys entered on the site, written by the credentials worker (root) with the committed key
-# generation, owner, account digest and any pending change, relative to [run] data_dir; "" = keys come from the env
-# file alone and no generation is checked; read by the trading gate.
+# State file of broker keys entered on the site, written by the credentials worker with the committed key generation,
+# owner, account digest, any pending change and what may be shown of the key, an absolute path directly in
+# [broker_keys] state_dir; "" = keys come from the env file alone and no generation is checked; read by the trading
+# gate, runtime/key_change.py and GET /broker (api/brokerview.py).
 credential_state_file = ""
-# Name of the env variable holding the key generation this process was started with (a counter, not a secret);
-# read by the trading gate when credential_state_file is set.
+# Name of the env variable holding the key generation this process was started with (a counter, not a secret; unset
+# for the env file's own key); read by the trading gate and runtime/key_change.py when credential_state_file is set,
+# and always by the account choice (broker/choice.py): a choice counts only for the key it was made under.
 generation_variable = "WEBULL_SANDBOX_GENERATION"
 # The broker account the operator chose in the app (POST /commands/choose-account): a keyed digest of it, never
 # its id, one file name in [run] data_dir, one per environment; written by the bot after a choice, read by the
-# broker adapter at the bot's start (no file = the account named by the connection's account_variable).
+# broker adapter at the bot's start (no file, or one made under another key = the account named by the connection's
+# account_variable).
 account_choice_file = "sandbox-account-choice.json"
 # This bot's random key (made once, 0600) that the account digests are keyed by, so a digest names the same account
 # after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;
 # made and read by the broker adapter at the bot's start.
 account_handle_key_file = "sandbox-account-handle.key"
+# The environment's own database of runs, trades and the journal, one file name in [run] data_dir; read by every
+# process that opens the store.
+runs_database_file = "tickr.sqlite3"
 
 [environments.production]
 # The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter
@@ -2053,21 +2143,27 @@ trading_enabled = false
 requires_owner_authorization = true
 # Owner authorization file, relative to the repo root; created by the owner, never committed.
 authorization_file = "authorization/production.toml"
-# State file of broker keys entered on the site, written by the credentials worker (root) with the committed key
-# generation, owner, account digest and any pending change, relative to [run] data_dir; "" = keys come from the env
-# file alone and no generation is checked; read by the trading gate.
+# State file of broker keys entered on the site, written by the credentials worker with the committed key generation,
+# owner, account digest, any pending change and what may be shown of the key, an absolute path directly in
+# [broker_keys] state_dir; "" = keys come from the env file alone and no generation is checked; read by the trading
+# gate, runtime/key_change.py and GET /broker (api/brokerview.py).
 credential_state_file = ""
-# Name of the env variable holding the key generation this process was started with (a counter, not a secret);
-# read by the trading gate when credential_state_file is set.
+# Name of the env variable holding the key generation this process was started with (a counter, not a secret; unset
+# for the env file's own key); read by the trading gate and runtime/key_change.py when credential_state_file is set,
+# and always by the account choice (broker/choice.py): a choice counts only for the key it was made under.
 generation_variable = "WEBULL_GENERATION"
 # The broker account the operator chose in the app (POST /commands/choose-account): a keyed digest of it, never
 # its id, one file name in [run] data_dir, one per environment; written by the bot after a choice, read by the
-# broker adapter at the bot's start (no file = the account named by the connection's account_variable).
+# broker adapter at the bot's start (no file, or one made under another key = the account named by the connection's
+# account_variable).
 account_choice_file = "production-account-choice.json"
 # This bot's random key (made once, 0600) that the account digests are keyed by, so a digest names the same account
 # after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;
 # made and read by the broker adapter at the bot's start.
 account_handle_key_file = "production-account-handle.key"
+# The environment's own database of runs, trades and the journal, one file name in [run] data_dir; read by every
+# process that opens the store.
+runs_database_file = "production.sqlite3"
 
 [brokers.webull.sandbox]
 # How the Webull adapter connects in [environments.sandbox]: hosts, credential variable names, token folder,
@@ -2086,6 +2182,9 @@ app_key_variable = "WEBULL_SANDBOX_APP_KEY"
 app_secret_variable = "WEBULL_SANDBOX_APP_SECRET"
 # Name of the env variable holding the account id; read by the broker adapter (presence only elsewhere).
 account_variable = "WEBULL_SANDBOX_ACCOUNT_ID"
+# Name of the env variable holding the access token approved while a key entered on the site was checked; unset with
+# keys from the env file; read by the broker adapter at its start.
+access_token_variable = "WEBULL_SANDBOX_TOKEN"
 # Token folder for this environment, relative to data_dir; read by the broker adapter.
 token_dir = "webull-token-sandbox"
 # Request budget per route per 60 seconds (Webull Sandbox limit); read by the request budget.
@@ -2138,6 +2237,9 @@ app_key_variable = "WEBULL_APP_KEY"
 app_secret_variable = "WEBULL_APP_SECRET"
 # Name of the env variable holding the account id; read by the broker adapter (presence only elsewhere).
 account_variable = "WEBULL_ACCOUNT_ID"
+# Name of the env variable holding the access token approved while a key entered on the site was checked; unset with
+# keys from the env file; read by the broker adapter at its start.
+access_token_variable = "WEBULL_TOKEN"
 # Token folder for this environment, relative to data_dir; read by the broker adapter.
 token_dir = "webull-token-production"
 # Request budget per route per 60 seconds: the strictest documented Production route (accounts, 10 per 30 s; docs, unverified) until per-route keys exist; read by the request budget.

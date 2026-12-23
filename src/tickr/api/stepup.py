@@ -2,9 +2,10 @@
 
 At sign-in (POST /session) an app may send `step_up_key`: base64 of a P-256 public key in
 X9.63 uncompressed form (65 bytes). The app creates it in the Secure Enclave with
-biometry-only access; the server cannot prove that from a public key, so this property is
-trusted from the signed-in app, and the owner authorization file stays the control that does
-not depend on it. The key is kept with the device and replaced only by a new sign-in.
+biometry-only access; a public key does not prove that, so with `[api] step_up_attested_only` it
+serves only once Apple attested that our app sent it (api/attest.py). The owner authorization file
+stays the control that does not depend on either. The key is kept
+with the device and replaced only by a new sign-in.
 
 For live-on the app asks for a challenge (`ChallengeBook.issue`), signs `signed_text(...)` with
 that key (ECDSA P-256 SHA-256, DER, base64) and sends both. `ChallengeBook.redeem` spends the
@@ -39,6 +40,7 @@ class StepUpCause(StrEnum):
     KEY_MISSING = "step_up_key_missing"
     EXPIRED = "step_up_expired"
     INVALID = "step_up_invalid"
+    UNATTESTED = "step_up_unattested"
 
 
 CAUSE_TEXT = {
@@ -46,6 +48,8 @@ CAUSE_TEXT = {
                               "Face ID or Touch ID"),
     StepUpCause.EXPIRED: "the challenge expired or was used: ask for a new one",
     StepUpCause.INVALID: "the step-up signature does not verify",
+    StepUpCause.UNATTESTED: ("Apple has not confirmed this device's step-up key: sign in again in "
+                             "the app on an iPhone, an iPad or a Mac with macOS 27"),
 }
 
 
@@ -57,6 +61,14 @@ class StepUpRefused(Exception):
 
 class BadStepUpKey(ValueError):
     """A `step_up_key` that is not a base64 uncompressed P-256 point."""
+
+
+@dataclass(frozen=True)
+class DeviceKey:
+    """A sign-in's step-up key: base64 of its point, and whether Apple attested it."""
+
+    key: str
+    attested: bool
 
 
 def parse_key(text: str) -> bytes:

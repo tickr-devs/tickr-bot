@@ -224,6 +224,17 @@ def auth_sync_enroll(settings: ApiSettings) -> int:
     return 0
 
 
+def follow_environment(cfg: config_module.Config, ended: threading.Event,
+                       end: Callable[[], None]) -> None:
+    """End this server when the bot moved to another environment: its supervisor starts it again
+    with that one's records (`[live] environment_file`)."""
+    while not ended.wait(cfg.live.follow_seconds):
+        if config_module.environment_moved(cfg):
+            print("tickr api ends: the bot moved to another environment", file=sys.stderr)
+            end()
+            return
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tickr.api")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"),
@@ -337,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
         remote.auth_alert = auth_alert(cfg)
         threading.Thread(target=remote.serve_forever, daemon=True).start()
         print(f"tickr api for the phone on http://{settings.host}:{remote.server_port}/ "
-              "(bearer token required; point tailscale serve here)", file=sys.stderr)
+              "(bearer token required; point the HTTPS proxy here)", file=sys.stderr)
     revoker = make_revoke_server(server)
     if revoker is not None:
         threading.Thread(target=revoker.serve_forever, daemon=True).start()
@@ -351,11 +362,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"tickr api reconciles with tickr-auth every {settings.auth_sync.poll_seconds} s",
               file=sys.stderr)
     attach_chart_source(server, cfg)
+    ended = threading.Event()
+    threading.Thread(target=follow_environment, args=(cfg, ended, server.shutdown),
+                     daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        ended.set()
         if poller is not None:
             poller.stop()
         if revoker is not None:

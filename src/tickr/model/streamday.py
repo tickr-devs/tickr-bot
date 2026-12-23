@@ -1,13 +1,17 @@
 """Stream-built day files: can a previous session built from the live
-minute-bar stream replace the published `minute_aggs` file at 04:00? Measurement only: nothing
-here trades, scores, decides or guards.
+minute-bar stream replace the published `minute_aggs` file at 04:00? `compare` measures it. The
+model's process (`tickr.model.serve`) uses `build` for the previous session when that file is not
+published yet, and only a day without a gap; nothing else here reaches a decision.
 
 `build` turns the day's feed-arrival captures (`tickr.model.arrival`, the retained stream: every
 AM message with its receipt time, and the connection gaps) into the day the model's `DayBars`
 holds at the end of the stream: each message is replayed through `DayBars.add` in receipt
 order, so a later message of the same symbol-minute (a correction) replaces the earlier one,
-exactly as live. Each row also carries its first and last receipt (wall ns) and its count of
-corrections (messages after the first).
+exactly as live. A day is whole when the stream delivered from its open until `[massive]
+arrival_tail_seconds` after its close, when the last minute's bars are in: a drop that was over
+before the open, or came after that, is no gap of the day. Each row also
+carries its first and last receipt (wall ns) and its count of corrections (messages after the
+first).
 
 `write` keeps it under `[run] data_dir` / `[massive] stream_day_dir`: `<date>.gaps.json` (the
 day's gaps: connection drops, the recorder not running, and the day before the first run or
@@ -79,8 +83,10 @@ def _ns(t: datetime.datetime) -> int:
     return int(t.timestamp()) * NS
 
 
-def build(captures: Sequence[Path], day: MarketDay) -> StreamDay:
-    """The day `DayBars` holds after replaying every captured AM message in receipt order."""
+def build(captures: Sequence[Path], day: MarketDay, tail_seconds: int) -> StreamDay:
+    """The day `DayBars` holds after replaying every captured AM message in receipt order.
+    `tail_seconds`: how long after the close the stream must have delivered for the last minute's
+    bars and their corrections to be in (`[massive] arrival_tail_seconds`)."""
     import pandas as pd
 
     if not captures:
@@ -114,8 +120,11 @@ def build(captures: Sequence[Path], day: MarketDay) -> StreamDay:
     frame["corrections"] = [receipts[k][2] - 1 for k in keys]
     frame = frame.sort_values(["ticker", "window_start"], kind="stable").reset_index(drop=True)
     cap = arrival.read_captures(captures)
-    gaps = list(cap.outages)
-    lo, hi = _ns(day.premarket_open), _ns(day.extended_close)
+    lo, hi = _ns(day.premarket_open), _ns(day.extended_close) + tail_seconds * NS
+    # `outages` run to the next bar received, which before the open is the day's first
+    over = {(down, cause) for down, up, cause in cap.drops if up <= lo}
+    gaps = [(a, b, cause) for a, b, cause in cap.outages
+            if a < hi and b > lo and (a, cause) not in over]
     if cap.spans and cap.spans[0][0] > lo:
         gaps.append((lo, cap.spans[0][0], "not running"))
     if cap.spans and cap.spans[-1][1] < hi:
@@ -157,7 +166,8 @@ def write(cfg: Config, sd: StreamDay) -> Path:
 
 def retain(cfg: Config, day: MarketDay) -> Path:
     """Build and keep `day` from all of its captures (the recorder calls it at the day's end)."""
-    return write(cfg, build(arrival.day_captures(cfg, day.ny_date.isoformat()), day))
+    return write(cfg, build(arrival.day_captures(cfg, day.ny_date.isoformat()), day,
+                            cfg.massive.arrival_tail_seconds))
 
 
 def read(cfg: Config, day: str, day_path: Path | None = None) -> StreamDay:

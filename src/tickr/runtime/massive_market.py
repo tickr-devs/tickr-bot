@@ -224,26 +224,30 @@ class GuardedTotals:
 
 
 class BarSinks:
-    """Two sinks in the stream's one bars slot: the run's minute bars (`StreamBars`, `first`)
-    and the lists' whole-market totals (`GuardedTotals`, `second`, which never raises). Every
-    message, drop and gap goes to both, `first` first. `refusal` is `first`'s alone: a totals
-    gap refuses the lists (their own `totals_gap`), never a decision's bars."""
+    """The sinks in the stream's one bars slot: the run's minute bars (`StreamBars`, `first`),
+    then those that never raise (`others`): the lists' whole-market totals (`GuardedTotals`) and
+    the arrival record (`runtime.bar_arrivals.BarArrivals`). Every message, drop and gap goes to
+    all, `first` first. `refusal` is `first`'s alone: a totals gap refuses the lists (their own
+    `totals_gap`), never a decision's bars."""
 
-    def __init__(self, first: GapBarSink, second: GapBarSink) -> None:
+    def __init__(self, first: GapBarSink, *others: GapBarSink) -> None:
         self.first = first
-        self.second = second
+        self.others = others
 
     def add(self, message: Mapping[str, Any], arrived: Any) -> None:
         self.first.add(message, arrived)
-        self.second.add(message, arrived)
+        for sink in self.others:
+            sink.add(message, arrived)
 
     def down(self, down: Any, cause: str) -> None:
         self.first.down(down, cause)
-        self.second.down(down, cause)
+        for sink in self.others:
+            sink.down(down, cause)
 
     def gap(self, down: Any, up: Any, cause: str) -> None:
         self.first.gap(down, up, cause)
-        self.second.gap(down, up, cause)
+        for sink in self.others:
+            sink.gap(down, up, cause)
 
     def refusal(self, cutoff: Any) -> str | None:
         return self.first.refusal(cutoff)

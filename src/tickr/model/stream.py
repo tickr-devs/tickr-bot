@@ -13,14 +13,7 @@ WebSocket connection?").
   `{"ev":"status","status":"success","message":"subscribed to: T.AAPL"}`; a parameter without
   one has not taken. Every subscribe request is recorded with its send time and every parameter
   with its acknowledgment receipt, per connection (`acks`). A decision on a channel whose
-  parameter is not acknowledged at its cutoff refuses (`stream_not_acknowledged`). A missing
-  acknowledgment: after `[massive] stream_ack_timeout_seconds` (experimental,
-  unmeasured; 0 = off) the missing parameters are re-sent once on the same connection (logged,
-  recorded in `requests` as a resend); still missing that long after the resend, the stream
-  closes the connection itself and reconnects (cause `ack_timeout`, a gap like any drop) with
-  every subscription. Each send-to-acknowledgment wait is recorded on the monotonic clock
-  (`ack_waits`) so the timeout can be set from a measurement. A late acknowledgment is judged
-  only once the router has caught up, so a queued one is never taken as missing.
+  parameter is not acknowledged at its cutoff refuses (`stream_not_acknowledged`).
 - **Backpressure.** Massive drops a client that reads too slowly once its server-side buffer
   fills, and advises reading packets into a queue before parsing them. The socket thread only
   stamps the receipt time and queues the raw text; a router thread parses and hands each event
@@ -40,6 +33,11 @@ WebSocket connection?").
   then live once its quotes are acknowledged; its trades join or leave with `set_trades` while
   it is followed, each by its own subscribe or unsubscribe. The model's stream keeps trades and
   quotes for every symbol, and a symbol is live once both are acknowledged.
+- **A tap (`tap`, `follow_tap`).** One second reader of the connection (`StreamTap`: the model's
+  process, tickr.model.relay) is handed every frame as text after its events went to the lanes,
+  and may follow symbols of its own, trades and quotes. What only the tap asked for is subscribed
+  but never reaches the lanes or the sink, so the bot's own reading does not grow with it. A
+  parameter both want is subscribed once and leaves when neither wants it.
 - **Disconnects.** Subscriptions do not carry over a reconnect. A drop opens a gap at once on
   every channel it carries: `DayBars.down` for the bars, `TickStore.down` for every tick key.
   The stream waits `[massive] stream_release_pause_seconds` (Massive's documented release
@@ -85,7 +83,6 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Any, Protocol
 
 from tickr.config import Config
@@ -106,7 +103,6 @@ BARS_PARAM = "AM.*"
 ACK_PREFIX = "subscribed to: "  # protocol constant of Massive's subscribe acknowledgment
 STREAM_REFUSALS = ("auth_failed", "max_connections", "error")
 NS_PER_S = 10**9
-ACK_TIMEOUT = "ack_timeout"  # the cause of a controlled reconnect after a missing acknowledgment
 
 log = logging.getLogger(__name__)
 
@@ -123,8 +119,6 @@ class Ack:
     acked_ns: int | None = None
     acked_mono: int | None = None
     offset_ns: int | None = None
-    resent_ns: int | None = None
-    resent_mono: int | None = None
     dropped_ns: int | None = None
 
     @property
@@ -144,10 +138,6 @@ class Link:
     closed_ns: int | None = None
     closed_mono: int | None = None
     cause: str | None = None
-
-
-class AckTimeout(Exception):
-    """A parameter stayed unacknowledged after its one resend: end the connection, reconnect."""
 
 
 class GapBarSink(Protocol):
@@ -175,6 +165,24 @@ class TickSink(Protocol):
     def down(self, keys: list[str], down_ns: int, cause: str, mono_ns: int) -> None: ...
 
     def up(self, up_ns: int, mono_ns: int, keys: list[str] | None = None) -> None: ...
+
+
+class StreamTap(Protocol):
+    """A second reader of the connection (module text). Called on the stream's threads, `acked`
+    also on the caller's under the stream's lock: it must return at once and call nothing back."""
+
+    def frame(self, raw: str, recv_ns: int) -> None:
+        """A frame of the live connection, after its events went to the lanes."""
+
+    def acked(self, param: str, at_ns: int, mono_ns: int) -> None:
+        """`param` (the bars, or one the tap follows) is delivered on this connection, by the
+        frames handed after this call."""
+
+    def dropped(self, down_ns: int, mono_ns: int, cause: str) -> None:
+        """The connection ended: every parameter is gone until it is acknowledged again."""
+
+    def ended(self, cause: str) -> None:
+        """The stream ended for the run (an unreadable frame): nothing more comes."""
 
 
 QUOTES = "quotes"
@@ -277,6 +285,13 @@ class Lane:
                 self.max_lag_ns = max(self.max_lag_ns, lag)
                 self._cond.notify_all()
 
+    def handled_until(self, now_ns: int) -> int:
+        """The latest receipt up to `now_ns` of which every item was handed and handled."""
+        with self._cond:
+            head = self._busy if self._busy is not None else (
+                self._items[0][1] if self._items else None)
+            return now_ns if head is None else min(now_ns, head - 1)
+
     def caught_up(self, cutoff_ns: int) -> bool:
         """True when no item received by `cutoff_ns` waits or is being handled."""
         with self._cond:
@@ -335,8 +350,11 @@ class SharedStream:
         self.symbols: set[str] = set()
         # Symbols whose trades are wanted (module text); None: every followed symbol's.
         self.trades: set[str] | None = None if all_trades else set()
+        self.tap: StreamTap | None = None
+        self.tapped: set[str] = set()  # the symbols the tap follows
+        self._stamp = threading.Lock()  # a frame's receipt stamp and its place in the router
         self.acks: dict[str, list[Ack]] = {}  # param -> one entry per connection it was sent on
-        # (connection, sent wall ns, params, "subscribe" or "resend")
+        # (connection, sent wall ns, params, "subscribe" or "unsubscribe")
         self.requests: list[tuple[int, int, tuple[str, ...], str]] = []
         self.links: list[Link] = []
         # Receipt (wall ns) of the newest message of any kind on the current connection; None
@@ -372,10 +390,41 @@ class SharedStream:
     def _tick_keys(self) -> list[str]:
         return [MARKET] if self.market else sorted(self.symbols)
 
-    def _tick_params(self, keys: list[str]) -> list[str]:
+    def _tick_params(self, keys: Iterable[str]) -> list[str]:
+        """What this side reads of `keys` (the tap's own parameters are not in it)."""
         return [f"{CHANNELS[kind]}.{key}" for key in keys for kind in KINDS
                 if kind != TRADES or self.trades is None or key == MARKET
                 or key in self.trades]
+
+    def _wanted(self, keys: Iterable[str]) -> list[str]:
+        """The parameters of `keys` that this side or the tap wants subscribed now."""
+        out = []
+        for key in keys:
+            own = self._tick_params([key]) if key == MARKET or key in self.symbols else []
+            out += own if key not in self.tapped else [f"{CHANNELS[kind]}.{key}"
+                                                       for kind in KINDS]
+        return out
+
+    def _change(self, before: list[str], after: list[str]) -> None:
+        """Sends what changed between two `_wanted` lists of the same keys; the acknowledgments
+        of a parameter that left are dropped. Not logged in: the next login sends what is wanted
+        then."""
+        joined = [p for p in after if p not in before]
+        left = [p for p in before if p not in after]
+        now = self.clock()
+        for param in left:
+            for entry in self.acks.get(param, []):
+                if entry.dropped_ns is None:
+                    entry.dropped_ns = now
+        ws = self._ws
+        if ws is None or self.market:
+            return
+        if joined:
+            self._caller_send(ws, lambda: self._send(ws, joined))
+        if left:
+            self.requests.append((self._conn, now, tuple(left), "unsubscribe"))
+            self._caller_send(ws, lambda: ws.send(json.dumps(
+                {"action": "unsubscribe", "params": ",".join(left)})))
 
     def _live_params(self, key: str) -> list[str]:
         """The parameters whose acknowledgment makes `key` live (module text)."""
@@ -383,18 +432,12 @@ class SharedStream:
             return [f"{CHANNELS[kind]}.{key}" for kind in KINDS]
         return [f"{CHANNELS[QUOTES]}.{key}"]
 
-    def _send(self, ws: Any, params: list[str], resend: list[Ack] | None = None) -> None:
-        """One subscribe request, recorded before it is sent; `resend` names the entries whose
-        parameters it sends again (once each)."""
+    def _send(self, ws: Any, params: list[str]) -> None:
+        """One subscribe request, recorded before it is sent."""
         sent, sent_mono = self.clock(), self.mono()
-        self.requests.append((self._conn, sent, tuple(params),
-                              "resend" if resend is not None else "subscribe"))
-        if resend is not None:
-            for entry in resend:
-                entry.resent_ns, entry.resent_mono = sent, sent_mono
-        else:
-            for param in params:
-                self.acks.setdefault(param, []).append(Ack(param, self._conn, sent, sent_mono))
+        self.requests.append((self._conn, sent, tuple(params), "subscribe"))
+        for param in params:
+            self.acks.setdefault(param, []).append(Ack(param, self._conn, sent, sent_mono))
         ws.send(json.dumps({"action": "subscribe", "params": ",".join(params)}))
 
     def add(self, symbol: str) -> bool:
@@ -405,10 +448,12 @@ class SharedStream:
         with self._lock:
             if symbol in self.symbols:
                 return False
+            before = self._wanted([symbol])
             self.symbols.add(symbol)
-            if self._ws is not None and not self.market:
-                ws = self._ws
-                self._caller_send(ws, lambda: self._send(ws, self._tick_params([symbol])))
+            self._change(before, self._wanted([symbol]))
+            now = self.clock()
+            if before and all(self._acked_at(p, now) for p in self._live_params(symbol)):
+                self.ticks.subscribe([symbol], now)  # already delivered, for the tap
             return True
 
     def remove(self, symbol: str) -> bool:
@@ -419,20 +464,11 @@ class SharedStream:
         with self._lock:
             if symbol not in self.symbols:
                 return False
+            before = self._wanted([symbol])
             self.symbols.discard(symbol)
-            params = self._tick_params([symbol])
-            now, now_mono = self.clock(), self.mono()
-            for param in params:
-                for entry in self.acks.get(param, []):
-                    if entry.dropped_ns is None:
-                        entry.dropped_ns = now
             self._open.pop(symbol, None)
-            self.ticks.down([symbol], now, UNFOLLOWED, now_mono)
-            if self._ws is not None and not self.market:
-                ws = self._ws
-                self.requests.append((self._conn, now, tuple(params), "unsubscribe"))
-                self._caller_send(ws, lambda: ws.send(json.dumps(
-                    {"action": "unsubscribe", "params": ",".join(params)})))
+            self.ticks.down([symbol], self.clock(), UNFOLLOWED, self.mono())
+            self._change(before, self._wanted([symbol]))
             return True
 
     def set_trades(self, symbols: Iterable[str]) -> None:
@@ -444,25 +480,46 @@ class SharedStream:
         with self._lock:
             if self.trades is None:
                 return
-            joined = sorted((wanted - self.trades) & self.symbols)
-            left = sorted((self.trades - wanted) & self.symbols)
+            moved = sorted((wanted ^ self.trades) & self.symbols)
+            before = self._wanted(moved)
             self.trades = wanted
-            if self.market or self._ws is None:
-                return  # sent at the next login
-            ws = self._ws
-            if joined:
-                params = [f"{CHANNELS[TRADES]}.{s}" for s in joined]
-                self._caller_send(ws, lambda: self._send(ws, params))
-            if left:
-                gone = [f"{CHANNELS[TRADES]}.{s}" for s in left]
-                now = self.clock()
-                for param in gone:
-                    for entry in self.acks.get(param, []):
-                        if entry.dropped_ns is None:
-                            entry.dropped_ns = now
-                self.requests.append((self._conn, now, tuple(gone), "unsubscribe"))
-                self._caller_send(ws, lambda: ws.send(json.dumps(
-                    {"action": "unsubscribe", "params": ",".join(gone)})))
+            self._change(before, self._wanted(moved))
+
+    def set_tap(self, tap: StreamTap | None) -> None:
+        """Attach the second reader (told at once that the bars are delivered, when they are),
+        or detach it: what only it followed is unsubscribed."""
+        with self._lock:
+            before = self._wanted(sorted(self.tapped))
+            left, self.tapped = sorted(self.tapped), set()
+            self.tap = tap
+            self._change(before, self._wanted(left))
+            if tap is not None and self._acked_at(BARS_PARAM, self.clock()):
+                tap.acked(BARS_PARAM, self.clock(), self.mono())
+
+    def detach_tap(self, tap: StreamTap) -> None:
+        """Detach `tap` if it is still the one attached (its successor may already be)."""
+        with self._lock:
+            if self.tap is tap:
+                self.set_tap(None)
+
+    def follow_tap(self, symbols: Iterable[str]) -> None:
+        """Trades and quotes of `symbols` for the tap, until it is detached. A parameter already
+        delivered is acknowledged to it at once, a new one when Massive does."""
+        if self.market:
+            raise ModelRefused("tick_subscription", "a tap needs [massive] tick_subscription "
+                               "per symbol")
+        with self._lock:
+            tap = self.tap
+            new = sorted(set(symbols) - self.tapped)
+            if tap is None or not new:
+                return
+            before = self._wanted(new)
+            self.tapped.update(new)
+            self._change(before, self._wanted(new))
+            now, mono = self.clock(), self.mono()
+            for param in before:
+                if self._acked_at(param, now):
+                    tap.acked(param, now, mono)
 
     def _caller_send(self, ws: Any, send: Callable[[], None]) -> None:
         """A request sent from a caller's thread (`add`, `remove`), not the socket's. A failed
@@ -489,7 +546,8 @@ class SharedStream:
 
     def _login(self, ws: Any) -> None:
         with self._lock:
-            self._send(ws, [BARS_PARAM] + self._tick_params(self._tick_keys()))
+            keys = [MARKET] if self.market else sorted(self.symbols | self.tapped)
+            self._send(ws, [BARS_PARAM] + self._wanted(keys))
 
     def _acked(self, param: str, recv_ns: int, recv_mono: int) -> None:
         with self._lock:
@@ -502,6 +560,10 @@ class SharedStream:
                 self.counts["unexpected_ack"] += 1
                 return
             entry.acked_ns, entry.acked_mono, entry.offset_ns = recv_ns, recv_mono, self.offset()
+            if self.tap is not None and (param == BARS_PARAM
+                                         or param.split(".", 1)[1] in self.tapped):
+                # not the bot's own symbols: one of those may leave without a word to the tap
+                self.tap.acked(param, recv_ns, recv_mono)
             if param == BARS_PARAM:
                 if BARS_PARAM in self._open:
                     down, cause = self._open.pop(BARS_PARAM)
@@ -509,6 +571,8 @@ class SharedStream:
                     self._backfill.append((BARS, MARKET, down, recv_ns))
                 return
             key = param.split(".", 1)[1]
+            if not self.market and key not in self.symbols:
+                return  # the tap's alone
             params = self._live_params(key)
             if param not in params:
                 return  # trades joining a symbol already live on its quotes
@@ -525,42 +589,6 @@ class SharedStream:
                    and (e.dropped_ns is None or e.dropped_ns > cutoff_ns)
                    for e in self.acks.get(param, []))
 
-    def _check_acks(self, ws: Any, conn: int) -> None:
-        """A missing acknowledgment: one logged resend on this connection after the timeout,
-        then `AckTimeout` (a controlled reconnect) after the timeout again (module text)."""
-        timeout = Decimal(self.m.stream_ack_timeout_seconds)
-        if timeout <= 0 or not self.router.caught_up(self.clock()):
-            return  # off, or an acknowledgment may still wait in the router
-        limit = int(timeout * NS_PER_S)
-        now = self.mono()
-        with self._lock:
-            if self._ws is None:
-                return
-            missing = [e for entries in self.acks.values() for e in entries
-                       if e.conn == conn and e.acked_ns is None and e.dropped_ns is None]
-            expired = [e.param for e in missing
-                       if e.resent_mono is not None and now - e.resent_mono >= limit]
-            if expired:
-                log.warning("stream: %d parameter(s) still unacknowledged after one resend on "
-                            "connection %d (first %s); reconnecting", len(expired), conn,
-                            expired[0])
-                raise AckTimeout(",".join(expired))
-            due = [e for e in missing if e.resent_mono is None and now - e.sent_mono >= limit]
-            if due:
-                log.warning("stream: no acknowledgment of %d parameter(s) within %ss on "
-                            "connection %d (first %s); re-sending once", len(due), timeout,
-                            conn, due[0].param)
-                self.counts["ack_resends"] += 1
-                self._send(ws, [e.param for e in due], resend=due)
-
-    def ack_waits(self) -> list[tuple[str, int, int, bool]]:
-        """The measurement of the acknowledgment delay: (param, connection, monotonic ns from
-        the first send to the acknowledgment, whether it was re-sent) of every acknowledged
-        parameter. Recorded, no limit applied."""
-        with self._lock:
-            return [(e.param, e.conn, e.wait_ns, e.resent_mono is not None)
-                    for entries in self.acks.values() for e in entries if e.wait_ns is not None]
-
     def _dropped(self, down: int, down_mono: int, cause: str) -> None:
         """Every channel of the connection that ended at `down` is gapped until re-acked."""
         with self._lock:
@@ -569,10 +597,17 @@ class SharedStream:
                     if entry.conn == self._conn and entry.dropped_ns is None:
                         entry.dropped_ns = down
             keys = self._tick_keys()
+            if self.tap is not None:
+                self.tap.dropped(down, down_mono, cause)
             self.bars.down(down, cause)
             self.ticks.down([k for k in keys if k not in self._open], down, cause, down_mono)
             for key in [BARS_PARAM, *keys]:
                 self._open.setdefault(key, (down, cause))
+
+    def _end_tap(self, exc: ModelRefused) -> None:
+        with self._lock:
+            if self.tap is not None:
+                self.tap.ended(exc.cause)
 
     def take_backfill(self) -> list[tuple[str, str, int, int]]:
         """The closed gaps not taken yet, (channel, key, down_ns, up_ns): channel `AM` (key `*`,
@@ -599,9 +634,23 @@ class SharedStream:
                 if not self._current(conn) or self._ws is None:
                     self.counts["stale_or_early_events"] += 1
                     continue
+                if ev != BARS and self.tapped and not self._reads(ev, message.get("sym")):
+                    self.counts["tap_events"] += 1
+                    continue
                 self.lanes[ev].put(message, recv_ns, recv_mono)
             else:
                 self.counts["other_events"] += 1
+        tap = self.tap
+        if tap is not None and self._current(conn):
+            tap.frame(raw, recv_ns)
+
+    def _reads(self, channel: str, symbol: Any) -> bool:
+        """Whether an event is this side's own: False when only the tap follows its symbol, or
+        its trades. A symbol neither follows goes to the lanes as it does without a tap."""
+        if not isinstance(symbol, str) or symbol not in self.tapped:
+            return True
+        return symbol in self.symbols and (channel != CHANNELS[TRADES] or self.trades is None
+                                           or symbol in self.trades)
 
     def _status(self, conn: int, message: Mapping[str, Any], recv_ns: int,
                 recv_mono: int) -> None:
@@ -641,6 +690,14 @@ class SharedStream:
         pause = min(first * (2 ** self._refused_in_row), self.m.stream_refused_retry_max_seconds)
         self._refused_in_row += 1
         return float(max(pause, self.m.stream_release_pause_seconds))
+
+    def routed_until(self) -> int | None:
+        """The latest receipt up to which every frame was routed (and handed to the tap); None
+        once the router failed: nothing more is. The stamp lock keeps a frame that is stamped
+        and not queued yet from being passed over."""
+        with self._stamp:
+            until = self.router.handled_until(self.clock())
+        return None if self.router.failed is not None else until
 
     def silent_seconds(self) -> float | None:
         """Seconds since the current connection's newest message of any kind (or its opening),
@@ -687,12 +744,11 @@ class SharedStream:
                     try:
                         raw = ws.recv(timeout=float(self.m.stream_reconnect_seconds))
                     except TimeoutError:
-                        self._check_acks(ws, conn)
                         continue
-                    recv_ns, recv_mono = self.clock(), self.mono()
+                    with self._stamp:
+                        recv_ns, recv_mono = self.clock(), self.mono()
+                        self.router.put((conn, raw, recv_mono), recv_ns, recv_mono)
                     self.last_message_ns = recv_ns
-                    self.router.put((conn, raw, recv_mono), recv_ns, recv_mono)
-                    self._check_acks(ws, conn)
             finally:
                 with self._lock:
                     self._ws = None
@@ -713,10 +769,9 @@ class SharedStream:
                 tried = self._conn  # a connection of this try is numbered above it
                 try:
                     self.session(stop)
-                except ModelRefused:
+                except ModelRefused as exc:
+                    self._end_tap(exc)
                     raise
-                except AckTimeout:
-                    cause = ACK_TIMEOUT
                 except Exception as exc:  # noqa: BLE001 - any transport end is a gap
                     cause = type(exc).__name__
                 # A refusal status can still wait in the router when Massive closed the socket
@@ -727,6 +782,7 @@ class SharedStream:
                                 "ended; the end is judged as a drop", float(
                                     self.m.stream_reconnect_seconds), self._conn)
                 if self.router.failed is not None:
+                    self._end_tap(self.router.failed)
                     raise self.router.failed
                 ours = self._conn > tried
                 refused = ours and self.refused is not None and self.refused[0] == self._conn

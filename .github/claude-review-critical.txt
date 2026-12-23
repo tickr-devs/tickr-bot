@@ -15,6 +15,11 @@ src/tickr/live/*
 src/tickr/risk/*
 src/tickr/runtime/*
 src/tickr/store.py
+# The model's process: its scores decide entries and exits, and it keeps some of the credentials.
+# The decisions made from them, and the rules they are made by.
+src/tickr/model/serve.py
+src/tickr/model/decide.py
+src/tickr/model/rules.py
 src/tickr/lock.py
 src/tickr/cli.py
 # The API: who may call it, and the commands that act on trading.
@@ -28,6 +33,7 @@ src/tickr/settings_schema.py
 config/settings_schema.toml
 # Sign-in and its configuration.
 src/tickr/auth/*
+src/tickr/localsocket.py
 config/auth.toml
 config/signin/*
 # How the bot and the sign-in service start, restart and receive their secrets on the server.
@@ -35,6 +41,7 @@ Dockerfile
 ops/docker/*
 ops/systemd/*
 ops/auth/*
+ops/keys/*
 # The invariants of the code above, and the tests of the Production barrier, the config refusals
 # and the command line.
 tests/test_invariants.py
@@ -47,6 +54,9 @@ tests/engine/*
 tests/live/*
 tests/risk/*
 tests/runtime/*
+tests/model/test_serve.py
+tests/model/test_decide.py
+tests/model/test_rules.py
 tests/api/*
 tests/auth/*
 tests/fixtures/*

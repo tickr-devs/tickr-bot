@@ -9,9 +9,8 @@ so every simulated result says which rules and values it was computed under.
 The book counts a simulated ENTER from its decision time as a working entry (a slot and a
 working entry, its planned loss reserved), from its fill as an open position, and frees it at
 its exit (or when its entry is missed). A closed trade's result counts in the day's net
-realized loss from its exit time, and a losing exit starts the symbol's pause after a loss.
-Times decide, not the order trades were recorded in, so a caller may record a whole trade
-(entry to exit) before admitting a later decision.
+realized loss from its exit time. Times decide, not the order trades were recorded in, so a
+caller may record a whole trade (entry to exit) before admitting a later decision.
 """
 
 from __future__ import annotations
@@ -37,8 +36,6 @@ from tickr.strategy.base import Decision
 APPLIED = ("session", "own_state", "decision", "money")
 """What `SIMULATED_CHECKS` covers, by name."""
 
-COOLDOWN_OFF = "off"
-
 
 @dataclass(frozen=True)
 class SimulationRules:
@@ -53,7 +50,6 @@ class SimulationRules:
     def values(self) -> dict[str, str]:
         """Every config value the simulated checks read, by its bot.toml key."""
         lim = self.limits
-        cooldown = lim.symbol_cooldown_minutes_after_loss
         return {
             "risk.planned_loss_usd": str(lim.planned_loss_usd),
             "risk.position_notional_cap_usd": str(lim.position_notional_cap_usd),
@@ -61,8 +57,6 @@ class SimulationRules:
             "risk.min_daily_room_usd": str(lim.min_daily_room_usd),
             "risk.max_open_positions": str(lim.max_open_positions),
             "risk.max_working_entries": str(lim.max_working_entries),
-            "risk.symbol_cooldown_minutes_after_loss":
-                COOLDOWN_OFF if cooldown is None else str(cooldown),
             "risk.max_entry_rest_bars": str(lim.max_entry_rest_bars),
             "session.last_entry_minutes_before_close":
                 str(lim.session.last_entry_minutes_before_close),
@@ -116,8 +110,6 @@ class SimulatedBook:
         holding = [e for e in live if e.filled_at is not None and e.filled_at <= now]
         closed = [e for e in self._entries if e.ended_at is not None and e.ended_at <= now]
         net = sum((e.pnl_usd for e in closed), Decimal(0))
-        losses = [e.ended_at for e in closed
-                  if e.ended_at is not None and e.symbol == decision.symbol and e.pnl_usd < 0]
         return AdmissionInputs(
             gate=_NO_GATE,
             reconciliation=_NO_BROKER,
@@ -129,14 +121,11 @@ class SimulatedBook:
             own_working_orders=sum(1 for e in working if e.symbol == decision.symbol),
             open_positions=len(live),
             working_entries=len(working),
-            symbol_last_loss_at=max(losses) if losses else None,
             decision=decision,
             limit_price=None if decision.entry_high is None else round_to_tick(decision.entry_high),
             stop_price=None if decision.stop is None else round_to_tick(decision.stop),
             setup_valid=True,
             quote=None,
-            last_bar=None,
-            previous_quote=None,
             realized_loss_today_usd=max(-net, Decimal(0)),
             open_reservations_usd=sum((e.reserved_usd for e in live), Decimal(0)),
             buying_power=_NO_BUYING_POWER,

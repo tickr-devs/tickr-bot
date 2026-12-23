@@ -1,0 +1,10 @@
+{
+  "refused": {
+    "code": "change_under_way",
+    "text": "another key change is under way (replace)"
+  },
+  "attempt": null,
+  "generation": null,
+  "pending": null,
+  "api_version": 1
+}

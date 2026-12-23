@@ -13,7 +13,8 @@ Host, credential variable, timeout and page sizes come from `[massive]` in confi
 `[backtest]` in config/backtest.toml. The key is read by variable NAME at each request, sent only
 in the Authorization header, and never printed, logged or stored. A failed read is a
 `HistoryReadFailed` with one cause; `transient` says whether the same read may succeed later
-(no answer, HTTP 429 or 5xx), which `fetch.Steady` reads again.
+(no answer, HTTP 429 or 5xx), which `fetch.Steady` reads again; `limited` that it was the
+429 of a key over its request limit, after which `fetch.Steady` paces every read.
 """
 
 from __future__ import annotations
@@ -47,11 +48,12 @@ ACTIVE = "active"  # the status every listed row carries: the listing asks for a
 
 
 class HistoryReadFailed(BacktestError):
-    """One Massive read failed; `transient` when the same read may succeed later."""
+    """One Massive read failed; `transient` when the same read may succeed later, `limited` when
+    it was refused for the number of requests sent (HTTP 429)."""
 
-    def __init__(self, what: str, cause: str, transient: bool) -> None:
+    def __init__(self, what: str, cause: str, transient: bool, limited: bool = False) -> None:
         super().__init__(f"{what}: {cause}")
-        self.transient = transient
+        self.transient, self.limited = transient, limited
 
 
 @dataclass(frozen=True)
@@ -87,9 +89,9 @@ def _failure(what: str, refused: ModelRefused) -> HistoryReadFailed:
     if refused.cause == "http_status":
         code = refused.detail.split(" ", 1)[0]
         status = int(code) if code.isdigit() else None
-        transient = status is not None and (status == HTTP_TOO_MANY_REQUESTS
-                                            or status >= HTTP_SERVER_ERROR_MIN)
-        return HistoryReadFailed(what, f"HTTP {code}", transient)
+        limited = status == HTTP_TOO_MANY_REQUESTS
+        transient = limited or (status is not None and status >= HTTP_SERVER_ERROR_MIN)
+        return HistoryReadFailed(what, f"HTTP {code}", transient, limited)
     return HistoryReadFailed(what, f"{refused.cause} {refused.detail}", False)
 
 

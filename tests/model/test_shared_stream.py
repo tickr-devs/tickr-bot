@@ -35,16 +35,15 @@ def until(check):
 
 
 class Server:
-    """Frames to send, an acknowledgment per subscribed parameter (except `unacked`, and
-    `unacked_once` the first time), `after` frames once the first subscribe was acknowledged,
-    `idle` hooks run one per empty read, and at the end either a drop or the stop flag."""
+    """Frames to send, an acknowledgment per subscribed parameter (except `unacked`),
+    `after` frames once the first subscribe was acknowledged, `idle` hooks run one per empty
+    read, and at the end either a drop or the stop flag."""
 
-    def __init__(self, frames, drop=False, unacked=(), unacked_once=(), after=(), idle=()):
+    def __init__(self, frames, drop=False, unacked=(), after=(), idle=()):
         self.incoming = [json.dumps(f) for f in frames]
         self.sent = []
         self.drop = drop
         self.unacked = set(unacked)
-        self.unacked_once = set(unacked_once)
         self.after = [json.dumps(f) for f in after]
         self.idle = list(idle)
         self.stream = None
@@ -64,8 +63,7 @@ class Server:
             params = msg["params"].split(",")
             self.incoming.append(json.dumps([
                 {"ev": "status", "status": "success", "message": f"subscribed to: {p}"}
-                for p in params if p not in self.unacked and p not in self.unacked_once]))
-            self.unacked_once -= set(params)
+                for p in params if p not in self.unacked]))
             self.incoming.extend(self.after)
             self.after = []
 
@@ -133,7 +131,7 @@ def make(monkeypatch):
 
 
 class Mono:
-    """A monotonic clock (ns) that ticks by one per read and jumps when a test says so."""
+    """A monotonic clock (ns) that ticks by one per read."""
 
     def __init__(self):
         self.now = 0
@@ -143,10 +141,6 @@ class Mono:
         with self._lock:
             self.now += 1
             return self.now
-
-    def jump(self, ns):
-        with self._lock:
-            self.now += ns
 
 
 MONO = Mono()
@@ -169,7 +163,7 @@ def test_one_connection_subscribes_both_channel_sets_and_records_each_acknowledg
     for param in params:
         [entry] = stream.acks[param]
         assert entry.sent_ns == sent and entry.acked_ns > sent and entry.dropped_ns is None
-        assert entry.conn == 1 and entry.wait_ns > 0 and entry.resent_ns is None
+        assert entry.conn == 1 and entry.wait_ns > 0
     assert store.subscribed == {"AAPL": stream.acks["Q.AAPL"][0].acked_ns}  # when both took
     assert len(bars.rows) == 1 and len(store.versions["trades"]) == 1
     assert stream.bars_refusal(ALL) is None
@@ -191,8 +185,7 @@ def test_a_symbol_joining_later_is_its_own_acknowledged_request(make):
 
 @pytest.mark.parametrize("unacked", ["AM.*", "Q.AAPL"])
 def test_a_channel_never_acknowledged_is_refused(make, unacked):
-    server = Server([[AUTH]], unacked=[unacked], after=[[trade(), quote()]],
-                    idle=[lambda: MONO.jump(10**15)])  # long past any timeout: resend is off
+    server = Server([[AUTH]], unacked=[unacked], after=[[trade(), quote()]])
     stream, stop, _, store, _ = make([server])
     stream.add("AAPL")
     stream.run(stop)
@@ -426,52 +419,6 @@ def test_readiness_needs_acknowledgment_drained_messages_and_verified_coverage(m
     assert exc.value.cause == "stream_backlog"
 
 
-def ack_cfg(seconds):
-    return dataclasses.replace(CFG0, massive=dataclasses.replace(
-        CFG0.massive, stream_ack_timeout_seconds=seconds))
-
-
-def test_a_missing_acknowledgment_is_re_sent_once_on_the_same_connection(make, caplog):
-    jump = lambda: MONO.jump(2 * SECOND)  # noqa: E731 - past the 1 s test timeout
-    server = Server([[AUTH]], unacked_once=["Q.AAPL"], idle=[jump],
-                    after=[[trade(), quote()]])
-    stream, stop, _, store, made = make([server], ack_cfg(1))
-    stream.add("AAPL")
-    with caplog.at_level("WARNING", logger="tickr.model.stream"):
-        stream.run(stop)
-    assert len(made) == 1
-    assert server.sent[1:] == [{"action": "subscribe", "params": "AM.*,T.AAPL,Q.AAPL"},
-                               {"action": "subscribe", "params": "Q.AAPL"}]
-    assert [r[3] for r in stream.requests] == ["subscribe", "resend"]
-    [entry] = stream.acks["Q.AAPL"]
-    assert entry.resent_ns is not None and entry.acked_ns is not None
-    assert stream.counts["ack_resends"] == 1
-    assert "re-sending once" in caplog.text and "Q.AAPL" in caplog.text
-    waits = {param: (wait, resent) for param, _, wait, resent in stream.ack_waits()}
-    assert waits["Q.AAPL"][0] >= 2 * SECOND and waits["Q.AAPL"][1] is True
-    assert waits["AM.*"][0] < SECOND and waits["AM.*"][1] is False
-    assert "AAPL" in store.subscribed
-
-
-def test_still_unacknowledged_after_the_resend_reconnects_and_resubscribes(make, caplog):
-    jump = lambda: MONO.jump(2 * SECOND)  # noqa: E731
-    first = Server([[AUTH]], unacked=["Q.AAPL"], idle=[jump, jump])
-    second = Server([[AUTH]])
-    stream, stop, bars, store, made = make([first, second], ack_cfg(1))
-    stream.add("AAPL")
-    with caplog.at_level("WARNING", logger="tickr.model.stream"):
-        stream.run(stop)
-    assert len(made) == 2
-    assert [r[3] for r in stream.requests] == ["subscribe", "resend", "subscribe"]
-    assert first.sent[2] == {"action": "subscribe", "params": "Q.AAPL"}  # the one resend
-    assert second.sent[1] == {"action": "subscribe", "params": "AM.*,T.AAPL,Q.AAPL"}
-    assert [link.cause for link in stream.links] == ["ack_timeout", "stopped"]
-    assert "reconnecting" in caplog.text
-    assert [g.cause for g in store.gaps["AAPL"]] == ["ack_timeout"]
-    assert [g[2] for g in bars.gaps] == ["ack_timeout"]
-    assert stream.acks["Q.AAPL"][1].acked_ns is not None
-
-
 def test_receipt_offset_and_monotonic_durations_are_recorded_apart(make):
     """The wall clock stands still here; every duration still comes from
     the monotonic clock, and the offset is recorded as given (None when unknown)."""
@@ -490,14 +437,21 @@ def test_receipt_offset_and_monotonic_durations_are_recorded_apart(make):
     assert unknown.links[0].offset_ns is None and unknown.acks["AM.*"][0].offset_ns is None
 
 
-def test_the_reconnect_waits_the_documented_release_pause(make, monkeypatch):
+def pauses_of(monkeypatch, stop):
+    """The pauses the stream asks of its own stop event, recorded and not waited. Only that event
+    is replaced: other threads of the test process keep waiting on theirs."""
     waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
+    monkeypatch.setattr(stop, "wait", lambda t=None: waits.append(t) or True)
+    return waits
+
+
+def test_the_reconnect_waits_the_documented_release_pause(make, monkeypatch):
     cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
         CFG0.massive, stream_release_pause_seconds=CFG.massive.stream_release_pause_seconds))
     stream, stop, _, _, _ = make([Server([[AUTH]], drop=True), Server([[AUTH]])], cfg)
+    waits = pauses_of(monkeypatch, stop)
     stream.run(stop)
-    assert [w for w in waits if w is not None] == [float(CFG.massive.stream_release_pause_seconds)]
+    assert waits == [float(CFG.massive.stream_release_pause_seconds)]
 
 
 def test_the_full_market_path_shares_the_connection(make):
@@ -513,23 +467,20 @@ def test_the_full_market_path_shares_the_connection(make):
 
 @pytest.mark.parametrize("status", ["auth_failed", "max_connections", "error"])
 def test_a_refused_connection_is_logged_and_tried_again(make, monkeypatch, caplog, status):
-    waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
     refusal = {"ev": "status", "status": status, "message": "plan does not include this"}
     stream, stop, _, _, made = make([Server([[refusal]], drop=True), Server([[AUTH]])])
+    waits = pauses_of(monkeypatch, stop)
     with caplog.at_level("ERROR", logger="tickr.model.stream"):
         stream.run(stop)
     assert len(made) == 2 and [link.cause for link in stream.links] == [status, "stopped"]
     assert stream.refused == (1, status, "plan does not include this")
     assert "plan does not include this" in caplog.text
     pause = float(CFG.massive.stream_refused_retry_seconds)
-    assert [w for w in waits if w is not None][-1] == pause
+    assert waits[-1] == pause
     assert made[1].sent[1]["action"] == "subscribe"  # the second connection logs in and follows
 
 
 def test_the_refusal_pause_doubles_up_to_its_bound_and_a_login_resets_it(make, monkeypatch):
-    waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
     first, top = 60, 150
     cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
         CFG0.massive, stream_refused_retry_seconds=first, stream_refused_retry_max_seconds=top,
@@ -538,27 +489,26 @@ def test_the_refusal_pause_doubles_up_to_its_bound_and_a_login_resets_it(make, m
     servers = [Server([refused], drop=True) for _ in range(3)]
     servers += [Server([[AUTH]], drop=True), Server([refused], drop=True), Server([[AUTH]])]
     stream, stop, _, _, made = make(servers, cfg)
+    waits = pauses_of(monkeypatch, stop)
     stream.run(stop)
-    pauses = [w for w in waits if w is not None and w >= 1]
     # never below the release pause (70), doubled (120), capped (150); the login resets it,
     # its drop waits the release pause, and the next refusal starts again at the first pause.
-    assert pauses == [70.0, 120.0, 150.0, 70.0, 70.0]
+    assert waits == [70.0, 120.0, 150.0, 70.0, 70.0]
     assert len(made) == 6
 
 
 def test_a_refusal_still_in_the_router_when_the_socket_closed_counts(make, monkeypatch):
     """Massive sends the status and closes at once: the drop is raised while the status still
     waits in the router, and the end is still judged a refusal."""
-    waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
     refusal = {"ev": "status", "status": "auth_failed", "message": "bad key"}
     closed = threading.Event()
     stream, stop, _, _, made = make([Closing([[refusal]], closed), Server([[AUTH]])])
+    waits = pauses_of(monkeypatch, stop)
     original = stream._route
 
     def held(item, recv_ns):  # connection 1's status is routed only after its socket ended
         if item[0] == 1:
-            until(closed.is_set)  # not Event.wait: the test patches it
+            until(closed.is_set)
             assert stream._live is None
         original(item, recv_ns)
 
@@ -570,8 +520,6 @@ def test_a_refusal_still_in_the_router_when_the_socket_closed_counts(make, monke
 
 
 def test_a_failed_connect_after_a_refusal_is_a_plain_drop(make, monkeypatch):
-    waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
     cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
         CFG0.massive, stream_release_pause_seconds=5, stream_refused_retry_seconds=60,
         stream_refused_retry_max_seconds=900))
@@ -585,8 +533,9 @@ def test_a_failed_connect_after_a_refusal_is_a_plain_drop(make, monkeypatch):
 
     stream, stop, _, _, _ = make([Server([[refusal]], drop=True), Server([[AUTH]])], cfg,
                                  on_connect=connect_fails)
+    waits = pauses_of(monkeypatch, stop)
     stream.run(stop)
-    assert [w for w in waits if w is not None and w >= 1] == [60.0, 5.0]
+    assert waits == [60.0, 5.0]
     assert [link.cause for link in stream.links] == ["auth_failed", "stopped"]
     assert stream.counts["refused_auth_failed"] == 1
 
@@ -594,8 +543,6 @@ def test_a_failed_connect_after_a_refusal_is_a_plain_drop(make, monkeypatch):
 def test_a_refusal_after_a_login_keeps_growing_the_pause(make, monkeypatch):
     """`max_connections` sent to a logged-in connection (another client took the key): only a
     connection that ended without a refusal resets the pause."""
-    waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
     cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
         CFG0.massive, stream_refused_retry_seconds=60, stream_refused_retry_max_seconds=900,
         stream_release_pause_seconds=5))
@@ -603,8 +550,9 @@ def test_a_refusal_after_a_login_keeps_growing_the_pause(make, monkeypatch):
     servers = [Server(kicked, drop=True) for _ in range(3)]
     servers += [Server([[AUTH]], drop=True), Server(kicked, drop=True), Server([[AUTH]])]
     stream, stop, _, _, _ = make(servers, cfg)
+    waits = pauses_of(monkeypatch, stop)
     stream.run(stop)
-    assert [w for w in waits if w is not None and w >= 1] == [60.0, 120.0, 240.0, 5.0, 60.0]
+    assert waits == [60.0, 120.0, 240.0, 5.0, 60.0]
 
 
 def test_a_status_of_an_ended_connection_is_counted_not_obeyed(make):

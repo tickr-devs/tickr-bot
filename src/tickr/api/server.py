@@ -2,7 +2,7 @@
 
 stdlib only. Binds a loopback address and refuses any request whose Host (or Origin, when sent)
 is not in the configured allowlist, which blocks DNS rebinding and cross-site requests from a
-browser. Remote access (the phone, through an HTTPS proxy on this Mac such as `tailscale serve`)
+browser. Remote access (the phone, through an HTTPS proxy on this machine, Caddy on the server)
 has its own loopback listener, `[api] remote_port`: every request there must carry the paired
 bearer token of a paired device whatever its Host, and its Host must be one of the names in
 `[api] remote_hosts_file`. Several devices can be paired, each with its own token, revoked one by
@@ -51,16 +51,20 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import tickr.version as running_code
 from tickr.api import (
+    attest,
     authlimit,
     authpoll,
     authsocket,
     authsync,
+    brokerview,
     contract,
     devicelist,
     devices,
     dpop,
     flow,
+    keyrelay,
     live,
+    livetrading,
     onboarding,
     revocation,
     sessions,
@@ -75,6 +79,7 @@ from tickr.api.advisor import DecisionRefused, advisor_document, record_decision
 from tickr.api.after import AfterSettings, SkippedAfter
 from tickr.api.alerts import AlertsSettings, alerts_document, push_token_document
 from tickr.api.botstart import StartRefused, StartSettings, run_command, start_bot
+from tickr.api.brokergrant import Action
 from tickr.api.causes import safe_cause
 from tickr.api.chart import Chart, ChartRefused, ChartSettings, parse_before, parse_query
 from tickr.api.chart_live import LiveCharts, LiveChartSettings
@@ -103,6 +108,7 @@ from tickr.api.history import SYMBOL_PATTERN, History, HistoryPaths, HistoryUnav
 from tickr.api.jobs import JobsSettings, jobs_document, next_day_opens
 from tickr.api.journal import day_events, journal_document
 from tickr.api.lab_replay import LabReplay, LabReplayRefused, LabReplaySettings
+from tickr.api.livetrading import LiveTrading
 from tickr.api.observer_results import ObserverResults, SimulationPaths
 from tickr.api.readiness import ReadinessSettings, readiness_document
 from tickr.api.schedule import ScheduleSettings, bot_schedule
@@ -130,11 +136,14 @@ from tickr.api.settingsview import (
 )
 from tickr.api.system import SystemSettings, system_document
 from tickr.api.warm import PastDayWarmer
+from tickr.broker.keystate import KeyStateRefused
 from tickr.calendar import ny_date_of
-from tickr.config import Config, ConfigError
+from tickr.config import Config, ConfigError, SchemaUnreadable
 from tickr.data.capture import CapturedBarsDays, CaptureError
 from tickr.data.discovery import DiscoverySettings
 from tickr.data.history import SYMBOL_PATTERN as TICKER_PATTERN
+from tickr.live.control import LiveRefused, StoreUnusable
+from tickr.live.environments import live_environments, open_store
 from tickr.observers.errors import ObserverError
 from tickr.observers.loader import STRATEGIES_DIR, read_identity, read_values
 from tickr.observers.log import DecisionLog
@@ -150,7 +159,7 @@ from tickr.runtime.push_tokens import (
     parse_kind,
     parse_registration,
 )
-from tickr.strategy.base import Role
+from tickr.strategy.base import MODEL_STRATEGY, Role
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 BUILD_DAY = "build-day"  # python -m tickr.api command: build one past day's answers and end
@@ -220,7 +229,7 @@ BODY_CREDENTIAL_ROUTES = (PAIR_ROUTE, SESSION_ROUTE, REFRESH_ROUTE)
 # names a subset).
 # Commands, Live, settings, push and step-up routes are never here: a cookie cannot reach them.
 WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/events", "/alerts",
-                DEVICES_ROUTE, ONBOARDING_ROUTE)
+                DEVICES_ROUTE, ONBOARDING_ROUTE, BROKER)
 # Fewest random bytes in a token or pairing code: 128 bits, the usual floor for a bearer secret.
 MIN_SECRET_BYTES = 16
 ORIGIN = re.compile(r"^https://[a-z0-9.-]+$")  # a public origin: scheme and host only
@@ -234,6 +243,13 @@ class StepUpSettings:
     challenge_seconds: int  # [api] step_up_challenge_seconds
     challenge_bytes: int  # [api] step_up_challenge_bytes
     max_open: int  # [api] step_up_max_open_challenges
+    attest: attest.AttestRules  # [api] step_up_*_app_ids, step_up_attest_environments
+    attested_only: bool  # [api] step_up_attested_only
+    sign_in_bytes: int  # [api] signin_max_request_bytes
+
+
+# A sign-in's step-up key as sent, with its (key id, attestation) when one came with it.
+SentKey = tuple[str, tuple[str, str] | None]
 
 
 @dataclass(frozen=True)
@@ -258,6 +274,7 @@ class ApiSettings:
     simulator_token_path: Path  # the Simulator's token itself, 0600, for the app to read
     token_bytes: int
     step_up: StepUpSettings  # live-on challenges (api/stepup.py)
+    live_trading: Callable[[], LiveTrading] | None  # opens the Live switch; None: not usable
     pairing_path: Path
     pairing_code_path: Path  # SHA-256 of the waiting one-time code and its expiry
     pairing_code_ttl_seconds: int
@@ -302,6 +319,8 @@ class ApiSettings:
     account_path: Path  # the bot's account-v1 file, served at GET /account
     broker_accounts_path: Path  # the bot's broker-accounts-v1 file, GET /broker-accounts
     broker_path: Path  # the bot's broker-v1 file, GET /broker
+    key_states: dict[str, Path]  # key state files, of environments with keys from the site
+    real_money: frozenset[str]  # environments that trade real money
     account_stale_seconds: Decimal
     quotes_path: Path  # the bot's quotes-v1 file, served at GET /quotes
     # the watchdog's Live Activity state file, served at GET /live-activity
@@ -327,7 +346,7 @@ class ApiSettings:
     after: AfterSettings  # prices after, overshoot (day-v1) and what-if (skipped-v1)
     jobs: JobsSettings  # GET /jobs: schedule, database and calendar
     schedule: ScheduleSettings  # GET /status schedule: the bot's timer and the calendar
-    system: SystemSettings  # GET /system: link, preflight record, training, machine services
+    system: SystemSettings  # GET /system: links, preflight record, training, model
     readiness: ReadinessSettings  # GET /readiness: the readiness view
     alerts: AlertsSettings  # GET /alerts and PUT /alerts/routing: the notification settings
     lab: LabReplaySettings  # GET and POST /lab/replay: the Lab's simulated replay
@@ -402,6 +421,14 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
     if min(api.step_up_challenge_seconds, api.step_up_max_open_challenges) <= 0:
         raise ConfigError("[api] step_up_challenge_seconds and step_up_max_open_challenges must "
                           "be positive")
+    if set(api.step_up_attest_environments) - set(attest.AAGUIDS):
+        raise ConfigError("[api] step_up_attest_environments must be of "
+                          f"{', '.join(sorted(attest.AAGUIDS))}")
+    if set(api.step_up_ios_app_ids) & set(api.step_up_mac_app_ids):
+        raise ConfigError("[api] step_up_ios_app_ids and step_up_mac_app_ids share an app")
+    if api.signin_max_request_bytes < api.max_request_body_bytes:
+        raise ConfigError("[api] signin_max_request_bytes must not be below "
+                          "max_request_body_bytes")
     if api.bound_session_nonce_seconds <= 0:
         raise ConfigError("[api] bound_session_nonce_seconds must be positive")
     if api.bound_session_alert_seconds <= 0:
@@ -485,7 +512,11 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         simulator_token_path=data / api.remote_simulator_token_file,
         token_bytes=api.remote_token_bytes,
         step_up=StepUpSettings(api.step_up_challenge_seconds, api.step_up_challenge_bytes,
-                               api.step_up_max_open_challenges),
+                               api.step_up_max_open_challenges, attest.AttestRules(
+                                   frozenset(api.step_up_ios_app_ids),
+                                   frozenset(api.step_up_mac_app_ids),
+                                   frozenset(api.step_up_attest_environments)),
+                               api.step_up_attested_only, api.signin_max_request_bytes),
         pairing_path=data / api.remote_pairing_file,
         pairing_code_path=data / api.remote_pairing_code_file,
         pairing_code_ttl_seconds=api.remote_pairing_code_ttl_seconds,
@@ -539,6 +570,10 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         account_path=data / api.account_file,
         broker_accounts_path=data / api.broker_accounts_file,
         broker_path=data / api.broker_file,
+        key_states={name: Path(env.credential_state_file)
+                    for name, env in cfg.environments.items() if env.credential_state_file},
+        real_money=frozenset(name for name, env in cfg.environments.items()
+                             if env.requires_owner_authorization),
         account_stale_seconds=api.account_stale_seconds,
         quotes_path=data / api.quotes_file,
         live_activity_path=data / cfg.live_activity.state_file,
@@ -570,6 +605,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         lab=LabReplaySettings.from_config(cfg, config_path),
         start=StartSettings.from_config(cfg),
         trade_whatif=trade_whatif.TradeWhatIfSettings.from_config(cfg),
+        live_trading=_live_trading(cfg, config_path),
         config_file=config_path,
         config_root=cfg.root,
         config_digest=cfg.digest,
@@ -584,12 +620,14 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
 
 
 def shown_settings(cfg: Config) -> SettingsV1:
-    """The config numbers clients show, exactly as loaded, and the active strategy's identity
-    as its strategy.toml declares it (null with a cause code when that file is unreadable)."""
+    """The config numbers clients show, exactly as loaded, and who decides: the model, or the
+    active strategy as its strategy.toml declares it (null with a cause code when that file is
+    unreadable)."""
     risk, session = cfg.risk, cfg.session
     try:
-        decider, decider_cause = (contract.strategy_decider(
-            *read_identity(cfg.root, cfg.strategy.active)), None)
+        identity = ((MODEL_STRATEGY, cfg.model.version) if cfg.model.enabled
+                    else read_identity(cfg.root, cfg.strategy.active))
+        decider, decider_cause = contract.strategy_decider(*identity), None
     except ObserverError:
         decider, decider_cause = None, contract.DECIDER_UNREADABLE
     return SettingsV1(
@@ -665,6 +703,10 @@ class ApiServer(ThreadingHTTPServer):
         # or a refresh on either closes them. Its epoch tells the apps every rev restarted.
         self.live = shared.live if shared is not None else live.Registry(settings.live)
         self.live_epoch = shared.live_epoch if shared is not None else live.new_epoch()
+        # The live trading switch (api/livetrading.py), one for both listeners; None: no
+        # environment can be turned on, and its routes answer 404.
+        self.live_trading: LiveTrading | None = shared.live_trading if shared is not None \
+            else None if settings.live_trading is None else settings.live_trading()
         self.challenges = shared.challenges if shared is not None else stepup.ChallengeBook(
             lifetime_seconds=step_up.challenge_seconds, challenge_bytes=step_up.challenge_bytes,
             max_open=step_up.max_open)
@@ -932,14 +974,17 @@ class ApiServer(ThreadingHTTPServer):
             schedule_cause=plan_cause,
         )
 
-    def readiness(self) -> contract.ReadinessV1:
+    def readiness(self) -> contract.ReadinessV1 | ErrorV1:
         """GET /readiness: the readiness view now (api/readiness.py)."""
 
         def clean_days(today: date) -> int:
             return sum(1 for day in self.history.days(today).days
                        if day.clean.verdict is contract.CleanVerdict.CLEAN)
 
-        return readiness_document(self.settings.readiness, self.clock(), clean_days)
+        try:
+            return readiness_document(self.settings.readiness, self.clock(), clean_days)
+        except SchemaUnreadable as exc:
+            return ErrorV1("unavailable", exc.cause)
 
     def _position_closes(self) -> tuple[contract.PositionCloseV1, ...]:
         """The closes under way from the bot's database; none when it cannot be read (display
@@ -992,13 +1037,37 @@ class ApiServer(ThreadingHTTPServer):
             return ErrorV1("unavailable", f"broker accounts file is invalid ({safe_cause(exc)})")
 
     def broker(self) -> contract.BrokerV1 | ErrorV1:
-        """The bot's broker-v1 file; an `unavailable` error when it is missing or invalid."""
+        """The bot's broker-v1 file with the keys entered on the site (api/brokerview.py); an
+        `unavailable` error when the file or a key state is invalid, or the file is missing and
+        no environment has keys from the site."""
+        states = self.settings.key_states
         try:
-            return contract.read_broker(self.settings.broker_path)
+            try:
+                shown = brokerview.with_entered_keys(
+                    contract.read_broker(self.settings.broker_path), states)
+            except FileNotFoundError:
+                if not states:
+                    raise
+                shown = brokerview.without_bot(states, self.settings.real_money)
+            return brokerview.with_live(shown, self.live_trading)
+        except (ConfigError, sqlite3.Error, StoreUnusable):
+            return ErrorV1("unavailable", LIVE_UNREADABLE)
+        except KeyStateRefused as refused:
+            return ErrorV1("unavailable", refused.cause)
         except FileNotFoundError:
             return ErrorV1("unavailable", "the bot has not written a broker file")
         except (ContractError, OSError) as exc:
             return ErrorV1("unavailable", f"broker file is invalid ({safe_cause(exc)})")
+
+    def end_live_below(self, account: str, version: int) -> str:
+        """End what a sign-in below the account's new security version turned on or was about to
+        confirm; "" or why it must be tried again."""
+        try:
+            if self.live_trading is not None:
+                self.live_trading.raise_floor(account, version)
+        except (sqlite3.Error, OSError, StoreUnusable) as exc:
+            return f"; live trading not ended ({type(exc).__name__})"
+        return ""
 
     def quotes_response(self) -> QuotesResponseV1 | ErrorV1:
         """The bot's quotes-v1 file; an `unavailable` error when it is missing or invalid."""
@@ -1247,8 +1316,9 @@ class ApiServer(ThreadingHTTPServer):
             state = self.status_response()
             warning = None
             if state.status is None or state.stale:
-                warning = ("the bot does not look alive (" + state.summary + "); the command "
-                           "runs only if the bot reads it before it expires")
+                then = ("takes effect when the bot runs again" if kind in contract.HELD_KINDS
+                        else "runs only if the bot reads it before it expires")
+                warning = f"the bot does not look alive ({state.summary}); the command {then}"
             accepted = CommandAcceptedV1(command=command, warning=warning)
             if key is not None:
                 self._remember(key, now, request, contract.dumps(accepted))
@@ -1333,6 +1403,11 @@ _ERROR_CODES = {
     # RFC 9449, sections 5 and 8: a DPoP proof that is none, and one that needs a new nonce.
     "invalid_dpop_proof": 400, "use_dpop_nonce": 400,
 }
+LIVE_UNREADABLE = "the live trading switch cannot be read"
+# The body of each live trading route: these texts, no more and no less.
+LIVE_FIELDS = {livetrading.INTENT_ROUTE: {"environment"},
+               livetrading.CONFIRM_ROUTE: {"environment", "intent_id", "signature"},
+               livetrading.OFF_ROUTE: {"environment"}}
 CHART_LIVE = "/chart/live"  # the newest minutes of a charted symbol (api/chart_live.py)
 LAB_REPLAY = "/lab/replay"  # GET reads, POST starts: outside the command inbox
 GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/days", "/bars",
@@ -1377,6 +1452,7 @@ LIVE_WRITES = frozenset({("POST", path) for path in COMMAND_ROUTES}
                         | {("POST", START_BOT), ("POST", LAB_REPLAY), ("POST", ADVISOR_DECISION),
                            ("POST", SETTINGS_VALIDATE), ("POST", SETTINGS_APPLY),
                            ("POST", SETTINGS_ROLLBACK), ("POST", CHALLENGE_ROUTE),
+                           *(("POST", path) for path in livetrading.ROUTES),
                            ("PUT", ALERT_ROUTING), ("POST", TOUR_SEEN_ROUTE)})
 # Upgrade headers a request run on the socket does not inherit: the upgrade's own, and the body's.
 LIVE_DROPPED_HEADERS = frozenset({"connection", "upgrade", "content-length", "content-type",
@@ -1388,10 +1464,11 @@ LIVE_CLOSES = {"unauthorized": live.REVOKED, "app_update_required": live.APP_TOO
 # (`_live_page_guard`).
 LIVE_PAGE_CLOSES = {"unauthorized": live.ACCESS_EXPIRED, "unavailable": live.UNAVAILABLE,
                     "auth_rate_limited": live.TOO_MANY}
-# Headers a proxy adds to a request it forwards (Go's ReverseProxy, which `tailscale serve` is,
-# adds X-Forwarded-For; Tailscale adds its identity headers). The remote port's loopback Host is
-# for a client on this Mac only: a request carrying any of these came through the proxy, whose
-# Host the remote caller chose, so the Simulator's Host is refused for it (protocol constants).
+# Headers a proxy adds to a request it forwards: Caddy adds X-Forwarded-For, -Host and -Proto; the
+# rest are other proxies', Tailscale's identity headers among them, so a proxy put in front of the
+# port later is recognised too. The remote port's loopback Host is for a client on the same machine
+# only: a request carrying any of these came through a proxy, whose Host the remote caller chose,
+# so the Simulator's Host is refused for it (protocol constants).
 FORWARDING_HEADERS = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
                       "X-Real-IP", "Tailscale-User-Login", "Tailscale-User-Name",
                       "Tailscale-User-Profile-Pic", "Tailscale-Headers-Info")
@@ -1604,8 +1681,8 @@ class Handler(BaseHTTPRequestHandler):
     def _simulator_host(self, host: str) -> bool:
         """The remote port's own loopback address (host:port it listens on), which the iOS
         Simulator on this Mac reads: answered only while a Simulator token is paired, only for a
-        request no proxy forwarded (`FORWARDING_HEADERS`: through `tailscale serve` the caller
-        chooses the Host), and a paired token is still required."""
+        request no proxy forwarded (`FORWARDING_HEADERS`: through a proxy the caller chooses
+        the Host), and a paired token is still required."""
         settings = self.server.settings
         return (host == f"{settings.host}:{self.server.server_port}"
                 and settings.simulator_token_hash_path.exists()
@@ -1613,9 +1690,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorized(self, host: str) -> bool:
         """A remote request must present a token paired for its Host: a paired device's on the
-        Tailscale names, the Simulator's on this port's loopback address only, so a copy of the
-        Simulator's token (kept in a file on this Mac) opens nothing from the tailnet. The token
-        is never logged or echoed."""
+        proxy's names, the Simulator's on this port's loopback address only, so a copy of the
+        Simulator's token (kept in a file on the same machine) opens nothing from outside. The
+        token is never logged or echoed."""
         if host not in self.server.settings.remote_hosts:
             return self._simulator_authorized()
         challenge = {"WWW-Authenticate": "Bearer"}
@@ -1922,7 +1999,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, system_document(self.server.settings.system,
                                                 self.server.status_response()))
             elif path == "/readiness":
-                self._json(200, self.server.readiness())
+                found = self.server.readiness()
+                if isinstance(found, ErrorV1):
+                    self._error(found.error, found.cause)
+                else:
+                    self._json(200, found)
             elif path == "/alerts":
                 self._json(200, alerts_document(self.server.settings.alerts))
             elif path == ALERT_ROUTING:
@@ -1958,7 +2039,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/account":
                 self._account()
             elif path == BROKER:
-                self._bot_file(self.server.broker)
+                self._bot_file(self._broker)
             elif path == BROKER_ACCOUNTS:
                 self._bot_file(self.server.broker_accounts)
             elif path == "/quotes":
@@ -2020,11 +2101,17 @@ class Handler(BaseHTTPRequestHandler):
             if path == websession.ACTIVE_ROUTE and self._live_inner:
                 self._web_active()
                 return
+            if path == keyrelay.ROUTE and self._live_inner:
+                self._broker_key()
+                return
             if path == SESSION_ROUTE and self.server.remote:
                 self._sign_in()
                 return
             if path == REFRESH_ROUTE and self.server.remote:
                 self._refresh()
+                return
+            if path in livetrading.ROUTES and self.server.live_trading is not None:
+                self._live_trading(path, self.server.live_trading)
                 return
             if path == CHALLENGE_ROUTE and self.server.remote:
                 self._challenge()
@@ -2438,7 +2525,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _sign_in(self) -> None:
         """POST /session with {"grant": "<tickr.bot grant>", "name": "<device name>"} and an
-        optional "step_up_key" (api/stepup.py) on the remote port: a grant tickr.bot signed for
+        optional "step_up_key" (api/stepup.py), alone or with Apple's proof of it,
+        "step_up_attestation" (api/attest.py), on the remote port: a grant tickr.bot signed for
         one of `[api] remote_signin_accounts` buys one token pair for the device `name` (added,
         or its earlier tokens and step-up key replaced, its push tokens dropped: the app
         registers again), 200 session-v1, and a `device-session` alert. With a DPoP header
@@ -2446,27 +2534,33 @@ class Handler(BaseHTTPRequestHandler):
         key it proves. A
         reserved name (`devices.RESERVED`) is refused, 400. Each grant is redeemed once; a
         refused grant changes nothing and counts against the POST /pair budget. Neither the
-        grant nor a token is ever logged or echoed."""
-        body = self._read_json_body()
+        grant nor a token is ever logged or echoed. A proof that does not hold leaves the
+        key registered without one: the answer says so, and the log says why."""
+        body = self._read_json_body(max_bytes=self.server.settings.step_up.sign_in_bytes)
         if body is None:
             return
-        if (set(body) not in ({"grant", "name"}, {"grant", "name", "step_up_key"})
+        proof = body.get("step_up_attestation")
+        if (set(body) not in ({"grant", "name"}, {"grant", "name", "step_up_key"},
+                              {"grant", "name", "step_up_key", "step_up_attestation"})
+                or ("step_up_attestation" in body and not _is_proof(proof))
                 or not isinstance(body["grant"], str)
                 or not body["grant"] or not isinstance(body["name"], str)
                 or not devices.valid_name(body["name"])
                 or not isinstance(body.get("step_up_key", ""), str)):
             self._error("bad_request", 'body must be exactly {"grant": "<grant>", "name": '
                         '"<device name: letters, digits, space, dot, dash, underscore>"} and '
-                        'optionally "step_up_key": "<base64 P-256 public key>"')
+                        'optionally "step_up_key": "<base64 P-256 public key>" and with it '
+                        '"step_up_attestation": {"key_id": "<base64>", "object": "<base64>"}')
             return
-        step_up_key = None
+        sent_key = None
         if "step_up_key" in body:
             try:
-                point = stepup.parse_key(body["step_up_key"])
+                stepup.parse_key(body["step_up_key"])
             except stepup.BadStepUpKey as exc:
                 self._error("bad_request", safe_cause(exc))
                 return
-            step_up_key = base64.b64encode(point).decode("ascii")
+            sent_key = (body["step_up_key"],
+                        None if proof is None else (proof["key_id"], proof["object"]))
         try:
             devices.refuse_reserved(body["name"])
         except devices.ReservedName as exc:
@@ -2477,17 +2571,17 @@ class Handler(BaseHTTPRequestHandler):
             refused = self._admit(PAIR_ROUTE_KIND)
             if refused is None:
                 self._last_error = None
-                issued = account = client = left = None
+                issued = account = client = left = key = None
                 try:
                     # The proof is checked before the grant, which is taken once: an app told
                     # to sign a nonce sends the same grant again.
                     bound = settings.bound_sessions.enabled
-                    known, proof = self._proof(SESSION_ROUTE) if bound else (True, None)
-                    refresh_key = None if proof is None else proof.key
-                    result = self._sign_in_locked(body["grant"], body["name"], step_up_key,
+                    known, dpop_proof = self._proof(SESSION_ROUTE) if bound else (True, None)
+                    refresh_key = None if dpop_proof is None else dpop_proof.key
+                    result = self._sign_in_locked(body["grant"], body["name"], sent_key,
                                                   refresh_key=refresh_key) if known else None
                     if result is not None:
-                        issued, account, client, left, _, family = result
+                        issued, account, client, left, _, family, key = result
                 finally:  # every 401 here is a grant that failed; a 503 tested none
                     self._settle(PAIR_ROUTE_KIND, self._last_error == "unauthorized")
         if refused is not None:
@@ -2495,14 +2589,14 @@ class Handler(BaseHTTPRequestHandler):
         elif issued is not None:
             # Tokens were dropped, then the alert is recorded, then the answer: a client never
             # gets ahead of the alert, nor finds a previous holder's push tokens under its name.
-            key = ", step-up key registered" if step_up_key is not None else ""
+            about = "" if key is None else (", step-up key registered" + (
+                " and confirmed by Apple" if key.attested else ""))
             if refresh_key is not None:
-                key += ", bound to its device"
+                about += ", bound to its device"
             self._device_session_alert(f"device {body['name']!r} signed in with tickr.bot "
-                                       f"(account {account!r}, app {client!r}{key}){left}",
+                                       f"(account {account!r}, app {client!r}{about}){left}",
                                        family)
-            self._json(200, self._session_answer(issued, step_up_key is not None,
-                                                 refresh_key is not None))
+            self._json(200, self._session_answer(issued, key, refresh_key is not None))
 
     def _proof(self, route: str) -> tuple[bool, dpop.Proof | None]:
         """The request's DPoP proof, None without one; (False, None) once answered 400. A
@@ -2535,7 +2629,7 @@ class Handler(BaseHTTPRequestHandler):
             f"a copy of the refresh token of device {device.name!r}, without the key of the "
             "device, was refused (the device stays signed in)")
 
-    def _session_answer(self, issued: sessions.Issued, step_up_key: bool,
+    def _session_answer(self, issued: sessions.Issued, key: stepup.DeviceKey | None,
                         refresh_bound: bool) -> SessionV1:
         now = self.server.clock()
         return SessionV1(
@@ -2543,11 +2637,32 @@ class Handler(BaseHTTPRequestHandler):
             access_expires_in=int((issued.access_expires_at - now).total_seconds()),
             refresh_token=issued.refresh_token,
             refresh_expires_in=int((issued.refresh_expires_at - now).total_seconds()),
-            step_up_key=step_up_key, refresh_bound=refresh_bound)
+            step_up_key=key is not None, step_up_attested=key is not None and key.attested,
+            refresh_bound=refresh_bound)
 
-    def _sign_in_locked(self, grant: str, name: str, step_up_key: str | None,
+    def _device_key(self, sent: SentKey | None, grant: str,
+                    now: datetime) -> stepup.DeviceKey | None:
+        """The step-up key of a sign-in whose grant holds."""
+        if sent is None:
+            return None
+        step_up_key, proof = sent
+        attested = False
+        if proof is not None:
+            key_id, attestation = proof
+            data = attest.client_data(step_up_key, grant)
+            try:
+                attest.check(key_id, attestation, hashlib.sha256(data).digest(),
+                             self.server.settings.step_up.attest, now)
+                attested = True
+            except attest.AttestRefused as refused:
+                sys.stderr.write(f"api: Apple's proof of a step-up key refused: {refused.cause}\n")
+        point = stepup.parse_key(step_up_key)
+        return stepup.DeviceKey(base64.b64encode(point).decode("ascii"), attested)
+
+    def _sign_in_locked(self, grant: str, name: str, sent_key: SentKey | None,
                         web: websession.WebRules | None = None, refresh_key: str | None = None
-                        ) -> tuple[Any, str, str, str, str, str | None] | None:
+                        ) -> tuple[Any, str, str, str, str, str | None,
+                                   stepup.DeviceKey | None] | None:
         """`_sign_in` (or, with `web`, `_web_sign_in`) under the pairing locks: the new token
         pair (for the site: the cookie secret), the grant's account and app,
         `drop_push_tokens`' clause for the name, the device name and the new sign-in's family
@@ -2585,6 +2700,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error("unauthorized", "the grant was signed before a security change on the "
                         "account; sign in again")
             return None
+        key = self._device_key(sent_key, grant, now)
         used[digest] = checked.expires_at
         # The grant is spent before the token exists: a crash between the two loses a grant
         # (the app signs in again), never lets one buy two tokens.
@@ -2607,7 +2723,8 @@ class Handler(BaseHTTPRequestHandler):
                                            self.headers.get(APP_HEADER), APP_HEADER_VALUE, now))
         if device.session is not None:  # a sign-in always has one; the key belongs to it
             device = replace(device, session=replace(
-                device.session, step_up_key=step_up_key, account=checked.account,
+                device.session, step_up_key=None if key is None else key.key,
+                step_up_attested=key is not None and key.attested, account=checked.account,
                 client=checked.client, security_version=version, about=about))
         # A challenge issued under the earlier sign-in (and key) of this name never serves this one.
         self.server.challenges.void(name)
@@ -2626,7 +2743,7 @@ class Handler(BaseHTTPRequestHandler):
         if swept:  # the owner learns of every sign-in this one removed, not only its own
             left += f"; ended the sign-in of {', '.join(repr(o) for o in swept)}"
         family = None if device.session is None else device.session.family
-        return issued, checked.account, checked.client, left, name, family
+        return issued, checked.account, checked.client, left, name, family, key
 
     def _web_sign_in(self, web: websession.WebRules) -> None:
         """POST /web/session with {"grant": "<grant for a web client>"} from the site's origin:
@@ -2655,7 +2772,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if result is None:
             return
-        secret, account, client, left, name, _ = result
+        secret, account, client, left, name, *_ = result
         self._device_session_alert(f"browser {name!r} signed in on the site (account "
                                    f"{account!r}, app {client!r}){left}")
         self._send(200, contract.dumps({"device": name, "idle_seconds": web.idle_seconds,
@@ -2681,6 +2798,32 @@ class Handler(BaseHTTPRequestHandler):
         left = drop_push_tokens(settings, name)
         self._device_session_alert(f"browser {name!r} signed out on the site{left}")
         self._send(204, b"", "application/json", {"Set-Cookie": websession.clear_cookie(web)})
+
+    def _broker_key(self) -> None:
+        """POST /broker/key on the page's live socket: the credentials worker's answer. The body
+        holds a grant and a sealed key, so nothing of it is logged or put into an error."""
+        web = self.server.settings.web
+        relay = None if web is None else web.keys
+        if relay is None:
+            self._error("not_found", f"{keyrelay.ROUTE} is off")
+            return
+        body = self._read_json_body(max_bytes=relay.max_request_bytes)
+        if body is None:
+            return
+        try:
+            answer = keyrelay.relay(relay, body)
+        except keyrelay.BadKeyRequest as bad:
+            self._error("bad_request", bad.cause)
+            return
+        except keyrelay.RelayFailed as failed:
+            if failed.sent and body["action"] != Action.READ:
+                self._risk_used(f"broker key {body['action']} ({body['environment']}), which got "
+                                "no answer and may have been carried out,")
+            self._error("unavailable", failed.cause)
+            return
+        if answer.refused is None and body["action"] != Action.READ:
+            self._risk_used(f"broker key {body['action']} ({body['environment']})")
+        self._json(200, answer)
 
     def _web_active(self) -> None:
         """POST /web/session/active on the page's live socket, which checked the session just
@@ -2832,8 +2975,9 @@ class Handler(BaseHTTPRequestHandler):
             # end, are dropped, and the app registers again at its next launch.
             sys.stderr.write(f"api: push tokens of device {name!r} not renewed "
                              f"({type(exc).__name__})\n")
-        return self._session_answer(
-            issued, session is not None and session.step_up_key is not None, bound)
+        key = None if session is None or session.step_up_key is None else stepup.DeviceKey(
+            session.step_up_key, session.step_up_attested)
+        return self._session_answer(issued, key, bound)
 
     def _challenge(self) -> None:
         """POST /commands/challenge with {"kind": "live-on"} on the remote port: 200
@@ -2862,6 +3006,65 @@ class Handler(BaseHTTPRequestHandler):
                 return
             issued = self.server.challenges.issue(name, self.server.clock())
         self._json(200, contract.CommandChallengeV1(issued.text, issued.expires_at))
+
+    def _live_trading(self, path: str, switch: LiveTrading) -> None:
+        """POST /live-trading/intent, /confirm and /off (api/livetrading.py): 200 live-intent-v1,
+        or broker-v1 as it is after the change; `409` with one cause when it is refused. Turning
+        off is for every device and needs no confirmation; the others are for a device signed in
+        with a step-up key."""
+        body = self._read_json_body()
+        if body is None:
+            return
+        fields = LIVE_FIELDS[path]
+        if set(body) != fields or not all(isinstance(value, str) for value in body.values()):
+            self._error("bad_request", f"body must be exactly {', '.join(sorted(fields))}, texts")
+            return
+        environment = body["environment"]
+        if environment not in switch.environments:
+            self._error("bad_request", "live trading cannot be turned on for this environment")
+            return
+        now = self.server.clock()
+        try:
+            if path == livetrading.OFF_ROUTE:
+                switch.off(environment)
+            else:
+                # Held to the end: a sign-out or a security change is wholly before or after.
+                with self.server.pair_lock, _pairing_lock(self.server.settings):
+                    sign_in = self._step_up_session()
+                    if sign_in is None:
+                        return
+                    if path == livetrading.INTENT_ROUTE:
+                        self._json(200, switch.intent(environment, sign_in, now))
+                        return
+                    switch.confirm(environment, body["intent_id"], body["signature"], sign_in,
+                                   now)
+                self._risk_used(f"live trading on ({environment})")
+        except LiveRefused as refused:
+            self._error("conflict", livetrading.TEXTS[refused.cause])
+            return
+        except (ConfigError, sqlite3.Error, StoreUnusable):
+            self._error("unavailable", LIVE_UNREADABLE)
+            return
+        self._bot_file(self._broker)
+
+    def _step_up_session(self) -> devices.Session | None:
+        """The asking device's sign-in, with its step-up key; None once an error was answered.
+        The caller holds the device list's locks."""
+        try:
+            paired = load_devices(self.server.settings)
+        except (OSError, devices.DeviceFileError) as exc:
+            self._device_list_unreadable(exc)
+            return None
+        session = next((d.session for d in paired if d.sha256 == self.device_sha), None) \
+            if self.device_sha is not None else None
+        if session is None or session.step_up_key is None:
+            self._error("biometric_required", livetrading.NO_KEY)
+            return None
+        if self.server.settings.step_up.attested_only and not session.step_up_attested:
+            self._error("biometric_required",
+                        stepup.CAUSE_TEXT[stepup.StepUpCause.UNATTESTED])
+            return None
+        return session
 
     # ------------------------------------------------------------ the live socket
 
@@ -2897,7 +3100,7 @@ class Handler(BaseHTTPRequestHandler):
                          call=self._live_call, authorize=self._live_check,
                          readable=_web_readable(web) if page and web else _live_readable,
                          writable=_web_writable(web) if page and web else _live_writable,
-                         yields=page)
+                         yields=page, slow=lambda path: path == keyrelay.ROUTE)
         connection = live.Connection(self.connection, protocol, peer, settings,
                                      self.server.clock, self.server.live_epoch)
         refused = self.server.live.admit(connection)
@@ -3383,6 +3586,19 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._json(200, result)
 
+    def _broker(self) -> contract.BrokerV1 | ErrorV1:
+        """The broker keys, with the account the asking device signed in with."""
+        found = self.server.broker()
+        if isinstance(found, ErrorV1) or self.device_sha is None:
+            return found
+        with self.server.pair_lock, _pairing_lock(self.server.settings):
+            try:
+                paired = load_devices(self.server.settings)
+            except (OSError, devices.DeviceFileError):
+                return ErrorV1("unavailable", "the device list cannot be read")
+        session = next((d.session for d in paired if d.sha256 == self.device_sha), None)
+        return found if session is None else replace(found, owner=session.account)
+
     def _events(self) -> None:
         """GET /events?date=: what the bot did on one New York date (today without `date`),
         from its journal opened read-only (display only)."""
@@ -3553,14 +3769,16 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, document)
 
     @overload
-    def _read_json_body(self) -> dict[str, Any] | None: ...
+    def _read_json_body(self, *, max_bytes: int | None = None) -> dict[str, Any] | None: ...
 
     @overload
     def _read_json_body(self, allow_list: bool) -> dict[str, Any] | list[Any] | None: ...
 
-    def _read_json_body(self, allow_list: bool = False) -> dict[str, Any] | list[Any] | None:
+    def _read_json_body(self, allow_list: bool = False, *,
+                        max_bytes: int | None = None) -> dict[str, Any] | list[Any] | None:
         """The request's JSON body: an object, or also an array with `allow_list`; None after
-        answering the error."""
+        answering the error. `max_bytes`: a route's own bound instead of the shared one."""
+        limit = self.server.settings.max_request_body_bytes if max_bytes is None else max_bytes
         media = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if media != JSON_TYPE:
             self._error("unsupported_media_type", f"Content-Type must be {JSON_TYPE}")
@@ -3570,9 +3788,8 @@ class Handler(BaseHTTPRequestHandler):
             self._error("length_required", "Content-Length is required")
             return None
         length = int(length_header)
-        if length > self.server.settings.max_request_body_bytes:
-            self._error("payload_too_large",
-                        f"body is limited to {self.server.settings.max_request_body_bytes} bytes")
+        if length > limit:
+            self._error("payload_too_large", f"body is limited to {limit} bytes")
             return None
         try:
             body = contract.parse_json(self.rfile.read(length))
@@ -3612,10 +3829,14 @@ def _web_readable(web: websession.WebRules) -> Callable[[str], bool]:
 def _web_writable(web: websession.WebRules) -> Callable[[str, str], bool]:
     """The writes of the site's page: the owner did something; while the page reads the device
     list, signing the account's other devices out; while it reads the onboarding marks, marking
-    the tour seen."""
-    writes = {("POST", websession.ACTIVE_ROUTE)} | (
-        {("DELETE", DEVICES_ROUTE)} if DEVICES_ROUTE in web.read_routes else set()) | (
-        {("POST", TOUR_SEEN_ROUTE)} if ONBOARDING_ROUTE in web.read_routes else set())
+    the tour seen; while it is on, a broker key change."""
+    writes = {("POST", websession.ACTIVE_ROUTE)}
+    if DEVICES_ROUTE in web.read_routes:
+        writes.add(("DELETE", DEVICES_ROUTE))
+    if ONBOARDING_ROUTE in web.read_routes:
+        writes.add(("POST", TOUR_SEEN_ROUTE))
+    if web.keys is not None:
+        writes.add(("POST", keyrelay.ROUTE))
     return lambda method, path: (method, path) in writes
 
 
@@ -3773,7 +3994,36 @@ def _web(cfg: Config, app: signin.Rules | None) -> websession.WebRules | None:
         absolute_seconds=api.web_absolute_seconds,
         activity_write_seconds=api.web_activity_write_seconds,
         cors_max_age_seconds=api.web_cors_max_age_seconds,
-        read_routes=frozenset(api.web_read_routes))
+        read_routes=frozenset(api.web_read_routes), keys=_key_relay(cfg))
+
+
+def _key_relay(cfg: Config) -> keyrelay.RelaySettings | None:
+    """The way to the credentials worker, or None while `[api] web_broker_keys_enabled` is
+    false."""
+    if not cfg.api.web_broker_keys_enabled:
+        return None
+    keys = cfg.broker_keys
+    entered = frozenset(n for n, e in cfg.environments.items() if e.credential_state_file)
+    if not entered:
+        raise ConfigError("[api] web_broker_keys_enabled needs an environment with a "
+                          "credential_state_file")
+    folder = Path(keys.socket_dir)
+    return keyrelay.RelaySettings(
+        folder, entered, authsocket.Source(folder, keys.worker_uid, keys.relay_timeout_seconds,
+                                           keys.max_request_bytes), keys.max_request_bytes)
+
+
+def _live_trading(cfg: Config, config_path: Path | None) -> Callable[[], LiveTrading] | None:
+    """Makes the API's side of the live trading switch, or None when no environment has one."""
+    environments = live_environments(cfg)
+    if not environments or config_path is None:
+        return None
+    jobs = JobsSettings.from_config(cfg)
+    return lambda: LiveTrading(
+        lambda: open_store(cfg), SettingsPaths.from_config(cfg, config_path), environments,
+        cfg.environment_name, timedelta(seconds=cfg.live.confirm_seconds),
+        timedelta(days=cfg.live.record_keep_days),
+        lambda session, now: next_day_opens(jobs, session, now))
 
 
 def _session_lifetimes(cfg: Config) -> sessions.Lifetimes:
@@ -3785,6 +4035,12 @@ def _session_lifetimes(cfg: Config) -> sessions.Lifetimes:
         raise ConfigError("[api] remote_access_token_seconds, remote_refresh_token_seconds and "
                           "remote_session_max_seconds must be positive and in that order")
     return lifetimes
+
+
+def _is_proof(proof: object) -> bool:
+    """Whether `step_up_attestation` of a sign-in has its shape: both texts, neither empty."""
+    return (isinstance(proof, dict) and set(proof) == {"key_id", "object"}
+            and all(isinstance(text, str) and text for text in proof.values()))
 
 
 def _used_grants(path: Path, now: datetime) -> dict[str, datetime]:
@@ -3849,7 +4105,7 @@ def pair_simulator(settings: ApiSettings) -> Path:
     The token opens that loopback address only. The phone's token is untouched. Nothing secret
     is printed or logged. Returns the file's path."""
     if not settings.remote_hosts:
-        raise ConfigError(f"no remote host: write the Tailscale name of this Mac into "
+        raise ConfigError(f"no remote host: write the HTTPS proxy's host name into "
                           f"{settings.remote_hosts_path} first (the remote port is off without it)")
     token = secrets.token_urlsafe(settings.token_bytes)
     address = f"http://{settings.host}:{settings.remote_port}"
@@ -3885,7 +4141,7 @@ def pair(settings: ApiSettings, name: str, now: datetime | None = None) -> Path:
                          "only, starting and ending with a letter or digit")
     devices.refuse_reserved(name)
     if not settings.remote_hosts:
-        raise ConfigError(f"no remote host: write the Tailscale name of this Mac into "
+        raise ConfigError(f"no remote host: write the HTTPS proxy's host name into "
                           f"{settings.remote_hosts_path} first")
     now = now or _now()
     code = secrets.token_urlsafe(settings.token_bytes)

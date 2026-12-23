@@ -14,6 +14,7 @@ from tickr.api import contract, reasons
 from tickr.engine.core import Fence
 from tickr.risk.daily import check_daily
 from tickr.risk.sizing import check_size
+from tickr.runtime.live_switch import PAUSE_UNKNOWN
 
 CORE = Path(reasons.__file__).resolve().parent.parent / "engine" / "core.py"
 
@@ -85,6 +86,8 @@ FENCE_SHAPES = [
     ("quantity-mismatch:t1", "broker holds 50, Detail says 100", "quantity_mismatch",
      {"held": "50", "expected": "100"}),
     ("entry-stop", "operator command 0f1e", "operator_command", {}),
+    ("entry-stop", "close-and-stop 0f1e", "operator_command", {}),
+    ("entry-stop", PAUSE_UNKNOWN, "pause_unknown", {}),
     ("replace-unresolved:c1", "stop replace to 11.85 not confirmed; operator must look",
      "replace_unresolved", {"stop_price": "11.85"}),
     ("stop-held:t1", "stop and close held: untracked SELL x1, x2 rests in ABCD after an "
@@ -106,6 +109,9 @@ FENCE_SHAPES = [
      "close_not_sent", {"quantity": "100", "expected": "100", "symbol": "ABCD",
                         "cutoff": "15:59:30", "cutoff_seconds": "30", "close": "16:00",
                         "day": "2026-11-16", "broker": "Webull"}),
+    ("stops-refused", "Webull refused or never confirmed the stops of 3 trades in a row; no new "
+     "entry until the operator allows entries again", "stops_refused",
+     {"broker": "Webull", "trades": "3"}),
     ("disk-low", "less than 2048 MB free on the data disk: no new entry until there is room",
      "disk_low", {"mb": "2048"}),
     ("disk-low", "free space on the data disk unreadable (PermissionError): no new entry until "
@@ -532,6 +538,8 @@ FIELD_SAMPLES = {
         "cancel-own-orders, flatten; not run: none",
         "unreadable command file: command-v1: missing field 'kind'",
         "file name does not match command_id",
+        contract.COMMAND_SUPERSEDED,
+        contract.COMMAND_WITHDRAWN,
         "a close is in progress; send stop-bot again after it completes",
         "2 trade(s) open or entering; flatten first (or send emergency), then stop-bot",
         "no open position in ABCD",
@@ -609,7 +617,7 @@ CAUSE_WRITERS = (
     ("api/jobs.py", "NIGHTLY_NEVER_RAN", ()),
     ("api/jobs.py", "_session", ()), ("api/jobs.py", "_nightly", ("NightlyFetchJobV1",)),
     ("api/jobs.py", "_from_database", ("BackupJobV1",)),
-    ("backtest/nightly.py", "run_nightly", ("BacktestError",)),
+    ("backtest/nightly.py", "run_nightly", ("InTradingDay",)),
     ("backtest/nightly.py", "refuse_unfit_settings", ("=pair", "=cause")),
     ("backtest/nightly.py", "_check_disk", ("BacktestError",)),
     ("backtest/nightly.py", "_pool_end", ("BacktestError",)),

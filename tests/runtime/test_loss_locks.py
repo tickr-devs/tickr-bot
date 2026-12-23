@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from baseline import load_baseline
@@ -324,7 +325,8 @@ def _service(rig: Rig) -> service.Service:
                                  run_facts=rig.path.parent / "run-facts.json")
     svc = service.Service(rig.engine, now=rig.clock, calendar=CALENDAR,
                           strategy=service.strategy_id(rig.cfg), paths=paths)
-    svc.evaluator = object()  # type: ignore[assignment]  # entries wired
+    svc.evaluator = SimpleNamespace(  # type: ignore[assignment]  # entries wired
+        no_scores=None, other_version_open=())
     svc.state = api.BotState.RUNNING
     return svc
 

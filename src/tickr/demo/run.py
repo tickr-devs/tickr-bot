@@ -38,7 +38,6 @@ import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 
@@ -60,7 +59,7 @@ from tickr.demo.world import (
     weekdays_before,
 )
 from tickr.runtime.massive_feed import IdleFeed
-from tickr.store import DATABASE_FILE, MIGRATIONS, Store
+from tickr.store import MIGRATIONS, Store
 
 MARKER = ".tickr-demo"  # marks a folder this command built and may delete
 COPIED = ("config", "strategies")
@@ -184,10 +183,10 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
     # the regular session alone and flattens it before 16:00.
     text = _set_line(text, "premarket_enabled", "false")
     text = _set_line(text, "postmarket_enabled", "false")
-    # The copied environment keeps a choice file and handle key of its own: the config refuses
-    # two environments sharing one.
-    table = re.sub(r'^(account_choice_file|account_handle_key_file) = "[^"]*"',
-                   lambda m: f'{m[1]} = "{scenario.environment}-{DEMO_ACCOUNT_FILES[m[1]]}"',
+    # The copied environment keeps a choice file, handle key and database of its own: the config
+    # refuses two environments sharing one.
+    table = re.sub(r'^(account_choice_file|account_handle_key_file|runs_database_file) = "[^"]*"',
+                   lambda m: f'{m[1]} = "{scenario.environment}-{DEMO_OWN_FILES[m[1]]}"',
                    table, flags=re.MULTILINE)
     text += (f"\n# Copy for `tickr demo`.\n[environments.{scenario.environment}]\n"
              f"{table.split(chr(10), 1)[1]}"
@@ -200,9 +199,10 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
     return path
 
 
-# The demo environment's own account files, named after it like the real ones in bot.toml.
-DEMO_ACCOUNT_FILES = {"account_choice_file": "account-choice.json",
-                      "account_handle_key_file": "account-handle.key"}
+# The demo environment's own files, named after it like the real ones in bot.toml.
+DEMO_OWN_FILES = {"account_choice_file": "account-choice.json",
+                  "account_handle_key_file": "account-handle.key",
+                  "runs_database_file": "tickr.sqlite3"}
 
 
 def _unreachable(text: str) -> str:
@@ -519,7 +519,7 @@ def _store_fixture(repo: Path, scenario: Scenario, inputs: str, cfg: config_modu
         with tempfile.TemporaryDirectory(dir=cfg.root) as scratch:
             try:
                 unpack_fixture(partial, scenario, Path(scratch) / DEMO_DATA_DIR,
-                               cfg.run.database_busy_timeout_seconds, name=archive.name)
+                               cfg, name=archive.name)
             except DemoRefused as exc:
                 raise FixtureRefused(f"the start checks refuse the new build: {exc}") from exc
         os.replace(partial, archive)
@@ -552,7 +552,7 @@ def read_fixture(archive: Path, scenario: Scenario,
 
 
 def unpack_fixture(archive: Path, scenario: Scenario, data: Path,
-                   busy_timeout_seconds: Decimal, name: str | None = None) -> dict[str, object]:
+                   cfg: config_module.Config, name: str | None = None) -> dict[str, object]:
     """What a start does with an archive: check its manifest, extract its data folder as
     `data`, run the store's normal forward migrations on it (as for real data). Returns the
     manifest; refused (DemoRefused) on any failure. A build runs the same on its new archive."""
@@ -561,7 +561,8 @@ def unpack_fixture(archive: Path, scenario: Scenario, data: Path,
         with tarfile.open(archive, "r:xz") as tar:
             members = [m for m in tar.getmembers() if m.name != FIXTURE_MANIFEST]
             tar.extractall(data.parent, members=members, filter="data")
-        Store.open(data / DATABASE_FILE, busy_timeout_seconds=busy_timeout_seconds).close()
+        Store.open(data / cfg.environment.runs_database_file,
+                   busy_timeout_seconds=cfg.run.database_busy_timeout_seconds).close()
     except (OSError, tarfile.TarError, sqlite3.Error, RuntimeError) as exc:
         raise DemoRefused(f"{name or archive.name} cannot be started from: {exc}") from exc
     return manifest
@@ -654,7 +655,7 @@ def _start_live(repo: Path, scenario: Scenario, today: date, log: Callable[[str]
             threading.Thread(target=_swap_when_built, args=(builder, world, ending, log),
                              daemon=True).start()
         unpack_fixture(fixture.archive, scenario, cfg.root / cfg.run.data_dir,
-                       cfg.run.database_busy_timeout_seconds)
+                       cfg)
         _schedule(session, world, cfg, after=scenario.clock)
         world.at(ny(day, scenario.live_until), _stop_self)
         server.chart.use(world.feed)  # GET /chart serves the simulated world

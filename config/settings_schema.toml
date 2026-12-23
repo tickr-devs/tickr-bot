@@ -28,6 +28,27 @@ step = 1
 # Step of this setting in the app forms, the validator and the config loader, USD; read by tickr.settings_schema.
 step = 1
 
+[platform."risk.planned_loss_percent"]
+# Largest share of the account this limit takes, percent (the config loader's own bound); read by
+# tickr.settings_schema.
+maximum = 100
+# Step of this setting in the app forms, the validator and the config loader, percent; read by tickr.settings_schema.
+step = 0.1
+
+[platform."risk.position_notional_cap_percent"]
+# Largest share of the account this limit takes, percent (the config loader's own bound); read by
+# tickr.settings_schema.
+maximum = 100
+# Step of this setting in the app forms, the validator and the config loader, percent; read by tickr.settings_schema.
+step = 0.1
+
+[platform."risk.max_daily_loss_percent"]
+# Largest share of the account this limit takes, percent (the config loader's own bound); read by
+# tickr.settings_schema.
+maximum = 100
+# Step of this setting in the app forms, the validator and the config loader, percent; read by tickr.settings_schema.
+step = 0.1
+
 [platform."risk.max_weekly_loss_usd"]
 # Step of this setting in the app forms, the validator and the config loader, USD; read by tickr.settings_schema.
 step = 1
@@ -61,17 +82,9 @@ step = 0.1
 # Step of this setting in the app forms, the validator and the config loader, seconds; read by tickr.settings_schema.
 step = 0.1
 
-[platform."risk.symbol_cooldown_minutes_after_loss"]
-# Step of this setting in the app forms, the validator and the config loader, minutes; read by tickr.settings_schema.
-step = 1
-
 [platform."risk.max_entry_rest_bars"]
 # Step of this setting in the app forms, the validator and the config loader, bars; read by tickr.settings_schema.
 step = 1
-
-[platform."risk.entry_snapshot_interval_seconds"]
-# Step of this setting in the app forms, the validator and the config loader, seconds; read by tickr.settings_schema.
-step = 0.1
 
 # Owner price-action-v3: strategies/price-action-v3/strategy.toml.
 
@@ -201,8 +214,6 @@ engineering_tables = [
   "market_data",
   "observers",
   "advisor",
-  "trailing_stop",
-  "exit_chase",
   "model",
   "confidence_sizing",
   "massive",
@@ -215,11 +226,13 @@ engineering_tables = [
 ]
 # Tables of config/bot.toml whose keys are all closed (the per-environment tables: broker, trading
 # gate, authorization; the broker profiles: facts proven by probes, with their probe tables and
-# their per-environment connection tables: hosts, secret variable names, limits); read by tickr.settings_schema.classify.
+# their per-environment connection tables: hosts, secret variable names, limits; the credentials worker); read by tickr.settings_schema.classify.
 closed_tables = [
   "environments.sandbox",
   "environments.production",
   "brokers.webull",
+  "broker_keys",
+  "live",
 ]
 # Single keys closed inside an engineering table: the active environment and the names of the
 # environment variables and files that hold secrets or pairing; read by tickr.settings_schema.classify.

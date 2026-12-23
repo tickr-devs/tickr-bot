@@ -38,13 +38,23 @@ from tickr.calendar import (
     SessionCalendar,
     ny_date_of,
 )
-from tickr.config import Config, trading_gate
-from tickr.engine.core import OPERATOR_FENCES, Engine, Fence, Leg, OrderRow, SendState, TradeRow
+from tickr.config import Config
+from tickr.engine.core import (
+    CLOSING_HOLD,
+    OPERATOR_FENCES,
+    Engine,
+    Fence,
+    Leg,
+    OrderRow,
+    SendState,
+    TradeRow,
+)
 from tickr.engine.loop import drain
 from tickr.engine.manual import flatten_deadline
 from tickr.observers.runner import DROPPED
-from tickr.risk.admission import Admission, AdmissionLimits, entry_window
+from tickr.risk.admission import Admission, AdmissionLimits, Equity, entry_window
 from tickr.risk.causes import AdmissionCause
+from tickr.risk.equity import at_equity, percent_on, usable
 from tickr.risk.timers import WindowKind, flatten_times, trading_windows, window_at
 from tickr.runtime import stopmarker
 from tickr.runtime.account import (
@@ -57,6 +67,8 @@ from tickr.runtime.account_choice import AccountChoices
 from tickr.runtime.alerts import AlertKind
 from tickr.runtime.broker_keys import BrokerKeys
 from tickr.runtime.dayend import DayEnd
+from tickr.runtime.key_change import KeyChange
+from tickr.runtime.live_switch import LiveSwitch
 from tickr.runtime.liveprotection import ADOPTED as PROTECTION_ADOPTED
 from tickr.runtime.liveprotection import IGNORED as PROTECTION_IGNORED
 from tickr.runtime.liveprotection import Adoption, LiveProtection, toml_text
@@ -87,7 +99,7 @@ COMMAND = "command"
 COMMAND_FILE_REFUSED = "command-file-refused"
 COMMAND_EFFECT = "command-effect"
 COMMAND_STEP = "command-step"  # one row per finished step of an emergency command
-EMERGENCY_STEPS = ("entry-stop-on", "cancel-own-orders", "flatten")
+EMERGENCY_STEPS = ("cancel-own-orders", "flatten")
 CLOSE_IN_PROGRESS = "a close is in progress; send stop-bot again after it completes"
 # One row per step of an obeyed or running stop-bot (api.StopStep), keyed by its command_id.
 STOP_PROGRESS = "stop-progress"
@@ -140,8 +152,8 @@ STOP_TIMING_FAILED = "stop-timing-failed"  # one row per trade whose stop timing
 ENTRY_SEND_FAILED = "entry-send-failed"  # one row per trade whose entry send is unreadable
 RESTART_ENTRY_CANCEL = "bot restarted: a working entry is never resumed"
 FENCE_SET = "fence-set"
-WATCHDOG_FENCE_TAIL = ("no new entry until the operator clears this "
-                       "(tickr clear-fence watchdog-started)")
+WATCHDOG_FENCE_TAIL = ("no new entry until the broker shows no working entry "
+                       "and every position protected")
 NOT_WIRED = api.EntryBlock("entries_not_wired",
                            "This build does not open trades on its own yet.")
 ZERO = Decimal(0)
@@ -201,7 +213,12 @@ def _no_quote(symbol: str) -> Quote | None:  # noqa: ARG001 - no market: no quot
 
 def strategy_id(config: Config) -> api.StrategyId:
     """Name and version of the active strategy, from its strategy.toml. Its settings version
-    is set by the bot once the entry desk is wired (the one its records reference)."""
+    is set by the bot once the entry desk is wired (the one its records reference). While the
+    model decides, the model's name and its bundles (`runtime.model_start.model_id`)."""
+    if config.model.enabled:
+        from tickr.runtime.model_start import model_id
+
+        return model_id(config)
     path = config.root / STRATEGIES_DIR / config.strategy.active / STRATEGY_FILE
     with path.open("rb") as handle:
         section = tomllib.load(handle)["strategy"]
@@ -247,8 +264,10 @@ class Service:
                  chart_file: ChartLiveFile | None = None,
                  disk_free: DiskFree = disk_free,
                  protection: LiveProtection | None = None,
-                 trade_events: TradeEventWakes | None = None) -> None:
+                 trade_events: TradeEventWakes | None = None,
+                 live: LiveSwitch | None = None) -> None:
         self.engine = engine
+        self.live = live  # the Live switch (runtime/live_switch.py); None: tools, some tests
         # The account's trade events waking Detail reads (`[orders] trade_event_wakes`), run
         # by `run` on their own thread; None: polling alone.
         self.trade_events = trade_events
@@ -258,6 +277,8 @@ class Service:
         self.entries_off = entries_off  # why there is no evaluator (status says so)
         self.observers = observers
         self.watch = watch
+        if watch is not None:
+            watch.daily_ceiling = lambda: self._entry_config().risk.max_daily_loss_usd
         self.config = engine.config
         # Protection tightened while running (backlog S5); None: the started values throughout.
         self.protection = protection
@@ -290,7 +311,9 @@ class Service:
         # facts write held (None before the start write): a change writes the run facts again.
         self._trade_versions: tuple[api.TradeSettingsVersion, ...] = ()
         self._facts_trades: tuple[api.TradeSettingsVersion, ...] | None = None
-        # Balances, account kind and today's fills, read on their own thread (display only).
+        # Balances, account kind and today's fills, read on their own thread: for display, and as
+        # an equity the status, its entry blocks and the daily-ceiling alert count percent
+        # limits from. Entries are sized, admitted and guarded on the desk's own read.
         self.account_reads = account_reads
         # The broker account the operator chooses (choose-account, broker-accounts-v1).
         self.account_choices = AccountChoices(self.config, engine, account_reads,
@@ -298,6 +321,12 @@ class Service:
         # The broker keys as clients may see them (broker-v1).
         self.broker_keys = BrokerKeys(engine, account_reads, paths.broker, key_endings,
                                       self.account_choices.chosen_missing)
+        # A broker key entered or taken out on the site while the bot runs.
+        self.key_change = KeyChange(
+            engine, Path(self.config.broker_keys.report_dir)
+            if self.config.environment.credential_state_file else None,
+            self.broker_keys.account_chosen, now)
+        self.key_removed = False  # the run ended because its broker key was taken out
         # The live quotes file, written on its own thread (display only); the loop journals its
         # write failures.
         self.quote_file = quote_file
@@ -327,7 +356,11 @@ class Service:
         retire) is not acted on again, except a cancel-own-orders whose effect was not yet
         recorded: cancelling entries is idempotent, so it is finished instead of lost.
         Commands read after an obeyed stop-bot are refused, never acted on: the bot is
-        stopping and nothing it asked for would be finished."""
+        stopping and nothing it asked for would be finished. Only an entry-stop on is still
+        recorded then: it is one row, and the next start must find it. A late stop-bot (sent
+        while the bot was down, `api.HELD_KINDS`) is obeyed only when nothing is open: its choice
+        about open trades was made for the positions of that time, so it never sells or
+        leaves later ones."""
         store = self.engine.store
         items = api.read_commands(self.paths.inbox, self.now(),
                                   self.config.api.command_max_age_seconds)
@@ -345,10 +378,18 @@ class Service:
                         == api.CommandOutcome.DONE
                         and not store.journal(COMMAND_EFFECT, command.command_id)):
                     self._cancel_entries(command)
-            elif self.stopped_by is not None:
+            elif item.refusal is not None:
+                with store.transaction():
+                    self._record(command, api.CommandOutcome.REFUSED, item.refusal)
+            elif (self.stopped_by is not None
+                    and command.kind is not api.CommandKind.ENTRY_STOP_ON):
                 with store.transaction():
                     self._record(command, api.CommandOutcome.REFUSED,
                                  f"read after stop-bot {self.stopped_by}: the bot is stopping")
+            elif (item.late is not None and command.kind is api.CommandKind.STOP_BOT
+                    and self.engine.trades()):
+                with store.transaction():
+                    self._record(command, api.CommandOutcome.REFUSED, item.late)
             else:
                 self._act(command)
             api.retire_command(item, self.paths.processed)
@@ -534,11 +575,14 @@ class Service:
 
     def _obey_stop(self, command: api.CommandV1, cause: str | None) -> None:
         """The marker first (durable), then the record and the `stopping` step in one write;
-        the loop then ends and drains."""
+        the loop then ends and drains, with no strategy pass in between. A close-and-stop's own
+        entry-stop (this one's, or an earlier refused one's) ends in the same write: the marker
+        now holds the bot, and Start alone brings entries back. The operator's pause stays."""
         stopmarker.write(self.config, command.command_id, self.now())
         with self.engine.store.transaction():
             self._record(command, api.CommandOutcome.DONE, cause)
             self._step(command, api.StopStep.STOPPING)
+            self.engine.end_closing_hold()
         self.stopped_by = command.command_id
 
     def _step(self, command: api.CommandV1, step: api.StopStep) -> None:
@@ -561,7 +605,7 @@ class Service:
             if outcome is api.CommandOutcome.REFUSED:
                 self._record(command, outcome, f"flatten: {cause}")
                 return
-            engine.entry_stop_row(True, f"operator command {cid}")
+            engine.entry_stop_row(True, CLOSING_HOLD + cid)
             self._step(command, api.StopStep.CLOSING_POSITIONS)
         engine.cancel_entries()
         self._closing = (command, started)
@@ -633,8 +677,10 @@ class Service:
         return api.StopProgress(cid, mode, step, since, len(self.engine.trades()))
 
     def _emergency(self, command: api.CommandV1) -> None:
-        """Entry-stop on, then cancel own orders, then flatten all: the existing handlers, each
-        step journaled and run whatever an earlier step did. cancel-own-orders never touches a
+        """The apps' Close all: cancel own orders, then flatten all, the existing handlers, each
+        step journaled and run whatever an earlier step did. A buy still working would open a
+        position right after the close, so it is cancelled, and what of it filled is sold with
+        the rest. New entries are neither stopped nor resumed. cancel-own-orders never touches a
         broker stop: the flatten's exit path cancels a stop only right before the close it
         sends, and keeps protection when that close cannot be sent. Steps already journaled
         (a crash before the command record) are not repeated; the record comes last."""
@@ -646,10 +692,6 @@ class Service:
             store.append(COMMAND_STEP, body, key=cid, run_id=engine.run_id)
             done[name] = body
 
-        if "entry-stop-on" not in done:
-            with store.transaction():
-                engine.entry_stop_row(True, f"operator emergency {cid}")
-                step("entry-stop-on", api.CommandOutcome.DONE, None)
         if "cancel-own-orders" not in done:
             asked = engine.cancel_entries()
             with store.transaction():
@@ -677,8 +719,34 @@ class Service:
 
     def _entry_config(self) -> Config:
         """The config new entries are admitted under: the started one with the protection
-        values in force."""
-        return self.config if self.protection is None else self.protection.config
+        values in force, each USD limit at its amount for the latest equity (`_at_equity`)."""
+        return self._at_equity(self.config if self.protection is None
+                               else self.protection.config)
+
+    def _equity_usd(self) -> Decimal | None:
+        """The account's equity from the newest balance read, the desk's or the display's; None
+        before one."""
+        reads = [] if self.evaluator is None else [self.evaluator.desk.equity()]
+        if self.account_reads is not None:
+            shown = self.account_reads.snapshot()
+            if shown.balance is not None:
+                reads.append(Equity(shown.balance.net_liquidation, shown.read_at))
+        dated = [(e.read_at, e.usd) for e in reads if e.read_at is not None]
+        return max(dated, key=lambda found: found[0])[1] if dated else None
+
+    def _limit_amounts(self) -> api.LimitAmounts | None:
+        """The dollar limits in force now, for the settings screens; None while a percent limit
+        is on and the equity has not been read (entries are then refused)."""
+        risk = self._entry_config().risk
+        if percent_on(risk) and not usable(self._equity_usd()):
+            return None
+        return api.LimitAmounts(risk.planned_loss_usd, risk.position_notional_cap_usd,
+                                risk.max_daily_loss_usd)
+
+    def _at_equity(self, config: Config) -> Config:
+        if not percent_on(config.risk):
+            return config
+        return replace(config, risk=at_equity(config.risk, self._equity_usd()))
 
     def check_protection(self) -> None:
         """Once per loop pass, before any strategy work: adopt protection the owner tightened
@@ -696,6 +764,8 @@ class Service:
         if isinstance(found, Adoption):
             with store.transaction():  # journaled before admission uses it
                 store.append(PROTECTION_ADOPTED, found.journal_body(), run_id=self.engine.run_id)
+            if self.live is not None:
+                self.live.adopt(self.protection.config)
             if self.evaluator is not None:
                 version = self._adopted_version(self.evaluator.desk.versions)
                 self.evaluator.desk.adopt(self.protection.risk, version)
@@ -775,12 +845,18 @@ class Service:
     def _guard_entries(self) -> None:
         """A working entry is cancelled once its quote leaves the price window or goes stale,
         at the last-entry time, and while new entries are blocked (spec 9). Without a market
-        there is no quote, so every working entry is cancelled ("no quote")."""
+        there is no quote, so every working entry is cancelled ("no quote"). The daily ceiling
+        is the one the latest entry was admitted under, with every reservation then open inside
+        it: only a new realized loss puts a working entry over it, never the equity moving
+        between two reads. Before the first entry of a run it is the USD ceiling."""
         from tickr.runtime.entries import guard_entries  # entries imports this module
 
         market = self.market
         latest = market.inbox.latest if market is not None else _no_quote
-        guard_entries(self.engine, self.config, self.calendar, latest, self.now())
+        ceiling = None if self.evaluator is None else self.evaluator.desk.taken_ceiling_usd
+        config = self.config if ceiling is None else replace(
+            self.config, risk=replace(self.config.risk, max_daily_loss_usd=ceiling))
+        guard_entries(self.engine, config, self.calendar, latest, self.now())
 
     # --- strategy --------------------------------------------------------------------------
 
@@ -955,12 +1031,12 @@ class Service:
         return self._ordinary_block()
 
     def _ordinary_block(self) -> api.EntryBlock | None:
-        """Why admission refuses every entry right now although nothing is wrong: no session,
-        outside the entry window, or our own open trades take every position slot. Reported
-        with `attention = False` so the apps can say "not now" without a warning. The answers
-        are admission's own (its session check and its count of slots in use), so
-        the status cannot say "allowed" while admission refuses. A calendar that cannot
-        answer is a real block."""
+        """Why no entry can be made right now, asked last: no session, outside the entry window, a
+        model without scores, an open trade the running model version did not open, or our own
+        open trades take every position slot. All but two are ordinary states, reported with
+        `attention = False` so the apps can say "not now" without a warning; a model without
+        scores and a calendar that cannot answer are real blocks. The session and slot answers
+        are admission's own, so the status cannot say "allowed" while admission refuses."""
         from tickr.runtime import entries  # entries imports this module
 
         now = self.now()
@@ -970,10 +1046,21 @@ class Service:
         if isinstance(found, Admission):
             return self._session_block(day, found)
         if (found.kind is not WindowKind.REGULAR
-                and self.config.strategy.active not in limits.extended_hours_strategies):
+                and limits.active_strategy not in limits.extended_hours_strategies):
             return api.EntryBlock("strategy_not_extended",
                                   f"The active strategy does not trade the {found.kind}.",
                                   attention=False, params={"window": str(found.kind)})
+        # After the session's answers: a failed day's cause stays until the next trading day's
+        # model starts, and outside the entry windows it stops nothing.
+        if self.evaluator is not None and self.evaluator.no_scores is not None:
+            return api.EntryBlock("model_no_scores",
+                                  f"The model gives no scores: {self.evaluator.no_scores}")
+        if self.evaluator is not None and self.evaluator.other_version_open:
+            symbols = ", ".join(self.evaluator.other_version_open)
+            return api.EntryBlock("model_version_open",
+                                  "The model opens nothing until the trades it did not open are "
+                                  f"closed: {symbols}.",
+                                  attention=False, params={"symbols": symbols})
         if entries.slots_in_use(self.engine) >= self._entry_config().risk.max_open_positions:
             return api.EntryBlock(api.OWN_TRADE_OPEN, "The bot already has a trade open.",
                                   attention=False)
@@ -1246,7 +1333,7 @@ class Service:
             for r in reversed(rows))
 
     def status(self) -> api.StatusV1:
-        gate = trading_gate(self.config)
+        gate = self.engine.gate()
         fences = self.engine.fence_rows()
         closed = self._closed_today()
         trades = self._trades_today(closed)
@@ -1354,7 +1441,7 @@ class Service:
         if self.account_reads is not None:
             self.account_reads.journal_failures(self.engine)
             balances = self.account_reads.snapshot()
-        document = account_document(self.engine, self.now(), balances)
+        document = account_document(self.engine, self.now(), balances, self._limit_amounts())
         if document is None:
             return
         try:
@@ -1398,10 +1485,9 @@ class Service:
     def _fence_after_early_watchdog_start(self) -> None:
         """A run the watchdog started early, for a resting entry or for a position Webull
         holds no stop for (its record says today), protects, watches, cancels and flattens
-        but takes no new entry: the `watchdog-started` fence, which only the operator clears
-        (rule: a bot started unattended never opens a trade on its own). An unreadable record
-        sets it too. Set once per record, so a later start the same day, after the operator
-        cleared it, is not fenced again."""
+        but takes no new entry: the `watchdog-started` fence, until the broker's
+        reads show what was left is settled (`Engine._settle_fences`). An unreadable record
+        sets it too. Set once per record, so a later start the same day is not fenced again."""
         for path, record, why in (
                 (self.paths.watchdog_entry_restart, "early", "a resting entry"),
                 (self.paths.watchdog_extended_restart, "extended",
@@ -1442,6 +1528,8 @@ class Service:
         orders = self.config.orders
         self.write_status()
         self.write_run_facts()
+        if self.live is not None:
+            self.live.start()  # before recovery, which may already send
         self.engine.recover()
         # A working entry is never resumed after a restart: its decision is stale and nothing
         # watched it while the bot was down. Cancelled now; a fill that races the cancel is
@@ -1466,6 +1554,11 @@ class Service:
             self.process_commands()
             self.account_choices.write(self._stopping())
             self.broker_keys.write()
+            self.key_removed = self.key_change.step()
+            if self.key_removed:
+                break  # nothing may be sent any more
+            if self.live is not None:
+                self.live.step()
             self.carry_out_stop()
             if self.stopped_by is not None:
                 break  # an operator stop-bot: nothing more this run, straight to the drain

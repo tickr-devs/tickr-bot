@@ -7,7 +7,8 @@ environment and the key generation the owner saw, so an envelope opens only for 
 made for. Sealing proves nothing about who sealed it (the public key is public): the worker opens
 an envelope only for a broker grant that names its digest (`api/brokergrant.py`).
 
-Not wired: no process holds a private key yet. No refusal carries any part of the content.
+`broker/keyprocess.py` holds the private key once it runs. No refusal carries any part of the
+content.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from tickr.broker.enrollment import Candidate, EnrollmentRefused
 
 CONTEXT = "tickr-broker-key/v1"  # first line of the label: an envelope means nothing else
 FIELDS = frozenset({"app_key", "app_secret"})  # exactly what an envelope holds
+PUBLIC_EXPONENT = 65537  # the usual RSA exponent (FIPS 186-5)
 MIN_KEY_BITS = 3072  # smallest RSA key taken (NIST SP 800-57: 128-bit strength)
 
 
@@ -53,6 +55,13 @@ def digest(envelope: str) -> str:
 def _oaep(context: bytes) -> padding.OAEP:
     return padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(),
                         label=context)
+
+
+def new_private_key() -> bytes:
+    """A new key for the worker, as `Opener` takes it (PKCS#8 PEM)."""
+    return rsa.generate_private_key(public_exponent=PUBLIC_EXPONENT, key_size=MIN_KEY_BITS) \
+        .private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                       serialization.NoEncryption())
 
 
 class Opener:

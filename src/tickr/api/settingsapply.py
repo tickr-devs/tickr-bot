@@ -271,12 +271,18 @@ def _settle(paths: SettingsPaths,
     return versions
 
 
+def _retired(change: SettingsVersionChangeV1) -> bool:
+    return change.owner == schema.PLATFORM and change.key in schema.RETIRED
+
+
 def _live_pending(versions: tuple[SettingsVersionV1, ...]) -> dict[tuple[str, str],
                                                                    tuple[int, int]]:
-    """(owner, key) -> (version, change index) of every pending change still to be written."""
+    """(owner, key) -> (version, change index) of every pending change still to be written, those of
+    settings the bot no longer has (`schema.RETIRED`) left out."""
     return {(c.owner, c.key): (v.version, i) for v in versions
             if v.state is SettingsVersionState.DONE
-            for i, c in enumerate(v.changes) if c.state is SettingChangeState.PENDING}
+            for i, c in enumerate(v.changes)
+            if c.state is SettingChangeState.PENDING and not _retired(c)}
 
 
 # ---------------------------------------------------------------- file edits
@@ -431,7 +437,8 @@ def _check_loads(paths: SettingsPaths, writes: list[_Write]) -> None:
 
 def _rollback_changes(versions: tuple[SettingsVersionV1, ...], target: int) -> tuple[Change, ...]:
     """The value of every key changed after version `target` as it was set at `target`: the
-    last change at or before it, else the value before the first later change."""
+    last change at or before it, else the value before the first later change. A setting the
+    bot no longer has (`schema.RETIRED`) is left out."""
     if target > len(versions):
         raise ApplyRefused("not_found", f"no version {target}: the latest is {len(versions)}")
     if target == len(versions):
@@ -444,7 +451,8 @@ def _rollback_changes(versions: tuple[SettingsVersionV1, ...], target: int) -> t
     for v in landed:
         if v.version > target:
             for c in v.changes:
-                wanted.setdefault((c.owner, c.key), c.before)
+                if not _retired(c):
+                    wanted.setdefault((c.owner, c.key), c.before)
     for v in landed:
         if v.version <= target:
             for c in v.changes:
@@ -561,11 +569,11 @@ def promote_at_start(cfg: Config, config_file: Path, now: datetime) -> tuple[str
             bool(version.files))
 
 
-def next_day_session(paths: SettingsPaths) -> SessionConfig | None:
-    """The [session] values of the bot's next trading day: the config on disk now with every
-    pending change over it, as that day's start will write them (`promote`). None when that is
-    not known: the config does not load, the history is unreadable, or its last version is still
-    `writing`, so which changes wait is known only once the next writer settles it."""
+def next_day_text(paths: SettingsPaths) -> bytes | None:
+    """The config the bot's next trading day starts with: the one on disk now with every pending
+    change over it, as that day's start will write them (`promote`). None when that is not
+    known: the config or the history is unreadable, or its last version is still `writing`, so
+    which changes wait is known only once the next writer settles it."""
     try:
         versions = read_history(paths.history)
     except SettingsUnavailable:
@@ -576,9 +584,18 @@ def next_day_session(paths: SettingsPaths) -> SessionConfig | None:
     waiting = {c.key: c.after for c in pending if c.owner == schema.PLATFORM}
     try:
         raw = config.effective(paths.config_file, paths.root)
-        text = overrides.overlaid(raw.decode("utf-8"), waiting)
-        return config.loads(text.encode(), paths.config_file, paths.root).session
+        return overrides.overlaid(raw.decode("utf-8"), waiting).encode("utf-8")
     except (ValueError, OSError):  # ConfigError and OverridesRefused are ValueErrors
+        return None
+
+
+def next_day_session(paths: SettingsPaths) -> SessionConfig | None:
+    """The [session] values of the bot's next trading day (`next_day_text`); None when they are
+    not known, also because that config does not load."""
+    text = next_day_text(paths)
+    try:
+        return None if text is None else config.loads(text, paths.config_file, paths.root).session
+    except ValueError:  # ConfigError is one
         return None
 
 

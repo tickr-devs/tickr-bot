@@ -36,32 +36,15 @@ def test_limits_come_from_config(lim):
     assert lim.max_quote_age_seconds == D(5)
     assert lim.max_clock_skew_seconds == D(1)
     assert lim.active_strategy == "price-action-v3"
-    assert lim.symbol_cooldown_minutes_after_loss == 30
-
-
-def test_cooldown_boundaries(lim):
-    #: one second before its end refused, exactly at its end admitted.
-    end = NOW - timedelta(minutes=30)
-    assert admit(inputs(symbol_last_loss_at=end + timedelta(seconds=1)), lim).cause \
-        is C.SYMBOL_COOLDOWN
-    assert admit(inputs(symbol_last_loss_at=end), lim).ok
-    assert admit(inputs(symbol_last_loss_at=end.astimezone(UTC)), lim).ok
-
-
-def test_cooldown_turned_off(lim):
-    just_lost = inputs(symbol_last_loss_at=NOW)
-    assert admit(just_lost, lim).cause is C.SYMBOL_COOLDOWN
-    assert admit(just_lost, replace(lim, symbol_cooldown_minutes_after_loss=None)).ok
 
 
 def test_there_are_seven_checks():
-    # Spec 7's seven, the loss locks (backlog T11) after checks 4 and 6, the tradability check
-    # (backlog T8, off unless configured), then check 6's buying power part, run last so the
-    # desk reads the balance only for an entry the others admit.
+    # Spec 7's seven, the loss locks (backlog T11) after checks 4 and 6, then check 6's
+    # buying power part, run last so the desk reads the balance only for an entry the others admit.
     assert [c.__name__ for c in CHECKS] == [
         "_check_gate", "_check_reconciliation", "_check_session", "_check_own_state",
         "_check_stop_out_streak", "_check_quote_and_setup", "_check_money", "_check_weekly",
-        "_check_budget", "_check_tradability", "_check_buying_power"]
+        "_check_budget", "_check_buying_power"]
 
 
 def test_the_buying_power_refusal_comes_after_every_other_check(lim):
@@ -121,9 +104,6 @@ REFUSALS = [
     (C.OWN_ORDER_WORKING, lambda: inputs(own_working_orders=1)),
     (C.POSITION_LIMIT_REACHED, lambda: inputs(open_positions=1)),
     (C.COUNT_INVALID, lambda: inputs(working_entries=-1)),
-    (C.SYMBOL_COOLDOWN, lambda: inputs(symbol_last_loss_at=NOW - timedelta(minutes=29))),
-    (C.SYMBOL_COOLDOWN, lambda: inputs(symbol_last_loss_at=NOW + timedelta(seconds=1))),
-    (C.CLOCK_INVALID, lambda: inputs(symbol_last_loss_at=datetime(2026, 11, 16, 9, 45))),
     # 5
     (C.DECISION_NOT_ENTER, lambda: inputs(decision=decision(verdict=Verdict.WATCH))),
     (C.DECISION_NOT_ACTIVE, lambda: inputs(decision=decision(strategy="observer-x"))),
@@ -191,15 +171,11 @@ def test_each_refusal_has_its_cause(lim, cause, make):
 
 # Causes that need other limits: SESSION_TIMES_INVALID (test_invalid_session_offsets_refuse) and
 # the extended windows' own (test_extended_window_*), WORKING_ENTRY_LIMIT_REACHED (several slots:
-# test_an_entry_beyond_the_working_entries_limit_is_refused), the tradability causes (the
-# check on: tests/risk/test_tradability.py), the price collar's (shipped off:
-# tests/risk/test_price_collar.py), the loss locks, which ship off (tests/risk/test_locks.py),
-# and EQUITY_UNKNOWN (a percent limit on: tests/risk/test_equity_limits.py).
+# test_an_entry_beyond_the_working_entries_limit_is_refused), the loss locks, which ship off
+# (tests/risk/test_locks.py), and EQUITY_UNKNOWN (a percent limit on:
+# tests/risk/test_equity_limits.py).
 OTHER_LIMITS = {C.SESSION_TIMES_INVALID, C.BEFORE_FIRST_ENTRY, C.STRATEGY_NOT_EXTENDED,
-                C.SPREAD_TOO_WIDE, C.WORKING_ENTRY_LIMIT_REACHED, C.TRADABILITY_UNKNOWN,
-                C.INSTRUMENT_HALTED, C.INSTRUMENT_CLOSE_ONLY, C.INSTRUMENT_DENIED,
-                C.INSTRUMENT_NOT_TRADABLE, C.TRADABILITY_BUDGET_UNAVAILABLE,
-                C.PRICE_COLLAR_UNKNOWN, C.PRICE_COLLAR_BREACH, C.WEEKLY_MONEY_UNKNOWN,
+                C.SPREAD_TOO_WIDE, C.WORKING_ENTRY_LIMIT_REACHED, C.WEEKLY_MONEY_UNKNOWN,
                 C.WEEKLY_MONEY_INVALID, C.WEEKLY_CEILING, C.STOP_OUT_STREAK, C.EQUITY_UNKNOWN}
 
 
@@ -213,7 +189,7 @@ def _recorded(result) -> str:
 
 
 ISO_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}")
-TIMED = {C.SYMBOL_COOLDOWN: (True, True), C.AFTER_LAST_ENTRY: (True, False)}
+TIMED = {C.AFTER_LAST_ENTRY: (True, False)}
 
 
 @pytest.mark.parametrize(("cause", "make"), REFUSALS,
@@ -227,9 +203,6 @@ def test_the_api_reads_every_recorded_refusal(lim, cause, make):
     assert refusal.message and not ISO_TIME.search(refusal.message), refusal.message
     has_since, has_until = TIMED.get(cause, (False, False))
     assert (refusal.since is not None, refusal.until is not None) == (has_since, has_until)
-    if cause is C.SYMBOL_COOLDOWN:
-        assert refusal.until - refusal.since == timedelta(minutes=30)
-        assert refusal.message == "ABCD closed at a loss; no new entry in it during the cooldown"
 
 
 def test_the_api_reads_session_times_invalid(lim):
@@ -237,12 +210,6 @@ def test_the_api_reads_session_times_invalid(lim):
                                        flatten_minutes_before_close=15))
     refusal = refusal_of(_recorded(admit(inputs(), bad)))
     assert refusal.code is RefusalCode.SESSION_TIMES_INVALID and refusal.message
-
-
-def test_cooldown_times_are_read_exactly(lim):
-    lost = NOW - timedelta(minutes=29, seconds=1, microseconds=250000)
-    refusal = refusal_of(_recorded(admit(inputs(symbol_last_loss_at=lost), lim)))
-    assert (refusal.since, refusal.until) == (lost, lost + timedelta(minutes=30))
 
 
 def test_after_last_entry_time_is_read(lim):

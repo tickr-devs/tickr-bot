@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal as D
@@ -442,3 +443,45 @@ def test_gate_is_asked_on_every_send():
     with pytest.raises(Refused):
         b.place(limit_buy("ap-2"))
     assert len(transport.sent) == 1
+
+
+class RecordingFence:
+    """Says what the adapter asked; refuses when told to."""
+
+    def __init__(self, refuse=False):
+        self.refuse, self.asked, self.read = refuse, [], []
+
+    @contextmanager
+    def admitting(self, kind, client_order_id, request, read):  # noqa: ARG002
+        self.asked.append((kind.value, client_order_id))
+        if self.refuse:
+            raise Refused("live_off")
+        yield
+
+    @contextmanager
+    def reading(self, client_order_id):
+        self.read.append(client_order_id)
+        yield []
+
+
+def test_every_trading_request_passes_the_live_fence_first():
+    def sends(b):
+        return (lambda: b.place(limit_buy("ap-1")), lambda: b.cancel("ap-1"),
+                lambda: b.replace_stop_price("ap-1", D("1"), D("9")))
+    b, transport, _ = broker()
+    b.fence = RecordingFence(refuse=True)
+    for send in sends(b):
+        with pytest.raises(Refused):
+            send()
+    with pytest.raises(Refused, match="LOCAL_COMBO"):
+        b.place_combo("c1", [])
+    assert transport.sent == []
+    assert b.fence.asked == [("place", "ap-1"), ("cancel", "ap-1"), ("amend", "ap-1")]
+    b, transport, _ = broker(NOT_PRESENT, NOT_PRESENT, NOT_PRESENT)
+    b.fence = RecordingFence()
+    for send in sends(b)[1:]:
+        with pytest.raises(OrderNotFound):
+            send()
+    with pytest.raises(OrderNotFound):
+        b.order_detail("ap-1")
+    assert b.fence.read == ["ap-1"] and len(transport.sent) == 3

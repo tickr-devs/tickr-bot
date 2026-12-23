@@ -1,5 +1,4 @@
-"""GET /system: the System card, read-only (status, preflight record, training file, watchdog
-journal and the Mac's power assertions)."""
+"""GET /system: the System card, read-only (status, preflight record, training file)."""
 
 from __future__ import annotations
 
@@ -12,7 +11,6 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from baseline import write_mac
 
 from tickr import config
 from tickr.api import contract
@@ -34,58 +32,30 @@ from .schema_check import errors
 from .test_server import Clock, doc, request
 
 ROOT = Path(__file__).resolve().parents[2]
-# `pmset -g assertions` with the bot's and the watchdog's caffeinate holds (two processes,
-# each holding two assertions) and one of another process.
-NAMED = 'named: "caffeinate command-line tool"'
-PMSET = "\n".join([
-    "Assertion status system-wide:",
-    "   PreventUserIdleSystemSleep     1",
-    "Listed by owning process:",
-    f"   pid 523(caffeinate): [0x0000a1b2000192f3] 00:15:02 PreventUserIdleSystemSleep {NAMED}",
-    f"   pid 523(caffeinate): [0x0000a1b2000192f4] 00:15:02 PreventSystemSleep {NAMED}",
-    f"   pid 611(caffeinate): [0x0000a1b2000192f5] 00:02:10 PreventUserIdleSystemSleep {NAMED}",
-    '   pid 88(coreaudiod): [0x0000a1b2000192f6] 00:01:00 PreventUserIdleSystemSleep named: "a"',
-    ""])
-
 
 @pytest.fixture
 def cfg(tmp_path, monkeypatch):
-    """The API on the Mac (launchd's watchdog, caffeinate): the shipped config is the
-    server's, whose `host` is none (test_shipped_server_config_reports_no_host)."""
     monkeypatch.setenv("HOME", str(tmp_path))  # a ~/ training file stays in the test's folder
     shutil.copytree(ROOT / "config" / "calendar", tmp_path / "config" / "calendar")
-    return config.load(write_mac(tmp_path / "bot.toml"), root=tmp_path)
+    return config.load(ROOT / "config" / "bot.toml", root=tmp_path)
 
 
-def test_shipped_server_config_reports_no_host(tmp_path):
-    shutil.copytree(ROOT / "config" / "calendar", tmp_path / "config" / "calendar")
-    shipped = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    assert shipped.api.system_services == "none" and shipped.api.sleep_check_command == ()
-    settings = SystemSettings.from_config(shipped)
+def test_shipped_config_reports_no_training(cfg, tmp_path):
+    settings = SystemSettings.from_config(cfg)
     assert settings.training_progress == tmp_path / "data" / "training-progress.json"
-    document = system_document(settings, _response(None), runner=_no_runner)
-    assert document.host is None and document.host_cause == NO_HOST
+    document = system_document(settings, _response(None))
     assert document.training is None and document.training_cause == NO_TRAINING
-
-
-def _no_runner(command, timeout):
-    raise AssertionError(f"the server's API ran {command}")
 
 
 def _response(written: contract.StatusV1 | None, now=T0, cause=None) -> contract.StatusResponseV1:
     return contract.StatusResponseV1(now, written, None, False, cause, "", Decimal("3"))
 
 
-def _runner(code=0, out=PMSET):
-    return lambda command, timeout: (code, out)
-
-
 RUNNING = status()
 
 
-def _doc(cfg, written=RUNNING, runner=None) -> contract.SystemV1:
-    return system_document(SystemSettings.from_config(cfg), _response(written),
-                           runner or _runner())
+def _doc(cfg, written=RUNNING) -> contract.SystemV1:
+    return system_document(SystemSettings.from_config(cfg), _response(written))
 
 
 def test_endpoint_answers_its_schema_with_nothing_recorded(cfg):
@@ -105,7 +75,7 @@ def test_endpoint_answers_its_schema_with_nothing_recorded(cfg):
     assert body["broker_link"]["state"] == "unknown"
     assert body["morning_check"] is None and body["morning_check_cause"] == NO_PREFLIGHT
     assert body["training"] is None and body["training_cause"] == NO_TRAINING
-    assert body["host"]["kind"] == "mac" and body["host"]["watchdog"]["restarts"] == []
+    assert (body["host"], body["host_cause"]) == (None, NO_HOST)
     assert body["model"] == {"enabled": False, "bundle": None, "state": "off", "cause": None}
 
 
@@ -125,9 +95,8 @@ def test_link_state_follows_the_warning_and_block_ages(cfg, past, state):
 def test_link_unknown_without_a_read_or_a_status(cfg):
     written = status(freshness=Freshness(None, None, StreamHealth.OFF))
     assert _doc(cfg, written).broker_link.cause == NO_BROKER_READ
-    link = system_document(SystemSettings.from_config(cfg),
-                           _response(None, cause="the bot has not written a status file"),
-                           _runner()).broker_link
+    unwritten = _response(None, cause="the bot has not written a status file")
+    link = system_document(SystemSettings.from_config(cfg), unwritten).broker_link
     assert (link.state, link.stream, link.last_read_at) == (LinkState.UNKNOWN, None, None)
 
 
@@ -190,126 +159,19 @@ def test_training_file_out_of_shape_is_refused(cfg, body):
     assert document.training_cause.startswith("training progress unreadable (")
 
 
-def _journal(cfg, *records):
-    path = SystemSettings.from_config(cfg).watchdog_journal
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(r) + "\n" for r in records))
-
-
-def test_watchdog_journal_gives_start_check_and_restarts_newest_first(cfg):
-    _journal(cfg,
-             {"record": "watchdog-start", "day": "2026-11-13", "checks": []},
-             {"record": "watchdog-restart", "at": "2026-11-13T20:40:00+00:00", "started": True,
-              "why": "status stale", "open_trades": 1, "cause": None, "early": False,
-              "command": ["/bin/launchctl"]},
-             {"record": "watchdog-check", "at": "2026-11-13T20:54:00+00:00",
-              "broker_read": True, "positions": 0, "open_orders": 0},
-             {"record": "watchdog-start", "day": "2026-11-16", "checks": []},
-             {"record": "watchdog-restart", "at": "2026-11-16T15:01:00+00:00",
-              "started": False, "cause": "stop marker exists; the watchdog never starts a bot "
-                                         "the operator stopped"},
-             {"record": "watchdog-restart", "at": "2026-11-16T15:02:00+00:00", "started": False,
-              "why": "status stale", "open_trades": 2, "cause": "restart command exited 113",
-              "early": True, "command": ["/bin/launchctl"]})
-    host = _doc(cfg).host
-    assert host is not None
-    dog = host.watchdog
-    assert dog.started_day == T0.date() and dog.restart_count == 3 and dog.cause is None
-    assert (dog.last_check_read, dog.last_check_flat) == (True, True)
-    assert [(r.outcome, r.early, r.open_trades) for r in dog.restarts] == [
-        (contract.RestartOutcome.FAILED, True, 2), (contract.RestartOutcome.REFUSED, False, None),
-        (contract.RestartOutcome.STARTED, False, 1)]
-
-
-def test_watchdog_day_without_a_session_keeps_the_last_session_day(cfg):
-    # The watchdog runs at every hour, so weekends and holidays write a start line too.
-    _journal(cfg,
-             {"record": "watchdog-start", "day": "2026-11-16", "checks": []},
-             {"record": "watchdog-start", "no_session": "weekend"})
-    dog = _doc(cfg).host.watchdog
-    assert dog.started_day == T0.date() and dog.cause is None
-
-
-def test_restart_rows_are_capped_by_config(cfg):
-    restart = {"record": "watchdog-restart", "at": "2026-11-16T15:01:00+00:00", "started": False,
-               "cause": "x"}
-    _journal(cfg, *[restart] * (cfg.api.system_restart_rows + 1))
-    dog = _doc(cfg).host.watchdog
-    assert (len(dog.restarts), dog.restart_count) == (cfg.api.system_restart_rows,
-                                                      cfg.api.system_restart_rows + 1)
-
-
-def test_failed_watchdog_read_is_not_flat_but_unknown(cfg):
-    _journal(cfg, {"record": "watchdog-check", "at": "2026-11-16T20:54:00+00:00",
-                   "broker_read": False, "cause": "TimeoutError"})
-    dog = _doc(cfg).host.watchdog
-    assert (dog.last_check_read, dog.last_check_flat) == (False, None)
-
-
-def test_unreadable_watchdog_journal(cfg):
-    _journal(cfg, {"record": "watchdog-start", "day": "2026-11-16", "checks": []})
-    path = SystemSettings.from_config(cfg).watchdog_journal
-    path.write_text(path.read_text() + "not json\n")
-    dog = _doc(cfg).host.watchdog
-    assert dog.cause == "watchdog journal unreadable (JSONDecodeError)"
-    assert (dog.started_day, dog.restarts, dog.restart_count) == (None, (), 0)
-
-
-def test_sleep_hold_counts_caffeinate_processes_only(cfg):
-    sleep = _doc(cfg).host.sleep
-    assert (sleep.state, sleep.holds) == (contract.SleepState.HELD, 2)
-    sleep = _doc(cfg, runner=_runner(out="Listed by owning process:\n")).host.sleep
-    assert (sleep.state, sleep.holds) == (contract.SleepState.NOT_HELD, 0)
-
-
-def test_sleep_check_failure_is_unknown_with_its_cause(cfg):
-    assert _doc(cfg, runner=_runner(code=1)).host.sleep == contract.SleepV1(
-        contract.SleepState.UNKNOWN, None, "sleep check exited 1")
-
-    def missing(command, timeout):
-        raise FileNotFoundError(command[0])
-
-    assert _doc(cfg, runner=missing).host.sleep.cause == "sleep check failed (FileNotFoundError)"
-
-
-def test_a_machine_without_host_services_reports_none(tmp_path):
-    shutil.copytree(ROOT / "config" / "calendar", tmp_path / "config" / "calendar")
-    text = (ROOT / "config" / "bot.toml").read_text("utf-8").replace(
-        'system_services = "mac"', 'system_services = "none"')
-    path = tmp_path / "bot.toml"
-    path.write_text(text, "utf-8")
-    cfg = config.load(path, root=tmp_path)
-
-    def never(command, timeout):
-        raise AssertionError("no command runs on a host without services")
-
-    document = _doc(cfg, runner=never)
-    assert (document.host, document.host_cause) == (None, NO_HOST)
-
-
-def test_unknown_system_services_is_a_config_error(tmp_path):
-    text = (ROOT / "config" / "bot.toml").read_text("utf-8").replace(
-        'system_services = "none"', 'system_services = "linux"')
-    assert 'system_services = "linux"' in text
-    path = tmp_path / "bot.toml"
-    path.write_text(text, "utf-8")
-    with pytest.raises(config.ConfigError, match="system_services"):
-        config.load(path, root=tmp_path)
-
-
 def test_model_is_off_with_the_configured_bundle(cfg):
     assert _doc(cfg).model == contract.ModelV1(False, None, contract.ModelState.OFF, None)
     settings = replace(SystemSettings.from_config(cfg), model_bundle="l1-2026-12-01a")
-    document = system_document(settings, _response(RUNNING), _runner())
+    document = system_document(settings, _response(RUNNING))
     assert document.model == contract.ModelV1(False, "l1-2026-12-01a",
                                               contract.ModelState.OFF, None)
 
 
 def test_model_state_while_enabled_is_unknown_never_guessed(cfg):
-    """Config load refuses `[model] enabled = true` today; were it on, the API process would
-    not know whether the bot loaded the bundle: null with its cause (rule 7)."""
+    """With the switch on, the API process does not know whether the bot loaded the bundle: null
+    with its cause (rule 7)."""
     settings = replace(SystemSettings.from_config(cfg), model_enabled=True, model_bundle="")
-    document = system_document(settings, _response(RUNNING), _runner())
+    document = system_document(settings, _response(RUNNING))
     assert document.model == contract.ModelV1(True, None, None,
                                               contract.MODEL_LOAD_NOT_RECORDED)
     raw = json.loads(contract.dumps(document))

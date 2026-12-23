@@ -1,8 +1,8 @@
 name: ci
 # Python tests. The `python-tests` job always reports, because it is a required check and a workflow
-# skipped by path filters never reports it. Its steps (and the demo-fixture and docker-image jobs) are
-# skipped when a pull request touches only docs/ or the root README/CLAUDE.md (the conflict-marker
-# check still runs); markdown under tests/ is scanned for account ids, so it always counts. The
+# skipped by path filters never reports it. The suite (and the demo-fixture and docker-image jobs) is
+# skipped when a pull request touches only docs/ or the root README/CLAUDE.md (python-repo-checks
+# still runs); markdown under tests/ is scanned for account ids, so it always counts. The
 # workflows always count: the suite reads them (tests/test_workflows.py checks the job names).
 # Pushes to main and the merge queue always run everything.
 on:
@@ -48,54 +48,78 @@ jobs:
             '^(docs/|README\.md$|CLAUDE\.md$)' \
             || true)
           if [ -n "$others" ]; then echo "python=true"; else echo "python=false"; fi >> "$GITHUB_OUTPUT"
-  python-tests:
-    needs: python-changes
-    # Runs even when `python-changes` failed, so the required check fails instead of being skipped.
-    if: ${{ !cancelled() }}
+  python-repo-checks:
+    # Runs on every change, docs-only ones too.
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - if: needs.python-changes.result != 'success'
-        run: |
-          echo "The changed-files check failed."
-          exit 1
-      - if: needs.python-changes.outputs.python != 'true'
-        run: echo "Only docs changed; Python checks skipped."
       - uses: actions/checkout@v7
-      # Before the skip: this required job runs on every pull request, docs-only ones too.
       - name: No git conflict markers in tracked files
         run: python3 .github/scripts/check_conflict_markers.py
       - name: No chat quotes or decision attributions in tracked files
         run: python3 .github/scripts/check_no_chat.py
+  python-suite:
+    # The suite in two halves on two machines: GitHub's machines differ by about 1.6 times in
+    # speed, and on a slow one the whole suite came within seconds of the limit. `long` names
+    # the folders with the slowest tests; `others` is everything outside them, so a new
+    # test folder is always run (tests/test_workflows.py checks that nothing falls between).
+    needs: python-changes
+    if: needs.python-changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [long, others]
+    env:
+      long: tests/model tests/ops tests/rehearsal
+      others: tests --ignore=tests/model --ignore=tests/ops --ignore=tests/rehearsal --ignore=tests/auth
+    steps:
+      - uses: actions/checkout@v7
       # uv installs exactly what uv.lock pins (ruff and pytest included), so a new release of a
       # dependency cannot fail an unrelated pull request. Action pinned by commit: it has no major tag.
-      - if: needs.python-changes.outputs.python == 'true'
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: "0.11.32"
           python-version: "3.12"
           enable-cache: true
-      - if: needs.python-changes.outputs.python == 'true'
-        run: uv sync --frozen --extra dev --extra webull --extra model
-      - if: needs.python-changes.outputs.python == 'true'
+      - run: uv sync --frozen --extra dev --extra webull --extra model
+      - if: matrix.part == 'others'
         run: uv run --no-sync ruff check .
       # One pytest process per core (pytest-xdist): the suite's tests share no state.
-      # --dist worksteal: an idle worker takes tests queued on a busy one, so the slow model
-      # modules no longer end the run on one worker alone (2026-11-27, 4 cores: 435 s -> 330 s).
-      - if: needs.python-changes.outputs.python == 'true'
-        run: uv run --no-sync pytest -q -n auto --dist worksteal --ignore=tests/auth
+      # --dist worksteal: an idle worker takes tests queued on a busy one, so the slow modules do
+      # not end the run on one worker alone.
+      - run: uv run --no-sync pytest -q -n auto --dist worksteal ${{ env[matrix.part] }}
       # tickr-auth (src/tickr/auth) runs from its own environment: its WebAuthn verifier needs a
       # cryptography the Webull SDK refuses, so it is tested with exactly the hashed pins its
       # image installs (ops/auth/requirements-test.txt), outside the bot's environment.
-      - if: needs.python-changes.outputs.python == 'true'
+      - if: matrix.part == 'others'
         run: |
           uv venv --python 3.12 "$RUNNER_TEMP/auth-env"
           uv pip install --python "$RUNNER_TEMP/auth-env" --require-hashes -r ops/auth/requirements-test.txt
           PYTHONPATH=src "$RUNNER_TEMP/auth-env/bin/python" -m pytest -q -p no:cacheprovider --confcutdir=tests/auth tests/auth
+  python-tests:
+    # The required check: green only when the checks above are.
+    needs: [python-changes, python-repo-checks, python-suite]
+    # Runs even when one of them failed, so the required check fails instead of being skipped.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.python-changes.result }}
+          REPO_CHECKS: ${{ needs.python-repo-checks.result }}
+          SUITE: ${{ needs.python-suite.result }}
+          PYTHON: ${{ needs.python-changes.outputs.python }}
+        run: |
+          echo "changed files: $CHANGES, repository checks: $REPO_CHECKS, suite: $SUITE, Python changed: $PYTHON"
+          [ "$CHANGES" = success ] && [ "$REPO_CHECKS" = success ] || exit 1
+          # The suite is skipped only when the changed-files job says that nothing it reads changed.
+          [ "$SUITE" = success ] || { [ "$SUITE" = skipped ] && [ "$PYTHON" = false ]; }
   demo-fixture:
     # Builds the real demo fixture from the committed inputs (docs/demo.md): the fixture is never
     # committed, every Mac builds its own, so a change that breaks the build (the demo day not flat
-    # at [demo] clock, the bot failing) fails here instead of on the Mac. Runs beside `python-tests`.
+    # at [demo] clock, the bot failing) fails here instead of on the Mac. Runs beside `python-suite`.
     needs: python-changes
     if: needs.python-changes.outputs.python == 'true'
     runs-on: ubuntu-latest
@@ -132,6 +156,14 @@ jobs:
       TICKR_DATA_HOST: /srv/tickr/data
       TICKR_AUTH_SYNC_HOST: /srv/tickr/auth/sync
       TICKR_AUTH_SYNC_MOUNT: /run/tickr-auth-sync
+      TICKR_KEYS_STATE: /srv/tickr-keys/state
+      TICKR_KEYS_SOCKET: /run/tickr-keys/socket
+      TICKR_KEYS_HANDOVER: /run/tickr-keys/handover
+      TICKR_KEYS_REPORT: /run/tickr-keys/report
+      TICKR_KEYS_OFF: "true"
+      TICKR_KEY_FILES: ""
+      TICKR_KEY_NAMES: ""
+      TICKR_AUTHORIZATION_HOST: /srv/tickr/authorization
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t tickr:ci .
@@ -166,6 +198,14 @@ jobs:
             /app/ops/docker/compose.yaml | cmp - ops/docker/compose.yaml
           docker run --rm --pull never --network none --entrypoint cat tickr:ci \
             /app/ops/systemd/deploy-server.sh | cmp - ops/systemd/deploy-server.sh
+      # The credentials worker: the bot's image under the uid of its own account, started the way the
+      # server runs it; its compose file must refuse to run without each host variable.
+      - run: ops/keys/smoke.sh tickr:ci
+      - run: |
+          if docker compose -f ops/keys/compose.yaml config -q 2>/dev/null; then
+            echo "the tickr-keys compose file accepted missing host variables" >&2
+            exit 1
+          fi
       # tickr-auth's own image (ops/auth/Dockerfile): built with the server's uid as
       # server-image.yml does, started the way the server runs it and checked to serve; its
       # compose file must refuse to run without each host variable.

@@ -23,7 +23,7 @@ NOW = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
 LIFETIME = timedelta(seconds=60)
 KEEP = timedelta(seconds=5)
 READ = NOW + timedelta(seconds=1)  # a broker read after the admissions at NOW
-AUTHORITY = Authority(ENV, OWNER, "a" * 64, 3, 7, 2, pending=False)
+AUTHORITY = Authority(ENV, OWNER, "a" * 64, 3, "b" * 64, 2, pending=False)
 
 
 def _key():
@@ -41,26 +41,26 @@ def _sign(private, data: bytes) -> str:
 def live(tmp_path):
     store = Store(tmp_path / "live-control.sqlite3")
     private, point = _key()
-    session = Session("s1", "f1", OWNER, 4, hashlib.sha256(point).hexdigest())
+    session = Session("f1", OWNER, 4, hashlib.sha256(point).hexdigest())
     return store, private, point, session
 
 
 def _arm(store, private, point, session, authority=AUTHORITY, now=NOW):
-    intent = store.issue(authority, session, now, LIFETIME)
-    return store.commit_native(intent.intent_id, OWNER, point, _sign(private, intent.message()),
-                               authority, now, KEEP)
+    intent, _ = store.issue(authority, session, now, LIFETIME)
+    return store.commit_native(intent.intent_id, session, point,
+                               _sign(private, intent.message()), authority, now, KEEP)
 
 
 def test_a_verified_confirmation_turns_live_on_once(live):
     store, private, point, session = live
-    intent = store.issue(AUTHORITY, session, NOW, LIFETIME)
+    intent, _ = store.issue(AUTHORITY, session, NOW, LIFETIME)
     signature = _sign(private, intent.message())
-    receipt = store.commit_native(intent.intent_id, OWNER, point, signature, AUTHORITY, NOW, KEEP)
+    receipt = store.commit_native(intent.intent_id, session, point, signature, AUTHORITY, NOW, KEEP)
     assert receipt.outcome == "on" and receipt.current.state is State.ON
     assert receipt.revision == intent.expected_revision + 1  # active != expected revision
     assert store.switch(ENV).security_version == session.security_version
     with pytest.raises(LiveRefused) as refused:
-        store.commit_native(intent.intent_id, OWNER, point, signature, AUTHORITY, NOW, KEEP)
+        store.commit_native(intent.intent_id, session, point, signature, AUTHORITY, NOW, KEEP)
     assert refused.value.cause is Cause.INTENT_CLOSED
     assert store.receipt(intent.intent_id, OWNER, ENV).outcome == "on"
     with pytest.raises(LiveRefused):  # receipts are scoped to their owner
@@ -69,27 +69,27 @@ def test_a_verified_confirmation_turns_live_on_once(live):
 
 def test_a_bad_confirmation_leaves_the_intent_intact(live):
     store, private, point, session = live
-    intent = store.issue(AUTHORITY, session, NOW, LIFETIME)
+    intent, _ = store.issue(AUTHORITY, session, NOW, LIFETIME)
     other, other_point = _key()
     for key, signature in ((point, _sign(other, intent.message())),
                            (other_point, _sign(other, intent.message())),
                            (point, _sign(private, b"something else"))):
         with pytest.raises(LiveRefused) as refused:
-            store.commit_native(intent.intent_id, OWNER, key, signature, AUTHORITY, NOW, KEEP)
+            store.commit_native(intent.intent_id, session, key, signature, AUTHORITY, NOW, KEEP)
         assert refused.value.cause is Cause.PROOF_MISMATCH
-    receipt = store.commit_native(intent.intent_id, OWNER, point,
+    receipt = store.commit_native(intent.intent_id, session, point,
                                   _sign(private, intent.message()), AUTHORITY, NOW, KEEP)
     assert receipt.outcome == "on"
 
 
 def test_off_while_off_voids_a_confirmation_on_its_way_even_after_restart(live, tmp_path):
     store, private, point, session = live
-    intent = store.issue(AUTHORITY, session, NOW, LIFETIME)
+    intent, _ = store.issue(AUTHORITY, session, NOW, LIFETIME)
     signature = _sign(private, intent.message())
     assert store.off(ENV).revision == intent.expected_revision + 1
     reopened = Store(tmp_path / "live-control.sqlite3")
     with pytest.raises(LiveRefused) as refused:
-        reopened.commit_native(intent.intent_id, OWNER, point, signature, AUTHORITY, NOW, KEEP)
+        reopened.commit_native(intent.intent_id, session, point, signature, AUTHORITY, NOW, KEEP)
     assert refused.value.cause is Cause.INTENT_CLOSED
     assert reopened.switch(ENV).state is State.OFF
     with pytest.raises(LiveRefused):  # no receipt: nothing was activated
@@ -100,40 +100,38 @@ def test_off_while_off_voids_a_confirmation_on_its_way_even_after_restart(live, 
 
 def test_a_newer_intent_voids_the_older(live):
     store, private, point, session = live
-    first = store.issue(AUTHORITY, session, NOW, LIFETIME)
-    second = store.issue(AUTHORITY, session, NOW, LIFETIME)
+    first, _ = store.issue(AUTHORITY, session, NOW, LIFETIME)
+    second, _ = store.issue(AUTHORITY, session, NOW, LIFETIME)
     with pytest.raises(LiveRefused) as refused:
-        store.commit_native(first.intent_id, OWNER, point, _sign(private, first.message()),
+        store.commit_native(first.intent_id, session, point, _sign(private, first.message()),
                             AUTHORITY, NOW, KEEP)
     assert refused.value.cause is Cause.INTENT_CLOSED
-    assert store.commit_native(second.intent_id, OWNER, point,
+    assert store.commit_native(second.intent_id, session, point,
                                _sign(private, second.message()), AUTHORITY, NOW,
                                KEEP).outcome == "on"
 
 
 def test_an_expired_intent_is_recorded_and_never_recreated(live):
     store, private, point, session = live
-    intent = store.issue(AUTHORITY, session, NOW, LIFETIME)
+    intent, _ = store.issue(AUTHORITY, session, NOW, LIFETIME)
     late = NOW + LIFETIME
-    receipt = store.commit_native(intent.intent_id, OWNER, point,
+    receipt = store.commit_native(intent.intent_id, session, point,
                                   _sign(private, intent.message()), AUTHORITY, late, KEEP)
     assert receipt.outcome == Cause.EXPIRED.value and receipt.current.state is State.OFF
     with pytest.raises(LiveRefused) as refused:
-        store.commit_native(intent.intent_id, OWNER, point, _sign(private, intent.message()),
+        store.commit_native(intent.intent_id, session, point, _sign(private, intent.message()),
                             AUTHORITY, NOW, KEEP)
     assert refused.value.cause is Cause.INTENT_CLOSED
 
 
-def test_logout_voids_its_intents_but_not_an_active_switch(live):
+@pytest.mark.parametrize(("change", "outcome"), [
+    ({"family": "f2"}, Cause.STALE), ({"security_version": 5}, Cause.BELOW_FLOOR)])
+def test_only_the_sign_in_that_asked_can_confirm(live, change, outcome):
     store, private, point, session = live
-    intent = store.issue(AUTHORITY, session, NOW, LIFETIME)
-    store.session_changed(session.session_id)
-    with pytest.raises(LiveRefused):
-        store.commit_native(intent.intent_id, OWNER, point, _sign(private, intent.message()),
-                            AUTHORITY, NOW, KEEP)
-    assert _arm(store, private, point, session).outcome == "on"
-    store.session_changed(session.session_id)
-    assert store.switch(ENV).state is State.ON
+    intent, _ = store.issue(AUTHORITY, session, NOW, LIFETIME)
+    receipt = store.commit_native(intent.intent_id, replace(session, **change), point,
+                                  _sign(private, intent.message()), AUTHORITY, NOW, KEEP)
+    assert (receipt.outcome, receipt.current.state) == (outcome.value, State.OFF)
 
 
 def test_a_raised_floor_winds_down_and_an_older_notice_never_does(live):
@@ -141,10 +139,9 @@ def test_a_raised_floor_winds_down_and_an_older_notice_never_does(live):
     _arm(store, private, point, session)
     store.raise_floor(OWNER, session.security_version + 1)
     assert store.switch(ENV).state is State.WINDING_DOWN
-    with pytest.raises(LiveRefused) as refused:  # re-arming waits for wind-down to finish
+    with pytest.raises(LiveRefused) as refused:  # the old session cannot turn it on again
         store.issue(AUTHORITY, session, NOW, LIFETIME)
-    assert refused.value.cause is Cause.NOT_OFF
-    store.finish_off(ENV, control.Flat(AUTHORITY.account_digest, NOW))
+    assert refused.value.cause is Cause.BELOW_FLOOR
     newer = replace(session, security_version=session.security_version + 1)
     assert _arm(store, private, point, newer).outcome == "on"
     for version in (session.security_version + 1, session.security_version):  # duplicate, older
@@ -160,10 +157,10 @@ def test_a_staged_authority_change_blocks_arming_and_winds_down(live):
     with pytest.raises(LiveRefused) as refused:
         store.issue(pending, session, NOW, LIFETIME)
     assert refused.value.cause is Cause.PENDING
-    intent = store.issue(AUTHORITY, session, NOW, LIFETIME)
+    intent, _ = store.issue(AUTHORITY, session, NOW, LIFETIME)
     store.authority_changed(pending)  # publication interrupted after this step
     with pytest.raises(LiveRefused):
-        store.commit_native(intent.intent_id, OWNER, point, _sign(private, intent.message()),
+        store.commit_native(intent.intent_id, session, point, _sign(private, intent.message()),
                             AUTHORITY, NOW, KEEP)
     _arm(store, private, point, session)
     assert store.authority_changed(pending).state is State.WINDING_DOWN
@@ -171,13 +168,61 @@ def test_a_staged_authority_change_blocks_arming_and_winds_down(live):
     assert store.authority_changed(AUTHORITY).state is State.WINDING_DOWN
 
 
+def test_a_changed_money_limit_stops_opening_until_it_is_confirmed(live):
+    store, private, point, session = live
+    _arm(store, private, point, session)
+    epoch = store.start_sender(ENV)
+    raised = replace(AUTHORITY, limits_digest="c" * 64)
+    with pytest.raises(NotAdmitted) as refused:
+        dispatch.admit(store, _op("o1", Kind.PLACE, Role.ENTRY, 10), raised, epoch, None, NOW)
+    assert refused.value.refusal is Refusal.ENTRIES_STOPPED
+    assert store.switch(ENV).state is State.WINDING_DOWN
+    receipt = _arm(store, private, point, session, authority=raised)  # not flat yet
+    assert receipt.outcome == "on" and receipt.current.limits_digest == "c" * 64
+    dispatch.admit(store, _op("o2", Kind.PLACE, Role.ENTRY, 10), raised, epoch, None, NOW)
+
+
+def test_the_next_days_limits_are_confirmed_ahead_and_take_over_when_they_come(live):
+    store, private, point, session = live
+    waiting = replace(AUTHORITY, next_limits_digest="c" * 64)
+    _arm(store, private, point, session)
+    assert _arm(store, private, point, session, authority=waiting).current.state is State.ON
+    with pytest.raises(LiveRefused) as refused:
+        store.issue(waiting, session, NOW, LIFETIME)
+    assert refused.value.cause is Cause.NOT_OFF  # nothing is left to confirm
+    assert store.authority_changed(AUTHORITY).state is State.ON  # today's still count
+    began = store.authority_changed(replace(AUTHORITY, limits_digest="c" * 64))
+    assert (began.state, began.limits_digest, began.next_limits_digest) == (
+        State.ON, "c" * 64, None)
+    assert store.authority_changed(AUTHORITY).winding is control.Winding.LIMITS
+
+
+@pytest.mark.parametrize("change", [{"account_digest": "c" * 64}, {"generation": 4},
+                                    {"owner": "2"}])
+def test_winding_down_never_arms_another_owner_account_or_key(live, change):
+    store, private, point, session = live
+    _arm(store, private, point, session)
+    issue = store.issue
+    with pytest.raises(LiveRefused) as refused:  # already on
+        issue(AUTHORITY, session, NOW, LIFETIME)
+    assert refused.value.cause is Cause.NOT_OFF
+    store.off(ENV)
+    session = replace(session, account=change.get("owner", OWNER))
+    with pytest.raises(LiveRefused) as refused:
+        issue(replace(AUTHORITY, **change), session, NOW, LIFETIME)
+    assert refused.value.cause is Cause.STILL_ENDING
+    store.finish_off(ENV, control.Flat(AUTHORITY.account_digest, NOW))
+    assert _arm(store, private, point, session,
+                authority=replace(AUTHORITY, **change)).outcome == "on"
+
+
 def test_a_web_proof_must_carry_the_intents_binding(tmp_path):
     store = Store(tmp_path / "live.sqlite3")
-    session = Session("w1", "f2", OWNER, 4, "tickr-web")
-    intent = store.issue(AUTHORITY, session, NOW, LIFETIME)
+    session = Session("f2", OWNER, 4, "tickr-web")
+    intent, _ = store.issue(AUTHORITY, session, NOW, LIFETIME)
 
     def commit(binding, client="tickr-web", jti="j1"):
-        return store.commit_web(intent.intent_id, OWNER, OWNER, client, binding, jti, 4,
+        return store.commit_web(intent.intent_id, session, OWNER, client, binding, jti, 4,
                                 NOW + LIFETIME, AUTHORITY, NOW, KEEP)
     good = intent.binding()
     wrong = good[:-1] + ("B" if good.endswith("A") else "A")
@@ -191,10 +236,10 @@ def test_a_web_proof_must_carry_the_intents_binding(tmp_path):
 
 def test_the_confirmed_bytes_are_fixed():
     """The vector the apps and the site check against: same fields, same bytes."""
-    intent = control.Intent("aWQ", ENV, OWNER, "a" * 64, 3, 7, 2, 5, "s1", "f1", 0, 4,
-                            "c", NOW, NOW + LIFETIME)
+    intent = control.Intent("aWQ", ENV, OWNER, "a" * 64, 3, "b" * 64, None, 2, 5, "f1", 4, "c",
+                            NOW, NOW + LIFETIME)
     assert intent.message() == ("tickr-live-on/v2\naWQ\nproduction\n" + "a" * 64 +
-                                "\n3\n7\n2\n5\n1\nf1\n4").encode()
+                                "\n3\n" + "b" * 64 + "\n-\n2\n5\n1\nf1\n4").encode()
     assert intent.binding() == base64.urlsafe_b64encode(
         hashlib.sha256(intent.message()).digest()).rstrip(b"=").decode()
     with pytest.raises(LiveRefused):
@@ -316,6 +361,31 @@ def test_off_only_after_every_admission_is_resolved_and_flat_is_read(armed):
     with pytest.raises(NotAdmitted) as refused:
         dispatch.admit(store, _op("e9", Kind.PLACE, Role.ENTRY, 1), AUTHORITY, new, None, NOW)
     assert refused.value.refusal is Refusal.LIVE_OFF
+
+
+def test_an_account_no_key_reads_is_given_up_and_a_readable_one_never(armed):
+    store, epoch = armed
+
+    written_off = []
+
+    def refused(digest):
+        with pytest.raises(LiveRefused) as caught:
+            store.give_up(ENV, digest, NOW + LIFETIME, lambda: written_off.append(digest))
+        assert not written_off
+        return caught.value.cause
+
+    dispatch.admit(store, _op("e1", Kind.PLACE, Role.ENTRY, 10), AUTHORITY, epoch, None, NOW)
+    assert refused(None) is Cause.NOT_WINDING  # it is on
+    store.off(ENV)
+    assert refused(AUTHORITY.account_digest) is Cause.STILL_READ
+    assert dispatch.unresolved(store, ENV) == ["e1"]
+    with pytest.raises(ZeroDivisionError):
+        store.give_up(ENV, None, NOW + LIFETIME, lambda: 1 / 0)
+    assert store.switch(ENV).state is State.WINDING_DOWN  # records not ended: given up again
+    assert dispatch.unresolved(store, ENV) == ["e1"]
+    off = store.give_up(ENV, "c" * 64, NOW + LIFETIME, lambda: written_off.append("c"))
+    assert (off.state, written_off) == (State.OFF, ["c"])
+    assert dispatch.unresolved(store, ENV) == []
 
 
 def test_a_live_sender_settles_only_its_own_admissions(armed):

@@ -31,7 +31,6 @@ from tickr.types import (
     OrderType,
     Position,
     Side,
-    Tradability,
 )
 
 # Webull's refusal code for an order identical to a working one (docs/webull-facts.md).
@@ -81,11 +80,7 @@ class FakeBroker:
     history_reads: int = 0
     history_down: bool = False  # order_history() raises
     history_hidden: set[str] = field(default_factory=set)  # ids order_history() leaves out
-    # What tradability(symbol) returns per symbol; a symbol not listed raises BrokerError.
-    tradable: dict[str, Tradability] = field(default_factory=dict)
-    tradability_reads: int = 0
     cent_rows: bool = False
-    tradability_budget: bool = True  # what can_read_tradability() answers
     capabilities: BrokerCapabilities = WEBULL_CAPABILITIES
     # When fills_today() shows each order filled, by client order id (absent: no time).
     fill_times: dict[str, datetime] = field(default_factory=dict)
@@ -110,16 +105,6 @@ class FakeBroker:
         if self.funds is None:
             raise BrokerError("no balance scripted")
         return self.funds
-
-    def tradability(self, symbol: str) -> Tradability:
-        self.tradability_reads += 1
-        found = self.tradable.get(symbol)
-        if found is None:
-            raise BrokerError(f"no tradability scripted for {symbol}")
-        return found
-
-    def can_read_tradability(self) -> bool:
-        return self.tradability_budget
 
     def positions(self) -> list[Position]:
         return [p for p in self.holdings.values() if p.quantity != 0]
@@ -311,10 +296,12 @@ class FakeBroker:
 @dataclass
 class FakeValidator:
     """A scripted read-only key check for enrollment tests: `states` are the token answers of
-    begin() and then each poll(), the last one repeating; `found` is the account list."""
+    begin() and then each poll(), the last one repeating; `found` is the account list and
+    `approved` the access token."""
 
     states: list[TokenState]
     found: list[BrokerAccount] = field(default_factory=list)
+    approved: str | None = None
     calls: int = 0
 
     def begin(self) -> TokenState:
@@ -325,6 +312,9 @@ class FakeValidator:
 
     def accounts(self) -> Sequence[BrokerAccount]:
         return list(self.found)
+
+    def token(self) -> str | None:
+        return self.approved
 
     def _next(self) -> TokenState:
         state = self.states[min(self.calls, len(self.states) - 1)]

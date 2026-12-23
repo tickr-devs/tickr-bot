@@ -291,7 +291,10 @@ def test_command_warns_when_bot_looks_down(api, settings):
     server, _ = api
     answer = doc(request(server, "POST", "/commands/flatten", {})[1])
     assert "does not look alive" in answer["warning"]
+    assert "before it expires" in answer["warning"]
     assert contract.count_inbox(settings.inbox) == 1
+    held = doc(request(server, "POST", "/commands/entry-stop", {"state": "on"})[1])
+    assert held["warning"].endswith("takes effect when the bot runs again")
 
 
 @pytest.mark.parametrize("path, body", [
@@ -424,6 +427,15 @@ def test_settings_decider_is_the_active_strategy_the_bot_reports():
     assert shown.decider == contract.DeciderV1(contract.DeciderKind.STRATEGY, bot.name,
                                                bot.version)
     assert shown.decider_cause is None
+
+
+def test_settings_decider_is_the_model_while_it_is_on():
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    cfg = replace(cfg, model=replace(cfg.model, enabled=True, bundle="in-1", exit_bundle="out-2"))
+    bot = strategy_id(cfg)
+    assert shown_settings(cfg).decider == contract.DeciderV1(contract.DeciderKind.MODEL, bot.name,
+                                                             bot.version)
+    assert bot.version == "in-1+out-2"
 
 
 def test_schema_endpoint(api):

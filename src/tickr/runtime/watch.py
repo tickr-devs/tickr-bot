@@ -38,6 +38,7 @@ FENCE_ALERTS: dict[str, AlertKind] = {
     Fence.UNPROTECTED_TIMEOUT: AlertKind.UNPROTECTED_POSITION,
     Fence.UNPROTECTED: AlertKind.UNPROTECTED_POSITION,
     Fence.STOP_REJECTED: AlertKind.STOP_REJECTED,
+    Fence.STOPS_REFUSED: AlertKind.STOP_REJECTED,
     Fence.EXIT_REFUSED: AlertKind.EXIT_REFUSED,
     Fence.EXIT_NOT_FILLED: AlertKind.EXIT_NOT_FILLED,
     Fence.MARKET_CLOSED: AlertKind.FLATTEN_AFTER_CLOSE,
@@ -76,6 +77,8 @@ class Watch:
         self.config = config
         self.alerter = alerter
         self.now = now
+        # The daily ceiling in force; the service answers with the tightened and percent limits.
+        self.daily_ceiling: Callable[[], Decimal] = lambda: config.risk.max_daily_loss_usd
         self._alerted: set[str] = set()  # fences alerted while they stay set
         self._stream_lost: set[str] = set()  # trades alerted for a stream-lost exit
         self._backup_day: date | None = None  # day whose backup is published and verified
@@ -169,7 +172,7 @@ class Watch:
         if self._ceiling_day == day:
             return
         loss = realized_loss_today(self.engine, now)
-        ceiling = self.config.risk.max_daily_loss_usd
+        ceiling = self.daily_ceiling()
         if loss is None or loss < ceiling:
             return  # unknown fill prices: entries are refused for that anyway (risk)
         self._ceiling_day = day

@@ -16,7 +16,7 @@ from tickr.runtime.preflight import (
     PreflightCause,
     run_preflight,
 )
-from tickr.store import DATABASE_FILE, Store
+from tickr.store import Store
 from tickr.version import ENV_VARIABLE
 
 MONDAY = datetime(2026, 11, 16, 13, 30, tzinfo=UTC)  # 08:30 ET, a normal trading day
@@ -314,14 +314,16 @@ def test_operator_stop_marker_blocks_the_start_until_cleared(config_path):
     result = _run(config_path, environ)
     assert result.cause is PreflightCause.STOPPED_BY_OPERATOR
     assert result.exit_code is ExitCode.FAILED and result.blocks_start
+    assert result.only_operator_stop
+    assert not _run(config_path, {}).only_operator_stop  # missing credentials: a failure too
     assert "clear-stop" in result.summary()
-    assert stopmarker.clear(cfg)
+    assert stopmarker.clear(stopmarker.path(cfg), None) == (True, [])
     assert _run(config_path, environ).exit_code is ExitCode.READY
 
 
 def _database(config_path: Path, environment: str) -> Path:
     cfg = config_module.load(config_path)
-    path = cfg.root / cfg.run.data_dir / DATABASE_FILE
+    path = cfg.database
     store = Store.open(path, busy_timeout_seconds=0)
     store.start_run(environment=environment, config_digest="d", strategy="s",
                     strategy_version="1", code_version="x")

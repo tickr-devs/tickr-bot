@@ -143,7 +143,7 @@ from .schema_check import errors
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 LIMIT_CAUSE = "POSITION_LIMIT_REACHED: 1 open position(s), limit 1"
-# As admission records it: New York offsets, microseconds (risk/admission.py _check_cooldown).
+# As past days recorded it (New York offsets, microseconds); no check writes it any more.
 COOLDOWN_CAUSE = ("SYMBOL_COOLDOWN: ZNTH closed at a loss at 2026-11-16T10:14:07.250000-05:00; "
                   "no entry before 2026-11-16T10:44:07.250000-05:00")
 POLL = Decimal("3")
@@ -233,6 +233,7 @@ def _broker() -> dict[str, object]:
                                T0 - timedelta(seconds=4), contract.BrokerKeyState.WORKING, None,
                                account_digest="5f" * 32)
     paper = contract.BrokerEnvironmentV1("sandbox", False, key, None, None, None)
+    limits = contract.LiveLimitsV1(Decimal(5000), Decimal(1000), 20)
     live = contract.BrokerEnvironmentV1(
         "production", True,
         replace(key, key_last4="M3V9", account_label="\u2022\u2022\u2022\u20229021", generation=1,
@@ -250,7 +251,29 @@ def _broker() -> dict[str, object]:
         "broker-v1.remove-when-flat": contract.BrokerV1((replace(paper, change=removing),)),
         "broker-v1.disconnected": contract.BrokerV1((
             replace(paper, active=None), replace(live, active=None, live_ready=False))),
-        "broker-v1.live-on": contract.BrokerV1((paper, replace(live, live_on=True))),
+        "broker-key-answer-v1": contract.BrokerKeyAnswerV1(None, contract.BrokerKeyAttemptV1(
+            "Zk3xQ0", contract.BrokerKeyAttemptState.VALID, "7Z1A", None,
+            T0 + timedelta(minutes=5), (contract.BrokerKeyChoiceV1(
+                "h1Vb9", "Margin \u00b7 \u2022\u2022\u2022\u2022 4417"),)), 4, None),
+        "broker-key-answer-v1.refused": contract.BrokerKeyAnswerV1(contract.BrokerKeyCauseV1(
+            contract.BrokerKeyCause.CHANGE_UNDER_WAY,
+            "another key change is under way (replace)"), None, None, None),
+        "broker-v1.live-on": contract.BrokerV1((paper, replace(
+            live, live_on=True, live_state=contract.LiveState.ON))),
+        "broker-v1.live-limits-changed": contract.BrokerV1((paper, replace(
+            live, live_on=True, live_state=contract.LiveState.LIMITS_CHANGED,
+            limits_to_confirm=True))),
+        "live-intent-v1": contract.LiveIntentV1(
+            "production", "aWQ", contract.LiveConfirms.LIVE_ON,
+            "tickr-live-on/v2\naWQ\nproduction\n" + "a" * 64 + "\n3\n" + "b" * 64
+            + "\n-\n2\n5\n1\nf1\n4", limits, None, None, (),
+            T0 + timedelta(seconds=120)),
+        "live-intent-v1.next-limits": contract.LiveIntentV1(
+            "production", "aWR", contract.LiveConfirms.NEXT_LIMITS,
+            "tickr-live-on/v2\naWR\nproduction\n" + "a" * 64 + "\n3\n" + "b" * 64
+            + "\n" + "c" * 64 + "\n2\n6\n1\nf1\n4", limits,
+            replace(limits, max_daily_loss_usd=Decimal(7000)), T0 + timedelta(hours=20),
+            ("risk.max_daily_loss_usd",), T0 + timedelta(seconds=120)),
     }
 
 
@@ -399,7 +422,7 @@ def documents() -> dict[str, object]:
             access_token="example-access-not-a-secret_0123456789-abcdef",
             access_expires_in=900,
             refresh_token="0123456789abcdef0123456789abcdef.example-refresh-not-a-secret_0123",
-            refresh_expires_in=2592000, step_up_key=True),
+            refresh_expires_in=2592000, step_up_key=True, step_up_attested=True),
         "session-v1.bound": SessionV1(
             access_token="example-access-not-a-secret_0123456789-abcdef",
             access_expires_in=900,
@@ -698,7 +721,7 @@ def documents() -> dict[str, object]:
             day_boundary=contract.DayBoundaryV1(contract.DayBoundaryKind.CLOSES,
                                                 datetime(2027, 1, 1, 1, 0, tzinfo=UTC))),
         # The System card at 10:00 New York on a Monday: link fresh, the morning check passed,
-        # the wide model training, the watchdog started with two restarts on record.
+        # the wide model training.
         "system-v1": contract.SystemV1(
             T0, BotState.RUNNING, False,
             contract.BrokerLinkV1(T0 - timedelta(seconds=4), Decimal("30"), Decimal("90"),
@@ -713,19 +736,10 @@ def documents() -> dict[str, object]:
                     contract.PreflightCheckV1("token", True, None))), None,
             contract.TrainingV1("wide model", contract.TrainingState.RUNNING, 130, 209,
                                 T0 - timedelta(hours=9), T0 - timedelta(minutes=2), None), None,
-            contract.HostV1("mac", contract.WatchdogV1(
-                DAY, None, None, None, (
-                    contract.WatchdogRestartV1(T0 - timedelta(days=4, hours=-10, minutes=20),
-                                               contract.RestartOutcome.STARTED, False, 1, None),
-                    contract.WatchdogRestartV1(T0 - timedelta(days=10),
-                                               contract.RestartOutcome.REFUSED, False, None,
-                                               "stop marker stopped-by-operator.json exists; "
-                                               "the watchdog never starts a bot the operator "
-                                               "stopped")), 2, None),
-                contract.SleepV1(contract.SleepState.HELD, 2, None)), None,
+            None, "no machine services on this host",
             model=contract.ModelV1(False, None, contract.ModelState.OFF, None)),
         # Before the open with problems: no broker read in 2 minutes, the token needed
-        # confirmation, no training job, the watchdog's restart command failed once.
+        # confirmation, no training job.
         "system-v1.attention": contract.SystemV1(
             T0, BotState.RUNNING, False,
             contract.BrokerLinkV1(T0 - timedelta(seconds=134), Decimal("30"), Decimal("90"),
@@ -737,20 +751,15 @@ def documents() -> dict[str, object]:
                     contract.PreflightCheckV1("config", True, None),
                     contract.PreflightCheckV1("token", False, "token-unusable"))), None,
             None, "no training job is reporting",
-            contract.HostV1("mac", contract.WatchdogV1(
-                None, T0 - timedelta(days=3), True, False, (
-                    contract.WatchdogRestartV1(T0 - timedelta(days=3, minutes=15),
-                                               contract.RestartOutcome.FAILED, True, 1,
-                                               "restart command exited 113"),), 1, None),
-                contract.SleepV1(contract.SleepState.NOT_HELD, 0, None)), None,
+            None, "no machine services on this host",
             model=contract.ModelV1(False, "l1-2026-12-01a", contract.ModelState.OFF, None)),
-        # A server without the Mac's services, before any preflight record or status file.
+        # A server before any preflight record or status file.
         "system-v1.server": contract.SystemV1(
             T0, None, False,
             contract.BrokerLinkV1(None, Decimal("30"), Decimal("90"), contract.LinkState.UNKNOWN,
                                   None, "the bot has not written a status file"),
             None, "no preflight recorded yet", None, "no training job is reporting",
-            None, "no machine services on this host ([api] system_services = none)",
+            None, "no machine services on this host",
             # [model] enabled is refused by config load today; were it on, the API would not
             # know the bot's load: null with its cause.
             model=contract.ModelV1(True, None, None, contract.MODEL_LOAD_NOT_RECORDED)),

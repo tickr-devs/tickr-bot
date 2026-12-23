@@ -6,6 +6,7 @@ import dataclasses
 import hashlib
 import json
 import shutil
+import sys
 from pathlib import Path
 
 import lightgbm as lgb
@@ -14,11 +15,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tickr import config
+from tickr import config, settings_version
 from tickr.model import bundle as B
 from tickr.model import features
 from tickr.model.errors import ModelRefused
-from tickr.model.features import full
+from tickr.model.features import full, held
 
 ROOT = Path(__file__).resolve().parents[2]
 NAME, VERSION = "l1", "2026-12-01a"
@@ -47,8 +48,9 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def write_bundle(base: Path, rows: pd.DataFrame, names=FEATURES, **changes) -> Path:
-    folder = base / f"{NAME}-{VERSION}"
+def write_bundle(base: Path, rows: pd.DataFrame, names=FEATURES, version=VERSION,
+                 **changes) -> Path:
+    folder = base / f"{NAME}-{version}"
     folder.mkdir(parents=True)
     heads = {}
     for k, head in enumerate(("h30e", "t10e")):
@@ -56,7 +58,7 @@ def write_bundle(base: Path, rows: pd.DataFrame, names=FEATURES, **changes) -> P
         path = folder / f"{head}.txt"
         booster.save_model(str(path))
         heads[head] = {"file": path.name, "sha256": sha256(path), "trees": booster.num_trees()}
-    manifest = {"schema": 1, "name": NAME, "version": VERSION, "lightgbm": lgb.__version__,
+    manifest = {"schema": 1, "name": NAME, "version": version, "lightgbm": lgb.__version__,
                 "feature_code": dict(features.PINS), "features": list(names),
                 "feature_list_md5": B.feature_list_md5(names), "heads": heads,
                 "training": {"labels": "l1/v14", "train_cutoff": "2026-11-18"}}
@@ -124,9 +126,18 @@ def test_other_feature_code_is_refused(tmp_path, rows):
 
 
 def test_a_feature_the_bot_cannot_compute_live_is_refused(tmp_path, rows):
-    rows = rows.assign(k_fl5=0.0)  # a tick feature: no live tick feed yet
-    folder = write_bundle(tmp_path, rows, names=[*FEATURES, "k_fl5"])
+    rows = rows.assign(sic2=0.0)  # a company feature: no feed fills the reference folder
+    folder = write_bundle(tmp_path, rows, names=[*FEATURES, "sic2"])
     assert refused(folder) == "feature_not_live"
+
+
+@pytest.mark.parametrize("name", ["k_fl5", "k2_open"])
+def test_a_tick_feature_needs_the_tick_code_s_digests_too(tmp_path, rows, name):
+    names = [*FEATURES, name]
+    folder = write_bundle(tmp_path, rows.assign(**{name: 0.0}), names=names)
+    assert refused(folder) == "feature_code_differs"  # the table code's digests alone
+    rewrite(folder, feature_code={**features.PINS, **full.tick_digests()})
+    assert B.open_bundle(folder).features == tuple(names)
 
 
 DISCLOSED = "live availability may differ from training: shares grid and sealed-window history"
@@ -246,34 +257,136 @@ def test_bundle_paths_stay_under_the_data_folder(key, value):
     assert exc.value.cause == "bundle_path_outside"
 
 
-def test_switching_the_model_on_is_refused_until_it_is_wired(tmp_path):
-    text = (ROOT / "config" / "bot.toml").read_text().replace(
-        "[model]\n", "[model]\n", 1)
-    text = text.replace("enabled = false\n# Folder of model bundles",
-                        "enabled = true\n# Folder of model bundles")
-    path = tmp_path / "bot.toml"
-    path.write_text(text)
-    with pytest.raises(config.ConfigError, match=r"\[model\] enabled"):
-        config.load(path, root=ROOT)
-
-
 def test_the_manifest_hash_names_the_verified_bundle_in_the_settings_version(tmp_path, rows):
-    from tickr import settings_version
     from tickr.observers.loader import read_values
 
     cfg = config.load(ROOT / "config" / "bot.toml")
-    folder = write_bundle(tmp_path / cfg.run.data_dir / cfg.model.bundles_dir, rows)
+    folder = write_bundle(
+        tmp_path / cfg.run.data_dir / cfg.model.bundles_dir, rows,
+        decision=ENTRY_RULES)
+    exits = folder.with_name(f"exits-{VERSION}")
+    shutil.copytree(folder, exits)
+    rewrite(exits, name="exits", decision=EXIT_RULES)
     assert B.open_bundle(folder).manifest_sha256 == sha256(folder / B.MANIFEST)
-    model = dataclasses.replace(cfg.model, enabled=True, bundle=folder.name)
+    model = dataclasses.replace(cfg.model, enabled=True, bundle=folder.name,
+                                exit_bundle=exits.name)
     on = dataclasses.replace(cfg, model=model, root=tmp_path)
     values = read_values(ROOT, cfg.strategy.active)
     first = settings_version.for_active(on, values)
     assert sha256(folder / B.MANIFEST) in first.contents
     # The model decides, so the strategy's values do not count; another manifest does.
     assert settings_version.for_active(on, {**values, "extra": {"x": 1}}) == first
+    rewrite(exits, decision={**EXIT_RULES, "level": "0.5"})  # another exit level: another version
+    assert settings_version.for_active(on, values).value != first.value
+    rewrite(exits, decision=EXIT_RULES)
+    assert settings_version.for_active(on, values) == first
     rewrite(folder, training={"labels": "l1/v15"})
     assert settings_version.for_active(on, values).value != first.value
     (folder / "h30e.txt").write_text("changed")
     with pytest.raises(settings_version.SettingsVersionRefused) as exc:
         settings_version.for_active(on, values)
     assert exc.value.cause == "model_bundle" and "bundle_file_sha256" in exc.value.detail
+
+
+ENTRY_RULES = {"heads": ["h30e"], "level": "0.3", "stop_fraction": "0.1",
+               "sessions": ["regular"], "evaluation": "report"}
+EXIT_RULES = {"head": "t10e", "level": "0.2", "profit_target": None, "max_minutes": None,
+              "entry": f"{NAME}-{VERSION}", "evaluation": "report"}
+
+
+@pytest.fixture
+def two_bundles(tmp_path, rows):
+    """The model on with its own entry and exit bundle, and the two folders."""
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    base = tmp_path / cfg.run.data_dir / cfg.model.bundles_dir
+    entry = write_bundle(base, rows, decision=ENTRY_RULES)
+    exits = write_bundle(base, rows, version="2026-12-01b", decision=EXIT_RULES)
+    model = dataclasses.replace(cfg.model, enabled=True, bundle=entry.name,
+                                exit_bundle=exits.name)
+    return dataclasses.replace(cfg, model=model, root=tmp_path), entry, exits
+
+
+def with_model(cfg, **changes):
+    return dataclasses.replace(cfg, model=dataclasses.replace(cfg.model, **changes))
+
+
+def version_of(cfg) -> str:
+    return settings_version.for_active(cfg, {}).value
+
+
+def version_refusal(cfg) -> str:
+    with pytest.raises(settings_version.SettingsVersionRefused) as exc:
+        version_of(cfg)
+    assert exc.value.cause == "model_bundle"
+    return exc.value.detail
+
+
+def test_the_exit_bundle_has_its_own_part_in_the_settings_version(two_bundles, rows):
+    cfg, entry, exits = two_bundles
+    first = version_of(cfg)
+    assert "exit_bundle is empty" in version_refusal(with_model(cfg, exit_bundle=""))
+    assert "manifest_missing" in version_refusal(with_model(cfg, exit_bundle="l1-x"))
+    other = write_bundle(exits.parent, rows, version="2026-12-01c", decision=EXIT_RULES)
+    assert version_of(with_model(cfg, exit_bundle=other.name)) != first
+    rewrite(exits, training={"labels": "l1/v15"})
+    assert version_of(cfg) != first
+
+
+@pytest.mark.parametrize("bad", [None, "x", 1, [["wm.py", "0" * 32]], {"wm.py": 1}])
+def test_feature_code_that_is_not_an_object_of_texts_is_refused(two_bundles, bad):
+    cfg, entry, _ = two_bundles
+    rewrite(entry, feature_code=bad)
+    with pytest.raises(ModelRefused, match="feature_code") as exc:
+        B.read_bundle(entry)
+    assert exc.value.cause == "manifest_keys"
+    assert "feature_code" in version_refusal(cfg)
+
+
+def test_a_bundle_is_read_without_the_model_libraries_and_opened_only_with_them(tmp_path, rows,
+                                                                                monkeypatch):
+    folder = write_bundle(tmp_path, rows)
+    monkeypatch.setattr(full, "_LIVE", {})
+    monkeypatch.setitem(sys.modules, "numba", None)  # as where the model extra is not installed
+    assert B.read_bundle(folder).features == tuple(FEATURES)
+    assert refused(folder) == "model_libraries_missing"
+
+
+def test_a_configured_bundle_with_a_tick_feature_needs_the_marker(tmp_path, rows):
+    cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+    folder = write_bundle(tmp_path / cfg.run.data_dir / cfg.model.bundles_dir,
+                          rows.assign(k_fl5=0.0), names=[*FEATURES, "k_fl5"])
+    rewrite(folder, feature_code={**features.PINS, **full.tick_digests()})
+
+    def named(key, marker):
+        model = dataclasses.replace(cfg.model, live_marker_quote=marker, **{key: folder.name})
+        return dataclasses.replace(cfg, model=model)
+
+    for key in (B.ENTRY_BUNDLE, B.EXIT_BUNDLE):
+        with pytest.raises(ModelRefused) as exc:
+            B.open_configured(named(key, False), key)
+        assert exc.value.cause == "live_marker_quote_off"
+        assert B.open_configured(named(key, True), key).identity == folder.name
+    with pytest.raises(ModelRefused, match="exit_bundle"):
+        B.open_configured(named(B.ENTRY_BUNDLE, True), B.EXIT_BUNDLE)
+
+
+def test_a_held_row_feature_needs_the_code_that_makes_the_held_rows(tmp_path, rows):
+    """An age of the held rows is only in the training's tables with held rows; that code also
+    serves a bundle that reads none of them (the entry of the same training)."""
+    names = [*FEATURES, *held.HELD_FEATURES]
+    folder = write_bundle(tmp_path, rows.assign(**dict.fromkeys(held.HELD_FEATURES, 0.0)),
+                          names=names)
+    rewrite(folder, feature_code={**features.PINS, **full.tick_digests()})
+    assert refused(folder) == "feature_code_differs"
+    rewrite(folder, feature_code={**full.tick_digests(), **held.held_digests()})
+    assert B.open_bundle(folder).features == tuple(names)
+    assert B.open_bundle(folder).held_rows
+
+    entry = write_bundle(tmp_path / "entry", rows.assign(k_fl5=0.0), names=[*FEATURES, "k_fl5"])
+    rewrite(entry, feature_code={**full.tick_digests(), **held.held_digests()})
+    assert B.open_bundle(entry).features == (*FEATURES, "k_fl5")
+    plain = write_bundle(tmp_path / "plain", rows)
+    assert not B.open_bundle(plain).held_rows
+    without = {k: v for k, v in held.held_digests().items() if k != "wm2tk_l1.py"}
+    rewrite(plain, feature_code=without)
+    assert B.open_bundle(plain).features == tuple(FEATURES)

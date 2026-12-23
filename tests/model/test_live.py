@@ -12,8 +12,10 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,10 +28,11 @@ import pytest
 import test_parity as tp
 
 from tickr import config
-from tickr.model import features, live, massive, parity
+from tickr.model import features, live, massive, parity, relay, serve
 from tickr.model import ticks as feed
 from tickr.model.errors import ModelRefused
 from tickr.model.features import full, ticks
+from tickr.model.histories import Histories
 from tickr.runtime.massive_bars import StreamBars
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -264,7 +267,8 @@ class Harness:
     """One live day: the stream thread, the stores, the backfill and LiveFeatures, with a wall
     clock the test moves to just after each minute's end."""
 
-    def __init__(self, w, tmp, cfg=CFG, fail=(), inputs_root=None, tape=False):
+    def __init__(self, w, tmp, cfg=CFG, fail=(), inputs_root=None, tape=False,
+                 ticks_only=False):
         self.w = w
         self.now = feed.day_bounds_ns(DAY)[0]
         clock = lambda: self.now  # noqa: E731
@@ -285,6 +289,7 @@ class Harness:
         back = feed.TickBackfill(cfg, self.store, self.rest, clock=clock)
         self.live = live.LiveFeatures(cfg, w.context, w.state, None, self.bars, self.store,
                                       self.stream, back,
+                                      None if ticks_only else
                                       live.FolderInputs(inputs_root or w.prepared, PREPARED),
                                       tmp / "ticks", clock)
         self.fed = self.now
@@ -310,9 +315,9 @@ class Harness:
         if batch and self.thread.is_alive():  # a closed connection receives nothing
             self.sock.push(batch)
 
-    def close(self, minute, wanted=()):
+    def close(self, minute, wanted=(), held=()):
         self.feed_to(minute)
-        return self.live.close(minute, wanted)
+        return self.live.close(minute, wanted, held)
 
     def warm(self, first, last):
         """Close every minute from `first` to `last` (HH:MM): a cohort symbol is subscribed at
@@ -358,31 +363,41 @@ LATE_START = "15:22"  # the first close of a fresh day whose cohort is all enter
 WARM = {"15:30": LATE_START}
 
 
-def _equals_training(world, got, m):
+def _equals_training(world, got, m, ticks_only=False):
     """A close of table minute `m` (with `wanted=[tp.NO_BARS]`) gives the training's rows."""
     hm = _label(m)
     want = world.table[world.table.m == m]
     assert got.refused == {tp.NO_BARS: live.Refusal("not_in_cohort")}, hm
+    if ticks_only:
+        names = ["sym", *full.served_features()]
+        assert len(want) > 0
+        assert list(got.rows.columns) == ["sym", *full.scored_features()]
+        pd.testing.assert_frame_equal(got.rows.sort_values("sym", ignore_index=True)[names],
+                                      want.sort_values("sym", ignore_index=True)[names],
+                                      check_exact=True)
+        return
     r = parity.compare(got.rows, want, full.full_groups(), None)
     assert r["rows_compared"] == len(want) == len(got.rows) > 0, hm
     assert r["columns"] == {} and r["bar_groups_exact"], hm
     assert list(got.rows.columns) == ["sym", *full.full_features()]
 
 
-@pytest.mark.parametrize("tape", [False, True], ids=["day_bars", "bar_tape"])
-def test_a_live_day_equals_the_training_run_with_the_marker(world, harness, tape):
+@pytest.mark.parametrize(("tape", "ticks_only"), [(False, False), (True, False), (True, True)],
+                         ids=["day_bars", "bar_tape", "bar_tape_ticks_only"])
+def test_a_live_day_equals_the_training_run_with_the_marker(world, harness, tape, ticks_only):
     """15:30 on a day whose closes start at LATE_START; 09:44 and 09:45 are checked the same way
     in test_a_close_uses_only_what_had_arrived_by_its_cutoff, 12:00 in
     test_the_marker_stays_inside_the_weighting (one warm-up per day). The bars come from a
-    DayBars or from the bot's bar tape: the same rows."""
-    h = harness(cfg=with_model(live_marker_quote=True), tape=tape)
+    DayBars or from the bot's bar tape: the same rows. The last case runs without the
+    company, Benzinga and fl folders (the served groups alone, equal to the training's columns)."""
+    h = harness(cfg=with_model(live_marker_quote=True), tape=tape, ticks_only=ticks_only)
     closed = []
     for hm in MINUTES:
         m = parity.table_minutes([hm])[0]
         if WARM[hm] != hm:
             h.warm(WARM[hm], _label(m - 1))
         closed.extend(range(_minute(WARM[hm]), m + 1))
-        _equals_training(world, h.close(m, wanted=[tp.NO_BARS]), m)
+        _equals_training(world, h.close(m, wanted=[tp.NO_BARS]), m, ticks_only=ticks_only)
     # the parts are the training's whole-day tick file up to the last close, row for row, each
     # with the receipt of the close that wrote it (the instant that close took the clock)
     import duckdb
@@ -507,7 +522,7 @@ def test_a_close_uses_only_what_had_arrived_by_its_cutoff(world, harness, monkey
     """A close reads the store's snapshot as of its own instant. A stream row
     that arrives while the close runs and a later REST correction of a print it converted stay
     out of it, the snapshot it read never changes, and the next close refuses the symbols whose
-    converted minute they would change (`tick_late`; the correction: #793's `tick_conflict`)."""
+    converted minute they would change (`tick_late`)."""
     h = harness(cfg=with_model(live_marker_quote=True))
     h.warm(OPEN_WARM[0], "09:43")
     for hm in ("09:44", "09:45"):  # the training's rows (test_a_live_day_equals_...)
@@ -539,9 +554,8 @@ def test_a_close_uses_only_what_had_arrived_by_its_cutoff(world, harness, monkey
     got = h.close(m + 1)
     assert dict(snap.rows) == frozen  # the earlier snapshot is immutable
     assert got.refused["T002"] == live.Refusal("tick_late", "trades")
-    # the correction differs from the version converted: an unresolved conflict of an input
-    # (TickSnapshot.refusal), sticky once the symbol entered
-    assert got.refused["T003"] == live.Refusal("tick_conflict")
+    # the converted print is settled: its correction is an event of a converted minute
+    assert got.refused["T003"] == live.Refusal("tick_late", "trades")
     assert h.live.snapshot.frame("trades", "T003").price.isin([fixed["price"]]).any()
     assert not snap.frame("trades", "T003").price.isin([fixed["price"]]).any()
 
@@ -554,7 +568,9 @@ TRADE_SEQ = feed.columns("trades").index("sequence_number")
 
 def test_tick_refusals_are_typed_sticky_and_refuse_the_rank_peers(world, harness):
     h = harness()
-    got = h.close(_minute(OPEN_WARM[0]), wanted=["ZZZZ"])
+    # with the training folders a held symbol has no row of its own, and is refused as any other
+    got = h.close(_minute(OPEN_WARM[0]), wanted=["ZZZZ"], held=["YYYY"])
+    assert got.refused.pop("YYYY") == live.Refusal("not_in_cohort")
     cohort = set(got.refused) - {"ZZZZ"}
     assert got.refused.pop("ZZZZ") == live.Refusal("not_in_cohort") and got.rows.empty
     # subscribed after the cutoff: nothing proven at it
@@ -652,6 +668,25 @@ def test_the_wait_is_unmeasured_and_a_restart_or_a_repeat_refuses(world, harness
     assert h.live.due(_minute("09:45"), end + 25 * 10**8)
 
 
+def test_a_converted_minute_leaves_the_store(world, harness):
+    """After a close the store holds no event of an entered symbol before the minute's end and
+    nothing at all of a symbol refused for the day; a repeated copy of a settled event is late."""
+    h = harness()
+    h.warm(OPEN_WARM[0], "09:43")
+    m = _minute("09:44")
+    assert not h.close(m, wanted=[tp.NO_BARS]).refused.get("T002")
+    print_ = _store_row(h.live.snapshot, "trades", "T002", h.live._end(m - 1), h.live._end(m))
+    assert h.entered()
+    for kind in feed.KINDS:
+        at = feed.columns(kind).index("sip_timestamp")
+        assert not [k for k, v in h.store.versions[kind].items()
+                    if k[0] in h.entered() and v[0][at] < h.live._end(m)]
+    h.store.add("trades", [print_], h.now + MS, feed.STREAM)
+    got = h.close(m + 1)
+    assert got.refused["T002"] == live.Refusal("tick_late", "trades")
+    assert not [k for kind in feed.KINDS for k in h.store.versions[kind] if k[0] == "T002"]
+
+
 def test_a_converter_refusal_loses_the_day_and_says_so(world, harness, monkeypatch):
     h = harness()
 
@@ -664,6 +699,28 @@ def test_a_converter_refusal_loses_the_day_and_says_so(world, harness, monkeypat
     with pytest.raises(ModelRefused) as exc:
         h.close(_minute("09:45"))
     assert exc.value.cause == "live_state_lost" and "tick_converter_refused" in exc.value.detail
+
+
+def test_without_the_folders_a_refused_close_has_the_served_columns_and_no_row(world, harness):
+    h = harness(ticks_only=True)
+    got = h.close(_minute("09:44"))  # the first close: nothing has entered yet
+    assert {r.cause for r in got.refused.values()} == {"tick_not_subscribed"}
+    assert got.rows.empty and list(got.rows.columns) == ["sym", *full.scored_features()]
+
+
+def test_without_the_folders_a_refusal_of_the_tick_tail_loses_the_day(world, harness,
+                                                                      monkeypatch):
+    h = harness(ticks_only=True)
+
+    def refuse(*a, **k):
+        raise ModelRefused("tick_rows_unexpected", "x")
+
+    with monkeypatch.context() as mp, pytest.raises(ModelRefused):
+        mp.setattr(h.live.tail, "add", refuse)
+        h.close(_minute("09:44"))
+    with pytest.raises(ModelRefused) as exc:
+        h.close(_minute("09:45"))
+    assert exc.value.cause == "live_state_lost" and "tick_rows_unexpected" in exc.value.detail
 
 
 def test_a_minute_closed_before_its_end_refuses_and_changes_nothing(world, harness):
@@ -698,3 +755,288 @@ def test_the_tape_refuses_every_row_while_its_stream_is_not_whole(world, harness
     h.bar_stream.cause, h.bar_stream.since = None, h.now
     got = h.close(_minute("09:47"))
     assert got.rows.empty and set(got.refused.values()) == {live.Refusal("bar_gap", "bars_gap")}
+
+
+# --- the model's process, its day fed through the relay's messages -----------------------------
+
+
+NO_BAR_1530 = ("T009", "T012", "T031")  # candidates earlier that day, without a bar at 15:30
+
+
+class Immediate:
+    """A pool whose work is done when `submit` returns: each close then finds what it asked for."""
+
+    def submit(self, fn, *args):
+        done = Future()
+        try:
+            done.set_result(fn(*args))
+        except ModelRefused as exc:
+            done.set_exception(exc)
+        return done
+
+
+def beside(h, ahead_ns=0):
+    """The harness's day with histories; the pages are stamped `ahead_ns` after the closes'
+    clock, as a wall clock that runs ahead of the bot's marks."""
+    lf = h.live
+    lf.backfill.clock = lambda: h.now + ahead_ns
+    lf.histories = Histories(lf.backfill.initial, lf.backfill.since, h.store.seen, 4, 0.01,
+                             clock=lf.clock)
+    lf.histories._pool = Immediate()
+    lf.patience = 0.0
+    return lf
+
+
+def _fetched(h, symbol):
+    return sum(urllib.parse.urlsplit(u).path.endswith(f"/{symbol}") for u in h.rest.requests)
+
+
+def test_a_history_that_ends_after_a_close_s_cutoff_is_fetched_once_and_served_later(world,
+                                                                                    harness):
+    h = harness(ticks_only=True)
+    lf = beside(h, ahead_ns=10 * MS)
+    first = _minute(LATE_START)
+    cohort = set(h.close(first).refused)
+    got = h.close(first + 1)  # the first rows came: fetched, and stamped after this cutoff
+    s = sorted(s for s in cohort & set(got.refused) if _fetched(h, s))[0]
+    assert got.refused[s] == live.Refusal("backfill_missing", "tick_no_initial_state")
+    h.close(first + 2)
+    assert s in h.entered()
+    h.close(first + 3)
+    assert _fetched(h, s) == 2 and not lf.broken  # trades and quotes, once; nothing came late
+
+
+def test_a_failed_history_refuses_its_symbol_at_that_close_and_is_asked_for_again(world, harness):
+    h = harness(ticks_only=True)
+    beside(h)
+    first = _minute(LATE_START)
+    seen = [set(world.table[world.table.m == first + k].sym) for k in range(4)]
+    s = sorted(set.intersection(*seen))[0]
+    h.close(first)
+    h.rest.fail = {s}
+    causes = [h.close(first + k).refused.get(s) for k in (1, 2, 3)]
+    assert causes[0] == live.Refusal("backfill_missing", "tick_backfill_incomplete")
+    assert s in h.entered() and _fetched(h, s) == 3  # the failed request, then both kinds
+    assert causes[-1] is None or causes[-1].cause == "rank_peer_refused"
+
+
+@pytest.mark.parametrize(("folders", "rank", "cause"), [
+    (False, 499, "follow_ahead_rank"), (True, 750, "histories_with_folders")])
+def test_histories_need_the_whole_lists_and_no_training_folders(world, harness, tmp_path, folders,
+                                                                rank, cause):
+    h = harness(ticks_only=True)
+    inputs_ = live.FolderInputs(world.prepared, PREPARED) if folders else None
+    with pytest.raises(ModelRefused, match=cause):
+        live.LiveFeatures(with_model(follow_ahead_rank=rank), world.context, world.state, None,
+                          h.bars, h.store, h.stream, h.live.backfill, inputs_,
+                          tmp_path / "other", histories=object())
+    assert not (tmp_path / "other").exists()
+
+
+class Heads:
+    """A bundle's place: it keeps the rows it was asked to score."""
+
+    def __init__(self, name):
+        self.name, self.asked = name, []
+        self.bundle = SimpleNamespace(held_rows=True)
+
+    def score(self, rows):
+        self.asked.append(rows)
+        return {self.name: rows.c.to_numpy()}
+
+
+def _process(harness, held, first):
+    """The day of the model's process on the relay's messages: (harness, stream, LiveFeatures,
+    entry heads, exit heads, DayScores), the closes of `first` on next."""
+    cfg = with_model(live_marker_quote=True, live_wait_after_minute_seconds="0.5")
+    h = harness(cfg=cfg, tape=True, ticks_only=True)
+    h.shut()  # only its store, backfill and REST stand-in serve here
+    stream = relay.RelayedStream(h.feed, h.store, lambda symbols: _ack(h, stream, symbols))
+    lf = h.live
+    lf.stream, lf.bars = stream, live.StreamTape(h.feed, stream, set(h.w.bars.ticker))
+    lf.clock = lambda: stream.mark_ns
+    lf.histories = Histories(lf.backfill.initial, lf.backfill.since, h.store.seen, 4, 0.01,
+                             clock=lf.clock)
+    lf.patience = 0.5
+    entry, exits = Heads("enthit"), Heads("exdn")
+    day = serve.DayScores(cfg, lf, stream, entry, exits, _minute("15:31"), lambda: held)
+    stream.handle(("acked", "AM.*", h.now, h.now))
+    lf.closed = first - 1
+    h.sock.push = lambda batch: stream.handle(("frame", json.dumps(batch), h.now))
+    h.stream.symbols = stream.symbols
+    h.thread = SimpleNamespace(is_alive=lambda: True)
+    return h, stream, lf, entry, exits, day
+
+
+def _ack(h, stream, symbols):
+    for s in symbols:
+        for c in "TQ":
+            stream.handle(("acked", f"{c}.{s}", h.now, h.now))
+
+
+def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, harness,
+                                                                        tmp_path):
+    """What crosses from the bot (frames as text, acknowledgments, marks) gives the training's
+    rows: the same day as above, applied by RelayedStream and closed by DayScores at each mark,
+    with the histories in their own threads: one fetch a symbol, once its first rows came, so the
+    day may start later than LATE_START, the latest start when the closes fetch.
+    The exit heads are asked for the held symbols alone: one a candidate at 15:30, three that
+    have no bar then, whose rows are the training's later rows (`features.held`)."""
+    first = _minute(LATE_START) + 1
+    held = frozenset({tp.SYMBOLS[0], *NO_BAR_1530, "NEVER"})
+    h, stream, lf, entry, exits, day = _process(harness, held, first)
+    got = {}
+    for m in range(first, _minute("15:30") + 1):
+        h.feed_to(m)
+        stream.handle(("mark", lf._end(m) + 499 * MS))
+        assert day.due() is None  # the wait has not passed
+        h.now = lf._end(m) + 500 * MS
+        stream.handle(("mark", h.now))
+        assert day.due() == m
+        got[m] = day.score(m)
+    want = world.table[world.table.m == m].sort_values("sym", ignore_index=True)
+    names = ["sym", *full.served_features()]
+    rows = entry.asked[-1].sort_values("sym", ignore_index=True)
+    pd.testing.assert_frame_equal(rows[names], want[names], check_exact=True)
+    assert list(exits.asked[-2].sym) == [tp.SYMBOLS[0]]
+    whole = world.context.table(features.bars_frame(world.bars, DAY), world.state, None,
+                                held_rows=True)
+    trained = whole[whole.m == m].reset_index(drop=True)
+    inputs.held_ticks(trained, world.whole, tmp_path / "days", DAY, world.context.code)
+    trained = trained[trained.sym.isin(NO_BAR_1530)].reset_index(drop=True)
+    names = ["sym", *full.scored_features()]
+    assert not trained.has_bar.any() and (trained.bar_age > 0).all()
+    pd.testing.assert_frame_equal(exits.asked[-1], trained[names], check_exact=True,
+                                  check_dtype=False)
+    last = got[m]
+    assert last["NEVER"].refused == "not_in_cohort" and not last["NEVER"].p
+    assert set(last) == {*want.sym, *held}
+    assert all(set(last[s].p) == {"exdn"} for s in NO_BAR_1530)
+    mine, other = last[tp.SYMBOLS[0]], last[want.sym[want.sym != tp.SYMBOLS[0]].iloc[0]]
+    assert set(mine.p) == {"enthit", "exdn"} and set(other.p) == {"enthit"}
+    assert mine.minute == m and mine.refused is None
+    fetched = [urllib.parse.urlsplit(u).path for u in h.rest.requests]
+    assert len(fetched) == len(set(fetched)) == 2 * len(lf.symbols)  # trades and quotes, once
+    h.thread = SimpleNamespace(is_alive=lambda: False)
+
+
+FAILS, LATE = "T002", "T003"  # symbols of every list, with rows each minute
+
+
+class Aggregates:
+    """The REST minute aggregates of the day's bars; `asked` keeps each symbol read."""
+
+    def __init__(self, bars):
+        self.bars, self.asked = bars, []
+
+    def listing(self, path, _query):
+        *_, symbol, _range, _one, _minute, lo, hi = path.split("/")
+        self.asked.append(symbol)
+        b = self.bars[self.bars.ticker == symbol]
+        at = b.window_start // MS
+        return [{"t": r["window_start"] // MS, "o": r["open"], "h": r["high"], "l": r["low"],
+                 "c": r["close"], "v": r["volume"]}
+                for r in b[(at >= int(lo)) & (at <= int(hi))].to_dict("records")]
+
+
+def _without_last_trade(batch, symbol):
+    last = [r for r in batch if r["ev"] == "T" and r["sym"] == symbol][-1]
+    return [r for r in batch if r is not last]
+
+
+def test_after_a_drop_the_closes_wait_for_the_repair_and_then_equal_the_training(world, harness):
+    """A minute and a half without the stream: no close before the whole market's bars and the
+    symbols' ticks of the hole are fetched, then one close catches up. The rows of 15:30 are the
+    training's. No converted symbol's day is fetched again except those without a stream row of
+    each kind since the drop: they left the conversion and came back with their whole day."""
+    first = _minute(LATE_START) + 1
+    h, stream, lf, entry, _, day = _process(harness, frozenset(), first)
+    h.feed.reference = rest = Aggregates(world.bars)
+    down, up = _minute("15:26"), _minute("15:27")  # nothing of 15:26 comes
+    push, add, left = h.sock.push, h.feed.add, set()
+    closed = []
+    for m in range(first, _minute("15:30") + 1):
+        if m == down:
+            entered = h.entered()
+            before = len(h.rest.requests)
+            stream.handle(("dropped", h.now, h.now, "ConnectionError"))
+            h.sock.push = h.feed.add = lambda *_: None
+        elif m == up:
+            stream.handle(("acked", "AM.*", h.now, h.now))
+            _ack(h, stream, sorted(stream.symbols))
+            h.sock.push, h.feed.add = push, add
+            h.rest.fail = {FAILS}  # its missed part answers an error once
+            lf.backfill.clock = lambda: h.now + 1  # an answer comes after the mark it is asked at
+        if m == down - 1:  # the last trade before the drop is not delivered
+            h.sock.push = lambda batch: push(_without_last_trade(batch, LATE))
+        h.feed_to(m)
+        h.now = lf._end(m) + 500 * MS
+        stream.handle(("mark", h.now))
+        assert day.due() == m
+        while held := day._hold():
+            if m <= up + 1:  # down, no bar since, or the hole's last minute not settled
+                break
+            h.now += MS
+            stream.handle(("mark", h.now))
+        if held:
+            continue
+        scores = day.score(m)
+        closed.append(m)
+        if m == up + 2:  # the hole's window has a trade of a minute converted without it
+            assert lf.symbols[LATE].left and scores[LATE].refused == "backfill_missing"
+        while lf.histories._running:  # a real minute is longer than a fetch
+            time.sleep(0.001)
+        left |= {s for s, i in lf.symbols.items() if i.left is not None}
+    assert closed == [*range(first, down), *range(up + 2, m + 1)]
+    assert set(rest.asked) == set(world.bars.ticker) and len(rest.asked) == len(set(rest.asked))
+    asked = [urllib.parse.urlsplit(u) for u in h.rest.requests[before:]]
+    midnight = str(h.store.start_ns)
+    again = {u.path.split("/")[3] for u in asked
+             if urllib.parse.parse_qs(u.query)["timestamp.gte"] == [midnight]}
+    assert again & entered == left & again and entered - left  # most only needed the hole
+    assert {FAILS, LATE} <= again & entered and not h.rest.fail  # the whole day instead
+    assert len([u for u in asked if u.path.endswith(f"/{LATE}")]) == 4  # the part, then the day
+    want = world.table[world.table.m == m].sort_values("sym", ignore_index=True)
+    names = ["sym", *full.served_features()]
+    rows = entry.asked[-1].sort_values("sym", ignore_index=True)
+    pd.testing.assert_frame_equal(rows[names], want[names], check_exact=True)
+    h.thread = SimpleNamespace(is_alive=lambda: False)
+
+
+def test_a_day_whose_first_bar_is_late_has_no_hole(world, harness):
+    """The stream was live at 04:00 and no stock has traded yet: the closes go on without rows."""
+    h, stream, lf, _, _, day = _process(harness, frozenset(), 0)
+    day.patience = 0.0
+    h.now = lf._end(0) + 500 * MS
+    stream.handle(("mark", h.now))
+    assert day.due() == 0 and not day._hold() and day.score(0) == {}
+    h.feed_to(1)
+    h.now = lf._end(1) + 500 * MS
+    stream.handle(("mark", h.now))
+    assert day.due() == 1 and not day._hold() and day._holding is None
+    h.thread = SimpleNamespace(is_alive=lambda: False)
+
+
+def test_ticks_alone_never_hold_the_closes_beyond_the_time_for_the_repair(world, harness):
+    """The market's bars are whole, a symbol's ticks still are not: the close goes on without it
+    instead of ending the day."""
+    h, _, lf, _, _, day = _process(harness, frozenset(), _minute(LATE_START) + 1)
+    lf.mend, lf.bars_refusal = lambda: False, lambda: None
+    assert day._hold()  # within the time
+    day.patience = 0.0
+    assert not day._hold() and day._holding is None
+    h.thread = SimpleNamespace(is_alive=lambda: False)
+
+
+def test_a_hole_that_is_not_repaired_in_time_ends_the_day(world, harness):
+    first = _minute(LATE_START) + 1
+    h, stream, lf, _, _, day = _process(harness, frozenset(), first)
+    day.patience = 0.0
+    h.feed_to(first)
+    stream.handle(("dropped", h.now, h.now, "ConnectionError"))
+    h.now = lf._end(first) + 500 * MS
+    stream.handle(("mark", h.now))
+    with pytest.raises(ModelRefused) as exc:
+        day._hold()
+    assert exc.value.cause == "stream_gap_unrepaired" and lf.closed == first - 1
+    h.thread = SimpleNamespace(is_alive=lambda: False)

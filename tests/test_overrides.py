@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tickr import config, overrides
+from tickr import settings_schema as schema
 
 ROOT = Path(__file__).resolve().parents[1]
 BOT = ROOT / "config" / "bot.toml"
@@ -35,11 +36,11 @@ def test_without_the_file_the_config_is_the_shipped_one_byte_for_byte(tmp_path):
 def test_the_values_stand_over_the_file_and_the_digest_covers_both(owner, tmp_path):
     owner.write_text(overrides.text_of({
         SLOTS: "7", QUOTE_AGE: "4.50",
-        "risk.symbol_cooldown_after_loss_enabled": "false"}), "utf-8")
+        "session.premarket_enabled": "false"}), "utf-8")
     cfg = config.load(BOT, tmp_path)
     assert cfg.risk.max_open_positions == 7
     assert cfg.risk.max_quote_age_seconds == Decimal("4.5")
-    assert cfg.risk.symbol_cooldown_after_loss_enabled is False
+    assert cfg.session.premarket_enabled is False
     assert cfg.digest == hashlib.sha256(config.effective(BOT, tmp_path)).hexdigest()
     assert cfg.digest != hashlib.sha256(BOT.read_bytes()).hexdigest()
 
@@ -63,6 +64,13 @@ def test_anything_but_a_usable_owner_setting_refuses_the_whole_config(owner, tmp
     with pytest.raises(config.ConfigError) as refused:
         config.load(BOT, tmp_path)
     assert cause in str(refused.value)
+
+
+def test_a_kept_value_of_a_removed_setting_is_ignored(owner, tmp_path):
+    assert not schema.RETIRED & {s.key for s in schema.RECORDS}
+    for key in schema.RETIRED:
+        owner.write_text(f'[platform]\n"{key}" = 7\n"{SLOTS}" = 7\n', "utf-8")
+        assert config.load(BOT, tmp_path).risk.max_open_positions == 7
 
 
 def test_a_value_above_the_schema_files_maximum_is_refused(owner, tmp_path):

@@ -30,6 +30,8 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Protocol
 
+from tickr.api.contract import ACCOUNT_MASK
+
 
 class EnrollmentConfigError(Exception):
     """A duration, size or key given to the book is not usable."""
@@ -43,6 +45,11 @@ class EnrollmentRefused(Exception):
         self.cause = cause
 
 
+def one_line(text: str) -> bool:
+    """Whether the bot's start can read `text` back from a NAME='value' line."""
+    return bool(text) and text.isascii() and text.isprintable() and "'" not in text
+
+
 @dataclass(frozen=True)
 class Candidate:
     """A key as entered. repr shows neither part; only `digest` and `last4` leave this object."""
@@ -53,6 +60,8 @@ class Candidate:
     def __post_init__(self) -> None:
         if not self.app_key.strip() or not self.app_secret.strip():
             raise EnrollmentRefused("the app key or the app secret is empty")
+        if not one_line(self.app_key) or not one_line(self.app_secret):
+            raise EnrollmentRefused("the app key or the app secret has a character no key has")
 
     @property
     def digest(self) -> str:
@@ -68,16 +77,19 @@ class TokenState(Enum):
     """What the validator knows about the candidate's access token."""
 
     PENDING = "pending"  # waiting for the owner to approve it in the broker app
-    APPROVED = "approved"
+    LISTING = "listing"  # approved, but the broker has not given the account list yet
+    APPROVED = "approved"  # and the accounts are read
     REFUSED = "refused"  # the broker rejected the key or the token
 
 
 @dataclass(frozen=True)
 class BrokerAccount:
-    """An account the candidate key reaches. `tradable` is False for one the bot may not use
-    (for example a cash account)."""
+    """An account the candidate key reaches. `number` is the one the owner knows from the broker
+    app (`account_id` is the API's own). `tradable` is False for one the bot may not use (for
+    example a cash account)."""
 
     account_id: str = field(repr=False)
+    number: str = field(repr=False)
     label: str
     tradable: bool
 
@@ -94,6 +106,11 @@ class Validator(Protocol):
 
     def accounts(self) -> Sequence[BrokerAccount]:
         """Only called after APPROVED."""
+        ...
+
+    def token(self) -> str | None:
+        """The access token behind APPROVED, None where the broker checks none; called only
+        then. The bot starts with it, so a key is confirmed in the broker app once."""
         ...
 
 
@@ -128,9 +145,11 @@ class Activation:
     attempt_id: str
     candidate_digest: str
     account_digest: str
+    account_label: str  # the masked number, as GET /broker shows it ("••••4821")
     expected_generation: int | None  # the active generation the owner replaced; None = first key
     candidate: Candidate = field(repr=False)
     account_id: str = field(repr=False)
+    token: str | None = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -157,6 +176,7 @@ class _Attempt:
     deadline: datetime
     state: AttemptState = AttemptState.PENDING
     cause: str | None = None
+    approved: bool = False  # in the broker app, or the broker asks for no approval
     handles: dict[str, BrokerAccount] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
 
@@ -174,10 +194,11 @@ def account_digest(key: bytes, owner: str, environment: str, account_id: str) ->
 
 
 def masked_label(account: BrokerAccount, shown: int) -> str:
-    """The label plus the last `shown` digits; refuses to show the whole id or nothing."""
-    if not 0 < shown < len(account.account_id):
-        raise EnrollmentRefused("the account id is too short to show masked")
-    return f"{account.label} · •••• {account.account_id[-shown:]}"
+    """The label plus the last `shown` characters of the number; refuses to show the whole number
+    or nothing."""
+    if not 0 < shown < len(account.number):
+        raise EnrollmentRefused("the account number is too short to show masked")
+    return f"{account.label} · {ACCOUNT_MASK} {account.number[-shown:]}"
 
 
 class AttemptBook:
@@ -187,7 +208,7 @@ class AttemptBook:
     reads the generation that is active now (None: no key yet). Durations and sizes come from
     config through the caller: `pending_seconds` (how long the owner has to approve in the
     broker app), `choose_seconds` (how long accounts stay offered), `handle_bytes` (randomness
-    of a handle and an attempt id), `shown_digits` (account id digits in a label);
+    of a handle and an attempt id), `shown_digits` (account number characters in a label);
     `digest_key` keys the account digest. Every public method holds one lock, so the book is
     safe under a threaded HTTP server; when a new attempt starts, ended attempts that were
     already replaced before it are forgotten."""
@@ -239,8 +260,9 @@ class AttemptBook:
         attempt = self._get(attempt_id)
         if attempt.state is AttemptState.PENDING:
             if now >= attempt.deadline:
-                self._finish(attempt, AttemptState.EXPIRED,
-                             "not approved in the broker app in time")
+                self._finish(attempt, AttemptState.EXPIRED, (
+                    "approved, but the broker gave no account list in time" if attempt.approved
+                    else "not approved in the broker app in time"))
             else:
                 self._call(attempt, now, lambda: self._validator(attempt).poll())
         elif attempt.state is AttemptState.VALID and now >= attempt.deadline:
@@ -272,10 +294,12 @@ class AttemptBook:
         candidate = attempt.candidate
         if candidate is None:  # cannot happen: a VALID attempt keeps its candidate
             raise EnrollmentRefused("the attempt has no key any more")
+        token = self._validator(attempt).token()
+        label = ACCOUNT_MASK + account.number[-self._shown:]
         self._finish(attempt, AttemptState.SELECTED, None)
         return Activation(owner, environment, attempt_id, candidate.digest,
                           account_digest(self._digest_key, owner, environment, account.account_id),
-                          attempt.expected_generation, candidate, account.account_id)
+                          label, attempt.expected_generation, candidate, account.account_id, token)
 
     def supersede(self, owner: str, environment: str) -> None:
         """End the current attempt of this owner and env (a new attempt or a removal)."""
@@ -327,6 +351,7 @@ class AttemptBook:
         return attempt.validator
 
     def _apply(self, attempt: _Attempt, token: TokenState, now: datetime) -> None:
+        attempt.approved = token in (TokenState.LISTING, TokenState.APPROVED)
         if token is TokenState.REFUSED:
             self._finish(attempt, AttemptState.REFUSED, "the broker refused the key")
         elif token is TokenState.APPROVED:

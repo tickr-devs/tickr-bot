@@ -6,7 +6,9 @@
       "active": null,
       "change": null,
       "live_ready": null,
-      "live_on": null
+      "live_on": null,
+      "live_state": null,
+      "limits_to_confirm": false
     },
     {
       "environment": "production",
@@ -14,8 +16,11 @@
       "active": null,
       "change": null,
       "live_ready": false,
-      "live_on": false
+      "live_on": false,
+      "live_state": null,
+      "limits_to_confirm": false
     }
   ],
+  "owner": null,
   "api_version": 1
 }

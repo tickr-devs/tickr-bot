@@ -409,6 +409,36 @@
         "additionalProperties": false
       }
     },
+    "limits_in_force": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "planned_loss_usd": {
+              "type": "string",
+              "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+            },
+            "position_notional_cap_usd": {
+              "type": "string",
+              "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+            },
+            "max_daily_loss_usd": {
+              "type": "string",
+              "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+            }
+          },
+          "required": [
+            "planned_loss_usd",
+            "position_notional_cap_usd",
+            "max_daily_loss_usd"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "schema_version": {
       "type": "integer",
       "const": 1

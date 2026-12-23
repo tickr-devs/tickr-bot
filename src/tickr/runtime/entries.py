@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from tickr.api.history import close_window, closed_trades, orders_of, total_net
-from tickr.broker.base import BrokerError, TradabilityReader
+from tickr.broker.base import BrokerError
 from tickr.calendar import (
     NEW_YORK,
     CalendarCause,
@@ -23,7 +23,7 @@ from tickr.calendar import (
     MarketDay,
     SessionCalendar,
 )
-from tickr.config import Config, RiskConfig, trading_gate
+from tickr.config import Config, RiskConfig
 from tickr.engine.core import (
     STOP_PLACES_PER_FILL,
     Engine,
@@ -43,15 +43,15 @@ from tickr.risk.admission import (
     Equity,
     Reconciliation,
     admit,
-    refusal_before_broker_reads,
     refusal_before_buying_power,
 )
 from tickr.risk.causes import ENGINE_REFUSED
+from tickr.risk.equity import at_equity
 from tickr.risk.ticks import round_to_tick
 from tickr.risk.timers import trading_windows, window_at
 from tickr.settings_version import SettingsVersion
 from tickr.strategy.base import Decision, Role, Verdict
-from tickr.types import Bar, Quote, Tradability, TradabilityState
+from tickr.types import Quote
 
 ZERO = Decimal(0)
 # A strategy's partial EXIT the engine did not take (trade not open, entry still working, an
@@ -172,24 +172,22 @@ def guard_entries(engine: Engine, config: Config, calendar: SessionCalendar | No
 
 
 def _closed_today_orders(engine: Engine, now: datetime,
-                         symbol: str | None = None) -> dict[str, tuple[datetime, list[OrderRow]]]:
-    """Trades closed today (New York date), optionally of one symbol: trade id -> (close
-    time, its orders)."""
+                         ) -> dict[str, tuple[datetime, list[OrderRow]]]:
+    """Trades closed today (New York date): trade id -> (close time, its orders)."""
     today = now.astimezone(NEW_YORK).date()
-    return _closed_orders(engine, today, today, symbol)
+    return _closed_orders(engine, today, today)
 
 
-def _closed_orders(engine: Engine, first: date, last: date, symbol: str | None = None,
+def _closed_orders(engine: Engine, first: date, last: date,
                    ) -> dict[str, tuple[datetime, list[OrderRow]]]:
-    """Trades closed on New York dates `first` to `last`, optionally of one symbol, in close
-    order: trade id -> (close time, its orders)."""
+    """Trades closed on New York dates `first` to `last`, in close order: trade id -> (close
+    time, its orders)."""
     low, high = close_window(first)[0], close_window(last)[1]
-    rows = engine.store.query("SELECT trade_id, symbol, closed_at FROM trades "
+    rows = engine.store.query("SELECT trade_id, closed_at FROM trades "
                               "WHERE closed_at >= ? AND closed_at < ? ORDER BY rowid",
                               (low, high))
-    kept = [row for row in rows
-            if first <= datetime.fromisoformat(row["closed_at"]).astimezone(NEW_YORK).date() <= last
-            and (symbol is None or row["symbol"] == symbol)]
+    kept = [row for row in rows if first
+            <= datetime.fromisoformat(row["closed_at"]).astimezone(NEW_YORK).date() <= last]
     kept.sort(key=lambda row: datetime.fromisoformat(row["closed_at"]))
     orders = orders_of(engine.store, [row["trade_id"] for row in kept])
     return {row["trade_id"]: (datetime.fromisoformat(row["closed_at"]),
@@ -274,22 +272,6 @@ def daily_loss_room(engine: Engine, config: Config, now: datetime) -> Decimal | 
     return config.risk.max_daily_loss_usd - loss - reserved
 
 
-def last_loss_at(engine: Engine, symbol: str, now: datetime) -> datetime | None:
-    """Close time of the latest trade in `symbol` closed today (New York date) at a loss
-    after the broker's fees; a closed trade with fills whose prices or fees are unknown
-    counts as a loss (the stricter answer)."""
-    closed = _closed_today_orders(engine, now, symbol)
-    net = {t.trade_id: t.result_net_usd for t in closed_trades(
-        engine.store, closed_on=now.astimezone(NEW_YORK).date())}
-    closes = []
-    for trade_id, (at, orders) in closed.items():
-        if not _prices_known(orders):
-            closes.append(at)
-        elif trade_id in net and (net[trade_id] is None or net[trade_id] < 0):
-            closes.append(at)
-    return max(closes, default=None)
-
-
 def own_exposure(engine: Engine, symbol: str | None = None) -> tuple[int, int]:
     """Our own open positions and our own working orders other than stops, in `symbol` (as
     admission counts them for a decision in it) or in every symbol (None)."""
@@ -357,9 +339,12 @@ class EntryDesk:
         self.last_broker_read_at = last_broker_read_at
         self.log = log
         # The config new entries are decided and admitted under: the started one, with the [risk]
-        # values a running bot adopted since (`adopt`). The evaluator sizes new entries from it too.
-        self.in_force = config
+        # values a running bot adopted since (`adopt`), its percent limits still percents.
+        self._admitted = config
         self.limits = AdmissionLimits.from_config(config)
+        # The daily loss ceiling, USD, the latest entry taken in this run was admitted under; None
+        # before one. Working entries are guarded against it (`Service._guard_entries`).
+        self.taken_ceiling_usd: Decimal | None = None
         # The latest successful balance read: (day buying power, net liquidation, when).
         self._balance: tuple[Decimal, Decimal, datetime] | None = None
         # When the desk last tried to read the balance, whatever the outcome.
@@ -371,11 +356,24 @@ class EntryDesk:
         (runtime/liveprotection.py). The evaluator takes the active strategy's sizing limits and
         daily room from `in_force`, so entries shrink instead of being refused. Nothing
         already placed is touched: a trade opened before keeps the version it was opened under."""
-        self.in_force = replace(self.config, risk=risk)
-        self.limits = AdmissionLimits.from_config(self.in_force)
+        self._admitted = replace(self.config, risk=risk)
+        self.limits = AdmissionLimits.from_config(self._admitted)
         self.settings_version = settings_version
 
+    @property
+    def in_force(self) -> Config:
+        """The config the evaluator sizes new entries from: the admitted one, each USD limit at
+        its amount for the latest equity read when a percent limit is on (`risk.equity`)."""
+        return replace(self._admitted, risk=at_equity(self._admitted.risk, self.equity().usd))
+
     # --- money -----------------------------------------------------------------------------
+
+    def refresh_equity(self, now: datetime) -> None:
+        """Before an entry is sized: with a percent limit on, a balance read no older than
+        admission takes, so sizing and admission use one figure. At most one request per
+        `[risk] buying_power_max_age_seconds`; none with every percent off."""
+        if self.limits.percent_limits_on:
+            self._read_balance(now)
 
     def _reservations(self) -> Decimal:
         return sum((t.reservation for t in self.engine.trades()), ZERO)
@@ -405,40 +403,15 @@ class EntryDesk:
             return BuyingPower(None, None, committed)
         return BuyingPower(self._balance[0], self._balance[2], committed)
 
-    def _equity(self) -> Equity:
+    def equity(self) -> Equity:
         """The latest balance read's net liquidation (no read here)."""
         if self._balance is None:
             return Equity()
         return Equity(self._balance[1], self._balance[2])
 
-    # --- tradability ------------------------------------------------------------------------
-
-    def _tradability_budget(self) -> bool:
-        """Check 7: the budget admits the tradability reads (only asked when the check is on;
-        a broker that cannot read tradability is left to the tradability check's refusal)."""
-        broker = self.engine.broker
-        if not self.limits.tradability_check or not isinstance(broker, TradabilityReader):
-            return True
-        return broker.can_read_tradability()
-
-    def _read_tradability(self, symbol: str) -> Tradability:
-        """The broker's tradability answers for `symbol` (backlog T8), read once per entry
-        that reaches the check; a failed read or a broker that cannot say is recorded as the
-        read error, which admission refuses. Never retried."""
-        broker = self.engine.broker
-        if not isinstance(broker, TradabilityReader):
-            return Tradability(symbol, TradabilityState.UNKNOWN,
-                               "this broker cannot read tradability")
-        try:
-            return broker.tradability(symbol)
-        except BrokerError as exc:
-            return Tradability(symbol, TradabilityState.UNKNOWN, f"{type(exc).__name__}: {exc}")
-
     # --- admission -------------------------------------------------------------------------
 
-    def _inputs(self, decision: Decision, quote: Quote | None, now: datetime, *,
-                last_bar: Bar | None = None,
-                previous_quote: Quote | None = None) -> AdmissionInputs:
+    def _inputs(self, decision: Decision, quote: Quote | None, now: datetime) -> AdmissionInputs:
         engine = self.engine
         fences = [name.split(":", 1)[0] for name in engine.fences()]
         own_positions, working = own_exposure(engine, decision.symbol)
@@ -451,7 +424,7 @@ class EntryDesk:
         stop = None if decision.stop is None else round_to_tick(decision.stop)
         last_read = self.last_broker_read_at()
         return AdmissionInputs(
-            gate=trading_gate(self.config),
+            gate=self.engine.gate(),
             reconciliation=Reconciliation(
                 startup_done=Fence.STARTUP_RECONCILE not in fences,
                 last_broker_read_at=None if Fence.BROKER_READ in fences else last_read,
@@ -464,48 +437,35 @@ class EntryDesk:
             own_working_orders=working,
             open_positions=slots_in_use(engine),
             working_entries=working_entries(engine),
-            symbol_last_loss_at=last_loss_at(engine, decision.symbol, now),
             decision=decision,
             limit_price=limit,
             stop_price=stop,
             setup_valid=True,  # the decision was made from the latest bar and this quote
             quote=quote,
-            last_bar=last_bar,
-            previous_quote=previous_quote,
             realized_loss_today_usd=realized_loss_today(engine, now),
             open_reservations_usd=self._reservations(),
             buying_power=self._buying_power(),
-            equity=self._equity(),
+            equity=self.equity(),
             entry_budget_available=engine.broker.can_place(1),
             stop_budget_available=engine.broker.can_place(1 + stop_requests_owed(engine)),
             realized_loss_week_usd=(realized_loss_week(engine, now)
                                     if self.limits.max_weekly_loss_usd else None),
             stop_out_streak=(stop_out_streak(engine, now)
                              if self.limits.stop_out_streak_limit else None),
-            tradability_budget_available=self._tradability_budget(),
         )
 
     # --- the one entry point ---------------------------------------------------------------
 
     def on_decision(self, decision: Decision, *, bar_start: datetime, quote: Quote | None,
-                    now: datetime, last_bar: Bar | None = None,
-                    previous_quote: Quote | None = None) -> DecisionRecord:
-        """Act on one decision of the active strategy and record it. `last_bar` (the decision
-        bar) and `previous_quote` (the stream quote before `quote`) are the price collar's
-        references; None refuses an entry while the collar is on."""
+                    now: datetime) -> DecisionRecord:
+        """Act on one decision of the active strategy and record it."""
         admission = RecordAdmission.NOT_APPLICABLE
         cause: str | None = None
         if decision.verdict is Verdict.ENTER:
-            if self.limits.percent_limits_on:
-                self._read_balance(now)  # the percent limits need a fresh equity (X2)
-            inputs = self._inputs(decision, quote, now, last_bar=last_bar,
-                                  previous_quote=previous_quote)
-            # Tradability (when on) and then the balance are read only for an entry every
-            # check before them admits.
-            refused = refusal_before_broker_reads(inputs, self.limits)
-            if refused is None and self.limits.tradability_check:
-                inputs = replace(inputs, tradability=self._read_tradability(decision.symbol))
-                refused = refusal_before_buying_power(inputs, self.limits)
+            self.refresh_equity(now)  # the percent limits need a fresh equity (X2)
+            inputs = self._inputs(decision, quote, now)
+            # The balance is read only for an entry every check before it admits.
+            refused = refusal_before_buying_power(inputs, self.limits)
             if refused is None:
                 self._read_balance(now)
                 inputs = replace(inputs, buying_power=self._buying_power())
@@ -528,6 +488,7 @@ class EntryDesk:
                                            window=result.window,
                                            reserved_usd=result.reserved_usd)
                     admission = RecordAdmission.TAKEN
+                    self.taken_ceiling_usd = self.in_force.risk.max_daily_loss_usd
                 except EntryRefused as exc:
                     admission, cause = RecordAdmission.REFUSED, f"{ENGINE_REFUSED}: {exc.cause}"
         elif decision.verdict is Verdict.EXIT:

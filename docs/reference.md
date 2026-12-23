@@ -44,7 +44,6 @@ cause. Each blocks that one entry only; the bot tries again at the next signal.
 | `OWN_ORDER_WORKING` | An order of the bot in this symbol is still working. | Nothing. |
 | `POSITION_LIMIT_REACHED` | The most open positions allowed at once is reached. | Nothing, or raise the limit in the settings. |
 | `WORKING_ENTRY_LIMIT_REACHED` | The most entry orders waiting at once is reached. | Nothing. |
-| `SYMBOL_COOLDOWN` | This symbol just closed at a loss; the bot waits before trying it again. | Nothing. |
 | `DECISION_NOT_ENTER` | The strategy did not say "enter". | Nothing. |
 | `DECISION_NOT_ACTIVE` | The decision came from a strategy that is not the active one. | Check which strategy is active. |
 | `STRATEGY_NOT_EXTENDED` | This strategy may not enter outside the regular session. | Nothing, or allow it in the settings. |
@@ -60,8 +59,6 @@ cause. Each blocks that one entry only; the bot tries again at the next signal.
 | `QUOTE_STALE` | The quote is too old. | Nothing. |
 | `SPREAD_TOO_WIDE` | The gap between bid and ask is wider than allowed. | Nothing. |
 | `PRICE_OUTSIDE_WINDOW` | The current price left the entry price window. | Nothing. |
-| `PRICE_COLLAR_UNKNOWN` | The price collar is on, but the last bar's close or the previous quote it compares the limit with is missing or too old. | Nothing; it waits for fresh prices. |
-| `PRICE_COLLAR_BREACH` | The limit price is too far from the last bar's close or from the previous quote, more than the price collar allows. | Nothing, or review the collar settings. |
 | `QUANTITY_BELOW_ONE` | The size works out to less than one share. | Nothing, or review the risk settings. |
 | `QUANTITY_NOT_WHOLE` | The size is not a whole number of shares. | Report it. |
 | `NOTIONAL_OVER_CAP` | The trade would cost more than the per-trade limit. | Nothing, or raise the limit. |
@@ -78,18 +75,30 @@ cause. Each blocks that one entry only; the bot tries again at the next signal.
 | `BUYING_POWER_SHORT` | There is not enough buying power for the trade. | Nothing, or add funds. |
 | `ENTRY_BUDGET_UNAVAILABLE` | The broker request budget has no room for the entry order. | Nothing. |
 | `STOP_BUDGET_UNAVAILABLE` | There is no request room left for the protective stops, so no entry is allowed. | Nothing. |
-| `TRADABILITY_BUDGET_UNAVAILABLE` | The tradability check is on, but the broker request budget has no room for its two reads. | Nothing. |
-| `TRADABILITY_UNKNOWN` | The tradability check is on, but the broker did not say clearly whether the stock can be traded now (an answer was missing, unknown or not read). | Nothing; if it stays, check that `tickr probe-tradability` has run and the settings match its answers. |
-| `INSTRUMENT_HALTED` | The broker says trading in this stock is halted. | Nothing. |
-| `INSTRUMENT_CLOSE_ONLY` | The broker allows only closing trades in this stock, so no new entry. | Nothing. |
-| `INSTRUMENT_DENIED` | The broker does not allow trading this stock. | Nothing. |
-| `INSTRUMENT_NOT_TRADABLE` | The broker's profile of this stock has a status the settings list as not tradable. | Nothing, or review that list in the settings. |
 | `ENGINE_REFUSED` | The checks passed but the trading engine refused to open the trade; its own text says why. | Read the recorded text. |
+
+### Live trading fence: `tickr.live.dispatch.Refusal`
+
+Only in an environment that needs your authorization: every order passes this fence last, right
+before it is sent. The order was not sent; stops already at the broker stay.
+
+| Code | What it means | You do |
+| --- | --- | --- |
+| `live_off` | Live trading is off, so no new position is opened. | Turn live trading on when you want to. |
+| `entries_stopped` | Live trading is being turned off, or a money limit, the broker key or the authorization changed: nothing new is opened, open positions are still protected and closed. | Confirm live trading again, or leave it. |
+| `authority_changed` | The broker account or key is not the one live trading was turned on for. | Close what is open on the old account in the broker's app; turn live trading on again. |
+| `authority_unknown` | The bot does not know which broker key it runs: the key's state does not read, and live trading was not turned on for this key. | Wait for the key change to finish; if it stays, connect the key again. |
+| `old_sender` | Another bot process took over; this one sends nothing more. | Restart the bot if only one runs. |
+| `exposure_unknown` | There is no broker read new enough to size a protecting or closing order. | Nothing; it reads again. |
+| `over_reconciled_quantity` | The sell would be more than the account holds. | Nothing; if it stays, compare the position in the broker's app. |
+| `not_a_staged_step` | A stop would have been cancelled outside an exit. | Report it. |
+| `not_a_bot_order` | The order to change is not one the bot placed. | Nothing. |
 
 ### Entry fences: `tickr.engine.core.Fence`
 
 A fence blocks all new entries until its condition is gone. It never blocks stops, cancels or exits.
-Most clear by themselves; those marked "You:" need you to look first.
+Every one except `entry-stop` and `stops-refused` clears by itself; while a trade with refused or unfilled orders is still
+open, its fence waits for the trade to close.
 
 | Code | What it means | You do |
 | --- | --- | --- |
@@ -102,24 +111,25 @@ Most clear by themselves; those marked "You:" need you to look first.
 | `unprotected` | A position has no verified stop yet. | Nothing; the bot places the stop. See the `unprotected-position` alert. |
 | `closing` | A closing order is selling a position whose stop was cancelled for it; no new entry until it ends. | Nothing; if it does not fill in time, see the `exit-not-filled` alert. |
 | `over-protected` | More stops are working than shares held. | Nothing; the bot fixes it. |
-| `unprotected-timeout` | A position stayed without a verified stop too long. | You: look in the Webull app. |
-| `stop-rejected` | The broker refused the stop order. | You: see the `stop-rejected` alert. |
-| `exit-refused` | The broker refused a closing order. | You: see the `exit-refused` alert. |
+| `unprotected-timeout` | A position stayed without a verified stop too long; the bot sells it. | Nothing if it sells: clears once the trade is closed. |
+| `stop-rejected` | The broker refused the stop order. | See the `stop-rejected` alert; clears once the trade is closed. |
+| `stops-refused` | The broker refused, or never showed working, the stops of `[orders] stops_refused_trades_limit` trades in a row. | You: check the broker, then run `entry-stop-off` (Resume in the app) or `tickr clear-fence stops-refused`. |
+| `exit-refused` | The broker refused a closing order. | See the `exit-refused` alert: close by hand; clears once the trade is closed. |
 | `cancel-unknown` | A cancel had an unknown outcome. | Nothing; the bot reads the broker. |
-| `cancel-failed` | A cancel failed. | You: look in the Webull app. |
+| `cancel-failed` | A cancel failed. | Look in the Webull app; clears once the order ended. |
 | `cancel-not-sent` | A cancel was held back by the request budget. | Nothing. |
-| `resurrected` | An order the bot thought finished is working again at the broker. | You: look in the Webull app. |
+| `resurrected` | An order the bot thought finished is working again at the broker. | Nothing; clears once its trade is closed. |
 | `foreign-position` | The account holds a position the bot did not open. | Close it or leave it. |
 | `foreign-order` | The account has an open order the bot did not send. | Cancel it or leave it. |
 | `quantity-mismatch` | The account holds more of the bot's symbol than its orders explain. | Sell or explain the extra shares in the Webull app (see "`quantity-mismatch`" in operations). |
 | `shutting-down` | The bot is stopping. | Nothing. |
 | `entry-stop` | You switched entries off. | Run `entry-stop-off` when ready. |
-| `replace-unresolved` | A stop change was sent and its result is not confirmed. | You: look in the Webull app. |
+| `replace-unresolved` | A stop change was sent and its result is not confirmed. | Look in the Webull app; clears once the trade is closed and no unknown sell order works in the symbol. |
 | `stop-held` | There is no stop and no close was sent: an unseen sell order may rest at the broker. | You: look in the Webull app. |
 | `exit-not-filled` | A closing order is still not filled after the allowed time. | You: see the `exit-not-filled` alert. |
 | `market-closed` | A close was due while the market was shut, so no market order was sent; the stop stays. | You: close by hand if you want it closed. |
 | `detail-unreadable` | An order's detail keeps failing to read, so its state is unknown. | Nothing; it clears on the next good read. |
-| `watchdog-started` | The watchdog started the bot early to protect and flatten; no new entry. | You: clear it when ready. |
+| `watchdog-started` | The watchdog started the bot early to protect and flatten; no new entry. | Nothing; clears once no entry works and every position is protected. |
 | `disk-low` | The data disk is nearly full. | Free disk space; see the `disk-low` alert. |
 | `broker-account` | The account chosen in the app is not listed for the broker key (a reset paper account gets a new id, or the key no longer reaches it); the bot trades nothing new. | Choose an account in the app (Settings, broker account); the bot restarts on it. Alert `broker-reads-failing`. |
 | `account-changing` | Another broker account was chosen; the bot asked for its own restart, which applies it. | Nothing: the restart clears it. |
@@ -145,7 +155,8 @@ The bot never trades on a day it cannot prove is a trading day.
 ### Start-up checks: `tickr.runtime.preflight.PreflightCause`
 
 Run before the session. Any failure stops the bot from starting and sends the `preflight-failed`
-alert. See "Preflight checks" in [operations.md](operations.md#preflight-checks).
+alert, except a start refused only by `stopped-by-operator`: that one is reminded of once a trading
+day by `operator-hold`. See "Preflight checks" in [operations.md](operations.md#preflight-checks).
 
 | Code | What it means | You do |
 | --- | --- | --- |
@@ -164,7 +175,7 @@ alert. See "Preflight checks" in [operations.md](operations.md#preflight-checks)
 | `token-dir-open` | The token folder can be read by other users. | Restrict its permissions. |
 | `token-unusable` | The broker token is missing, expired or rejected. | Renew it and confirm it in the Webull app (see the `token-needs-confirmation` alert). |
 | `strategy-refused` | The chosen strategy cannot be loaded or is invalid. | Fix the strategy setting. |
-| `stopped-by-operator` | A stop marker you set is present. | Remove the marker when you want the bot to run. |
+| `stopped-by-operator` | You stopped the bot and have not started it again. No failure alert; `operator-hold` reminds you. | Press Start in the apps, or run `tickr clear-stop`, when you want the bot to run. |
 | `database-other-environment` | The database holds runs of another environment. | Move the old database aside or use another data folder (see [operations.md](operations.md#refused-the-database-holds-runs-of-environment-)). |
 | `database-unreadable` | The database cannot be read. | Restore it from backup. |
 
@@ -252,7 +263,7 @@ risk). **Today** means look before the next session. **Info** means no action is
 | Code | Urgency | What it means and what you do |
 | --- | --- | --- |
 | `unprotected-position` | Now | A position has no stop at the broker. The bot tries to place one. If it stays, open the Webull app and protect or close the position. |
-| `stop-rejected` | Now | The broker refused the protective stop. Entries are blocked. Look in the Webull app and close the position or set a stop by hand. |
+| `stop-rejected` | Now | The broker refused the protective stop. Entries are blocked. Look in the Webull app and close the position or set a stop by hand. If the text says it happened on several trades in a row (fence `stops-refused`), there is nothing to close: check the broker, then run `entry-stop-off` (Resume in the app). |
 | `exit-refused` | Now | The broker refused a closing order; the stop is back in place. Look in the Webull app and close by hand if needed. |
 | `unknown-order-status` | Now | An order's outcome is unknown; the bot never resends. See [operations.md](operations.md#unknown-order-status-on-a-closing-order-or-stop). |
 | `foreign-exposure` | Today | A position or order the bot did not create is in the account. Entries are blocked in that symbol. Close or cancel it, or leave it. |
@@ -272,6 +283,7 @@ risk). **Today** means look before the next session. **Info** means no action is
 | `bot-down-with-open-trade` | Now | The bot is not running during the session while a trade is open. See [operations.md](operations.md#bot-down-with-open-trade). |
 | `bot-down` | Today | The bot is not running (or is hung) without a clean stop. See [operations.md](operations.md#bot-down). |
 | `disk-low` | Today | The data disk is nearly full. See [operations.md](operations.md#disk-low). |
+| `operator-hold` | Info | Your stop of the bot, your pause of new entries, or the bot's own block `stops-refused`, is still in force. For the block, check the broker first. Press Start or resume entries when you want to trade again. See [operations.md](operations.md#operator-hold). |
 | `watchdog-restarted-bot` | Info | Near the close the watchdog started the bot so it would flatten. See [operations.md](operations.md#one-restart-a-day-watchdog-restarted-bot). |
 | `watchdog-restart-refused` | Today | The watchdog wanted to restart the bot but may not (stop marker, unreadable record, unknown day). Start it by hand if you want it to flatten. See [Watchdog](operations.md#watchdog). |
 | `watchdog-restart-failed` | Now | The restart failed or the account is still not flat. The loudest alert: act by hand now in the Webull app. See [Watchdog](operations.md#watchdog). |
@@ -283,6 +295,6 @@ risk). **Today** means look before the next session. **Info** means no action is
 | `remote-auth-blocked` | Today | The API's remote port refuses an address (or, with a full table, every new address) after too many failed token or pairing-code checks. Nothing to do: the limit holds, and your signed-in devices keep working from that address. If the device that failed is yours, wait the time in the alert, then sign in or pair it again. Several addresses blocked within one watchdog check come as one message with a count; the rest are in `data/alerts.jsonl` and api.log. Always sent on every channel: it cannot be switched off. See [api.md](api.md#failed-authentication-limit). |
 | `api-credentials-unexpected` | Today | The API holds a credential variable it must not have. See [deploy-server.md](deploy-server.md#the-api-holds-no-webull-credential). |
 | `protection-change-ignored` | Today | The bot saw a settings file change while running and did not adopt it (a looser value, an invalid file, or a change of a non-protection setting). The protection in force stays as it is; the file is read again at the next start, so check it now if you did not expect the change. |
-| `risk-command-used` | Today | A paired device (or the local port) turned entries back on or started the bot. If you did not do this, revoke that device. Always sent on every channel: it cannot be switched off. See [operations.md](operations.md#risk-command-used). |
+| `risk-command-used` | Today | A paired device (or the local port) turned entries back on or started the bot, or the site's page changed a broker key. If you did not do this, revoke that device. Always sent on every channel: it cannot be switched off. See [operations.md](operations.md#risk-command-used). |
 | `auth-authority` | Today | The API's standing with tickr-auth's authority changed: tickr.bot sign-ins are refused (not set up, unreadable, distrusted, stale, or some accounts blocked) or reconciled again. Only while auth sync is on. Always sent on every channel: it cannot be switched off. See [operations.md](operations.md#auth-authority). |
 | `device-session` | Today | A device signed in with tickr.bot, signed out, or was signed out by the bot (a used refresh token came back, or its sign-in expired), or a copy of its refresh token was refused because it came without the device's key. If you did not sign in, or a copy is in use, revoke that device. Always sent on every channel: it cannot be switched off. See [operations.md](operations.md#device-session). |

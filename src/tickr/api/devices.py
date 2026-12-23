@@ -42,6 +42,7 @@ NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$")
 HEX_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # a SHA-256 hex digest
 FAMILY = re.compile(r"^[0-9a-f]{32}$")  # a refresh-token family id: 16 random bytes, hex
 STEP_UP_KEY = "step_up_key"  # optional session field (api/stepup.py)
+STEP_UP_ATTESTED = "step_up_attested"  # optional, true only, beside it (api/attest.py)
 REFRESH_KEY = "refresh_key"  # optional session field (api/dpop.py)
 # Optional session field: what the device said about itself when it signed in (`About`). A
 # session written before it existed has none and lists as an unknown device.
@@ -87,6 +88,7 @@ class Session:
     client: str | None = None
     security_version: int | None = None
     about: About | None = None  # display only; never decides access
+    step_up_attested: bool = False  # Apple attested our app on a real device sent `step_up_key`
     # base64 of the public key the refresh token is bound to (api/dpop.py); a public key, not a
     # secret. The token is then not replaced at a refresh. None: unbound, replaced at each one.
     refresh_key: str | None = None
@@ -185,7 +187,7 @@ def _row(d: Device) -> dict[str, object]:
     }
     if d.session is not None:
         s = d.session
-        session: dict[str, str] = {
+        session: dict[str, object] = {
             "family": s.family,
             "refresh_sha256": s.refresh_sha256,
             "access_expires_at": contract.format_time(s.access_expires_at),
@@ -194,6 +196,8 @@ def _row(d: Device) -> dict[str, object]:
         }
         if s.step_up_key is not None:
             session[STEP_UP_KEY] = s.step_up_key
+        if s.step_up_attested:
+            session[STEP_UP_ATTESTED] = True
         if s.refresh_key is not None:
             session[REFRESH_KEY] = s.refresh_key
         if s.account is not None:
@@ -218,7 +222,8 @@ def _about(raw: object) -> About:
 
 
 def _session(raw: object) -> Session:
-    if not isinstance(raw, dict) or set(raw) - {STEP_UP_KEY, REFRESH_KEY, ABOUT} not in (
+    if not isinstance(raw, dict) or set(raw) - {STEP_UP_KEY, STEP_UP_ATTESTED, REFRESH_KEY, ABOUT
+                                                } not in (
             SESSION_FIELDS, SESSION_FIELDS | BINDING):
         raise ValueError("session fields")
     account, client, version = raw.get("account"), raw.get("client"), raw.get("security_version")
@@ -226,11 +231,18 @@ def _session(raw: object) -> Session:
                              or not isinstance(client, str) or not client
                              or type(version) is not int or version < 0):
         raise ValueError("session binding")
-    for field in (STEP_UP_KEY, REFRESH_KEY):
-        if field in raw:
-            if not isinstance(raw[field], str):
-                raise ValueError(field)
-            stepup.parse_key(raw[field])  # BadStepUpKey is a ValueError
+    key = raw.get(STEP_UP_KEY)
+    if key is not None and not isinstance(key, str):
+        raise ValueError("step_up_key")
+    if key is not None:
+        stepup.parse_key(key)  # BadStepUpKey is a ValueError
+    if STEP_UP_ATTESTED in raw and (key is None or raw[STEP_UP_ATTESTED] is not True):
+        raise ValueError("step_up_attested")
+    bound_to = raw.get(REFRESH_KEY)
+    if REFRESH_KEY in raw:
+        if not isinstance(bound_to, str):
+            raise ValueError("refresh_key")
+        stepup.parse_key(bound_to)
     family, refresh = raw["family"], raw["refresh_sha256"]
     if not isinstance(family, str) or not FAMILY.match(family):
         raise ValueError("family")
@@ -238,9 +250,9 @@ def _session(raw: object) -> Session:
         raise ValueError("refresh_sha256")
     return Session(family, refresh, contract.parse_time(raw["access_expires_at"]),
                    contract.parse_time(raw["refresh_expires_at"]),
-                   contract.parse_time(raw["expires_at"]), raw.get(STEP_UP_KEY), account,
-                   client, version, _about(raw[ABOUT]) if ABOUT in raw else None,
-                   raw.get(REFRESH_KEY))
+                   contract.parse_time(raw["expires_at"]), key, account, client, version,
+                   _about(raw[ABOUT]) if ABOUT in raw else None, STEP_UP_ATTESTED in raw,
+                   bound_to)
 
 
 def parse(text: str) -> tuple[Device, ...]:

@@ -46,7 +46,7 @@ from tickr.api.reasons import UNRECOGNIZED as UNRECOGNIZED_CODE
 from tickr.data.base import ScreenerKind
 from tickr.replay.engine import ExitReason
 from tickr.research.records import Admission, DecisionRecord
-from tickr.risk.causes import ENGINE_REFUSED, AdmissionCause
+from tickr.risk.causes import ENGINE_REFUSED, SYMBOL_COOLDOWN, AdmissionCause
 from tickr.risk.ticks import round_to_tick
 from tickr.settings_schema import Applies as SettingApplies
 from tickr.settings_schema import Cause as SettingCause
@@ -54,7 +54,7 @@ from tickr.settings_schema import Compare as SettingCompare
 from tickr.settings_schema import Kind as SettingKind
 from tickr.settings_schema import Loosens as SettingLoosens
 from tickr.settings_schema import Unit as SettingUnit
-from tickr.strategy.base import Check, Decision, Role, Verdict
+from tickr.strategy.base import MODEL_STRATEGY, Check, Decision, Role, Verdict
 
 API_VERSION = 1
 STATUS_SCHEMA_VERSION = 1
@@ -67,6 +67,7 @@ BROKER_ACCOUNTS_SCHEMA_VERSION = 1
 
 INBOX = "inbox"
 PROCESSED = "processed"
+WITHDRAWN = "withdrawn"  # beside the inbox: taken out of it before the bot read them
 
 DECIMAL_PATTERN = r"^-?[0-9]+(\.[0-9]+)?$"
 TIME_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$"
@@ -190,7 +191,7 @@ class CommandKind(StrEnum):
     CANCEL_OWN_ORDERS = "cancel-own-orders"
     FLATTEN = "flatten"
     STOP_BOT = "stop-bot"  # graceful stop, only when flat; start refused until cleared
-    EMERGENCY = "emergency"  # entry-stop on, then cancel own orders, then flatten all
+    EMERGENCY = "emergency"  # the apps' Close all: cancel own orders, then flatten all
     # Turn trading on for a real-money environment's active key generation (broker-v1
     # `live_ready`). Queued only after a one-use challenge signed by the device's step-up key.
     LIVE_ON = "live-on"
@@ -285,14 +286,13 @@ def strategy_name(strategy: StrategyId) -> StrategyName:
 
 class DeciderKind(StrEnum):
     STRATEGY = "strategy"  # a hand-written strategy module (strategies/<folder>)
-    MODEL = "model"  # a trained model bundle (backlog R26); not sent before the model decides
+    MODEL = "model"  # the trained model (a record tagged MODEL_STRATEGY)
 
 
 @dataclass(frozen=True)
 class DeciderV1:
-    """Who made a decision: its kind, name and version (docs/api.md, "Decider"). Today every
-    decision is a strategy's, so it is the strategy identity next to it; a model decider will be
-    recorded with the decision when the model decides, never inferred."""
+    """Who made a decision: its kind, name and version (docs/api.md, "Decider"), from the strategy
+    identity recorded with it: the model's decisions carry MODEL_STRATEGY as their name."""
 
     kind: DeciderKind
     name: str
@@ -303,7 +303,8 @@ def strategy_decider(name: str | None, version: str | None) -> DeciderV1 | None:
     """The decider of a strategy-tagged record; null when the record names no strategy."""
     if name is None or version is None:
         return None
-    return DeciderV1(DeciderKind.STRATEGY, name, version)
+    kind = DeciderKind.MODEL if name == MODEL_STRATEGY else DeciderKind.STRATEGY
+    return DeciderV1(kind, name, version)
 
 
 def _decider_of_id(document: Any) -> DeciderV1 | None:
@@ -704,6 +705,16 @@ class AccountOrder:
 
 
 @dataclass(frozen=True)
+class LimitAmounts:
+    """The dollar limits a new entry meets now: each the smaller of its USD setting and its
+    percent of the equity when that percent is on (`risk.*_percent`, 0 = off)."""
+
+    planned_loss_usd: Decimal
+    position_notional_cap_usd: Decimal
+    max_daily_loss_usd: Decimal
+
+
+@dataclass(frozen=True)
 class AccountV1:
     """What the bot's latest successful broker read of positions and open orders showed, and
     whether it agreed with the bot's records. Written by the bot, never by the API; no
@@ -732,6 +743,9 @@ class AccountV1:
     # Today's fills from the broker's order history, read with the balance; empty until read.
     fills_read_at: datetime | None = _added_later(None)
     fills: tuple[AccountFill, ...] = _added_later(())
+    # Added after v1 shipped: the dollar limits in force; null while a percent limit is on and
+    # no equity has been read, and from an older bot.
+    limits_in_force: LimitAmounts | None = _added_later(None)
     schema_version: int = _const(ACCOUNT_SCHEMA_VERSION)
 
 
@@ -966,6 +980,9 @@ class SessionV1:
     # one this device cannot turn live trading on. Added after v1 shipped; false from an older
     # API, which registers none.
     step_up_key: bool = _added_later(False)
+    # Whether Apple attested that key (`step_up_attestation` of the sign-in): without it the
+    # device cannot turn live trading on while `[api] step_up_attested_only` is set.
+    step_up_attested: bool = _added_later(False)
     # Whether `refresh_token` is bound to the key this device proved at sign-in (api/dpop.py):
     # it then stays the same at every refresh, each of which needs a proof by that key, and a
     # refresh whose answer was lost may be asked again. Added after v1 shipped; false from an
@@ -1000,7 +1017,8 @@ class BrokerKeyState(StrEnum):
 
 
 class BrokerChangeKind(StrEnum):
-    REPLACE = "replace"  # a checked new key waits to take the active key's place
+    # a checked new key waits to take the active key's place; the first key, with none active
+    REPLACE = "replace"
     REMOVE_WHEN_FLAT = "remove_when_flat"  # removed once no position, order or unknown is left
     REMOVE_NOW = "remove_now"  # local use stopped at once; removal is being completed
 
@@ -1010,6 +1028,10 @@ class BrokerChangeState(StrEnum):
     RESTART_PENDING = "restart_pending"  # committed; the bot adopts it at its next start
     APPLYING = "applying"  # the bot is confirming the new generation
     REFUSED = "refused"  # the change failed; the active key is unchanged; `cause` says why
+
+
+# In front of the last characters of an account number; alone while the number is unknown.
+ACCOUNT_MASK = "\u2022\u2022\u2022\u2022"
 
 
 @dataclass(frozen=True)
@@ -1036,7 +1058,7 @@ class BrokerKeyV1:
 class BrokerChangeV1:
     """A change waiting on an environment's key, kept apart from the active key that still
     trades until the change completes. `key_last4` and `account_label` are the new key's for a
-    replacement, null for a removal."""
+    replacement (null while it is not stored yet), null for a removal."""
 
     kind: BrokerChangeKind
     state: BrokerChangeState
@@ -1046,6 +1068,24 @@ class BrokerChangeV1:
     cause: str | None
 
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
+
+
+class LiveState(StrEnum):
+    """Live trading of one environment (docs/live-control.md)."""
+
+    OFF = "off"
+    STARTING = "starting"  # turned on; the bot moves there once no paper trade is open
+    ON = "on"
+    LIMITS_CHANGED = "limits_changed"  # buys nothing until the changed limits are confirmed
+    TURNING_OFF = "turning_off"  # buys nothing; open trades end by the normal rules
+
+
+class LiveConfirms(StrEnum):
+    """What a live trading confirmation is for."""
+
+    LIVE_ON = "live_on"
+    LIMITS = "limits"  # changed limits, which stopped new trades
+    NEXT_LIMITS = "next_limits"  # the next trading day's, while live trading is on
 
 
 @dataclass(frozen=True)
@@ -1061,6 +1101,108 @@ class BrokerEnvironmentV1:
     change: BrokerChangeV1 | None
     live_ready: bool | None
     live_on: bool | None
+    # Where the live trading switch stands; null where it cannot be turned on at all, and from an
+    # older API. `live_on` is true only for `on` and `limits_changed`.
+    live_state: LiveState | None = _added_later(None)
+    # A changed money limit waits for the owner's Face ID or Touch ID (POST /live-trading/intent):
+    # now (`limits_changed`), or the one the next trading day starts with, while it is `on`.
+    limits_to_confirm: bool = _added_later(False)
+
+
+@dataclass(frozen=True)
+class LiveLimitsV1:
+    """The money limits a live trading confirmation covers, for the screen that asks for it."""
+
+    max_daily_loss_usd: Decimal
+    position_notional_cap_usd: Decimal
+    max_open_positions: int
+
+
+@dataclass(frozen=True)
+class LiveIntentV1:
+    """POST /live-trading/intent: what the owner is about to confirm. The app signs the UTF-8
+    bytes of `message` as they are with its step-up key (ECDSA P-256 SHA-256, DER, base64) and
+    sends the signature with `intent_id` before `expires_at`. A newer intent replaces it."""
+
+    environment: str
+    intent_id: str
+    confirms: LiveConfirms
+    message: str
+    limits: LiveLimitsV1
+    next_limits: LiveLimitsV1 | None  # the next trading day's, when a saved change waits for it
+    next_from: datetime | None  # when that day starts; null without `next_limits` or not known
+    # Settings keys of the money limits that differ from the confirmed ones, with `next_limits` from
+    # today's; empty when turning on, or when it is not known.
+    changed: tuple[str, ...]
+    expires_at: datetime
+    api_version: int = _const(API_VERSION)
+
+
+class BrokerKeyAttemptState(StrEnum):
+    """How far the check of an entered key is (broker/enrollment.py AttemptState)."""
+
+    PENDING = "pending"  # the broker is asked; the owner approves the key in the broker's app
+    VALID = "valid"  # approved: `choices` holds the accounts to choose from
+    REFUSED = "refused"  # `cause` says why
+    EXPIRED = "expired"
+    SUPERSEDED = "superseded"  # a newer request took its place
+    SELECTED = "selected"  # an account was chosen; `generation` and `pending` say what became of it
+
+
+class BrokerKeyCause(StrEnum):
+    """Why a key change was refused, for the page's own words; `text` is the fallback."""
+
+    KEY_REFUSED = "key_refused"  # the broker does not accept the key
+    KEY_MALFORMED = "key_malformed"
+    NO_ACCOUNT = "no_account"  # the key reaches no account the bot can trade
+    NOT_APPROVED = "not_approved"  # not approved in the broker's app in time
+    NOT_CHOSEN = "not_chosen"  # no account was chosen in time
+    REPLACED = "replaced"  # a newer request took its place
+    BROKER_SILENT = "broker_silent"  # the broker did not answer; the same key may be tried again
+    KEY_CHANGED = "key_changed"  # the connected key is not the one the page showed
+    CHANGE_UNDER_WAY = "change_under_way"
+    CONFIRM_AGAIN = "confirm_again"  # the passkey confirmation expired, was used or does not fit
+    OTHER = "other"
+
+
+@dataclass(frozen=True)
+class BrokerKeyCauseV1:
+    code: BrokerKeyCause
+    text: str
+
+
+@dataclass(frozen=True)
+class BrokerKeyChoiceV1:
+    """An account of a checked key. `handle` works once, `label` holds the masked number."""
+
+    handle: str
+    label: str
+
+
+@dataclass(frozen=True)
+class BrokerKeyAttemptV1:
+    """The check of the latest entered key. `deadline`: when the state it is in ends by itself."""
+
+    attempt_id: str
+    state: BrokerKeyAttemptState
+    key_last4: str
+    cause: BrokerKeyCauseV1 | None
+    deadline: datetime
+    choices: tuple[BrokerKeyChoiceV1, ...]
+
+
+@dataclass(frozen=True)
+class BrokerKeyAnswerV1:
+    """POST /broker/key (the site's page, live socket only): the credentials worker's answer.
+    `refused`: nothing was done, and why. Otherwise `create` answers `attempt`; `read` answers
+    `attempt`, `generation` (the connected key's) and `pending` (the change under way), each null
+    when there is none; `select` answers the new `generation`; `remove` answers all null."""
+
+    refused: BrokerKeyCauseV1 | None
+    attempt: BrokerKeyAttemptV1 | None
+    generation: int | None
+    pending: BrokerChangeKind | None
+    api_version: int = _const(API_VERSION)
 
 
 @dataclass(frozen=True)
@@ -1068,6 +1210,10 @@ class BrokerV1:
     """GET /broker: the owner's broker keys per environment."""
 
     environments: tuple[BrokerEnvironmentV1, ...]
+    # The tickr.bot account id the asking device signed in with, added by the API: the site's page
+    # seals a key for it (docs/broker-keys.md, "The envelope"). Null for a device with no such
+    # sign-in and in the bot's own file. Added after v1 shipped.
+    owner: str | None = _added_later(None)
     api_version: int = _const(API_VERSION)
 
 
@@ -1803,11 +1949,14 @@ class SettingsV1:
     quotes_poll_seconds: Decimal | None = _added_later(None)
     # Seconds after which the bot refuses a command as expired ([api] command_max_age_seconds):
     # how long the apps keep the Idempotency-Key of a send whose answer was lost, since a command
-    # queued under it can no longer run after that. Added after v1 shipped (2026-11-25); null
+    # queued under it can no longer run after that. The commands of `HELD_KINDS` (entry-stop on,
+    # stop-bot) can still run after it; the apps drop their key at the same age, because a second
+    # copy only asks for the same hold again. Added after v1 shipped (2026-11-25); null
     # from an older API, and then the apps keep no key.
     command_max_age_seconds: Decimal | None = _added_later(None)
-    # Who decides entries: the active strategy's name and version from its strategy.toml, as the
-    # API read it at its start; null with `decider_cause` (a code) when that file cannot be read.
+    # Who decides entries: the model and its bundles while `[model] enabled`, else the active
+    # strategy's name and version from its strategy.toml, as the API read it at its start; null
+    # with `decider_cause` (a code) when that file cannot be read.
     # Added after v1 shipped (2026-11-25); null from an older API.
     decider: DeciderV1 | None = _added_later(None)
     decider_cause: str | None = _added_later(None)
@@ -1945,7 +2094,8 @@ class DayEventKind(StrEnum):
     ORDER_REFUSED = "order-refused"  # an order was not created or was rejected: symbol, leg,
     # cause (the broker's or our own code)
     STOP_PLACED = "stop-placed"  # the broker took a stop order: symbol, quantity, stop_price
-    STOP_MOVED = "stop-moved"  # a stop replace was confirmed: symbol, stop_price
+    STOP_MOVED = "stop-moved"  # a stop replace was confirmed, or the bot raised the stop it
+    # watches itself (once per trade and minute, the minute's last raise): symbol, stop_price
     EXIT_REQUESTED = "exit-requested"  # the bot asked to close a trade: symbol, cause
     TRADE_CLOSED = "trade-closed"  # a trade ended: symbol, cause (exit reason)
     FENCE_SET = "fence-set"  # new entries blocked: subject (the fence), symbol when one, cause.
@@ -2260,75 +2410,6 @@ class TrainingV1:
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
 
 
-class RestartOutcome(StrEnum):
-    STARTED = "started"  # the bot job was started
-    FAILED = "failed"  # the start command failed: `cause`
-    REFUSED = "refused"  # the watchdog would not start it (an operator stop ...): `cause`
-
-
-@dataclass(frozen=True)
-class WatchdogRestartV1:
-    """One watchdog restart attempt from its journal. `early`: the restart for an entry resting
-    while the bot was down (before the flatten restart time); `open_trades` as the database
-    showed them, null on a refusal."""
-
-    at: datetime
-    outcome: RestartOutcome
-    early: bool
-    open_trades: int | None
-    cause: str | None
-
-    cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
-
-
-@dataclass(frozen=True)
-class WatchdogV1:
-    """The watchdog launchd job, from its journal ([runtime] watchdog_journal_file).
-    `started_day`: the New York date of its latest start; `last_check_*`: its latest broker
-    check (after the flatten time): whether the read worked and found nothing open.
-    `restarts`: newest first, at most [api] system_restart_rows of `restart_count`. `cause` when
-    the journal cannot be read (everything else is then null or empty)."""
-
-    started_day: date | None
-    last_check_at: datetime | None
-    last_check_read: bool | None
-    last_check_flat: bool | None
-    restarts: tuple[WatchdogRestartV1, ...]
-    restart_count: int
-    cause: str | None
-
-    cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
-
-
-class SleepState(StrEnum):
-    HELD = "held"  # a caffeinate no-sleep assertion is held
-    NOT_HELD = "not_held"
-    UNKNOWN = "unknown"  # the check could not run: `cause`
-
-
-@dataclass(frozen=True)
-class SleepV1:
-    """The Mac's no-sleep hold: the bot and watchdog jobs each run caffeinate beside them.
-    `holds`: caffeinate processes holding one, null when unknown."""
-
-    state: SleepState
-    holds: int | None
-    cause: str | None
-
-    cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
-
-
-@dataclass(frozen=True)
-class HostV1:
-    """Services of the machine the bot runs on, apart from the portable bot ([api]
-    system_services). `kind` "mac": launchd's watchdog job and caffeinate. Another machine kind
-    would be another key set, so clients show this block only for a kind they know."""
-
-    kind: str
-    watchdog: WatchdogV1
-    sleep: SleepV1
-
-
 class ModelState(StrEnum):
     OFF = "off"  # [model] enabled = false: nothing is loaded, the strategy decides
     NOT_LOADED = "not_loaded"  # enabled, no bundle loaded yet (sent once the bot records loads)
@@ -2354,10 +2435,9 @@ class ModelV1:
 
 @dataclass(frozen=True)
 class SystemV1:
-    """GET /system: the System card. Portable parts first (the broker and stream links, the latest
-    preflight, model training), then `host` with the machine's own services, null with
-    `host_cause` on a machine without them. Each part null with its cause when its source is
-    missing or unreadable. `bot_state` and `status_stale` as in GET /jobs."""
+    """GET /system: the System card: the broker and stream links, the latest preflight, model
+    training. Each part null with its cause when its source is missing or unreadable. `bot_state`
+    and `status_stale` as in GET /jobs."""
 
     served_at: datetime
     bot_state: BotState | None
@@ -2367,7 +2447,7 @@ class SystemV1:
     morning_check_cause: str | None
     training: TrainingV1 | None
     training_cause: str | None
-    host: HostV1 | None
+    host: None  # no machine services are reported; the key stays for apps that require it
     host_cause: str | None
     api_version: int = _const(API_VERSION)
     # The trained model's switch and state. Added after v1 shipped (2026-11-25); null from an
@@ -2958,11 +3038,13 @@ class ObserversV1:
     api_version: int = _const(API_VERSION)
 
 
-# The recorded cause code of a refused ENTER: every admission cause, the engine's refusal after
-# admission, and UNKNOWN for a recorded cause the API cannot read exactly.
+# The recorded cause code of a refused ENTER: every admission cause, the pause after a loss of
+# past days, the engine's refusal after admission, and UNKNOWN for a recorded cause the API
+# cannot read exactly.
 UNKNOWN_CAUSE = "UNKNOWN"
 RefusalCode = StrEnum("RefusalCode", [(c.value, c.value) for c in AdmissionCause]
-                      + [(ENGINE_REFUSED, ENGINE_REFUSED), (UNKNOWN_CAUSE, UNKNOWN_CAUSE)])
+                      + [(SYMBOL_COOLDOWN, SYMBOL_COOLDOWN), (ENGINE_REFUSED, ENGINE_REFUSED),
+                         (UNKNOWN_CAUSE, UNKNOWN_CAUSE)])
 
 
 @dataclass(frozen=True)
@@ -3106,9 +3188,10 @@ def _version_order(version: str) -> tuple[bool, int, str]:
 
 _SKIPPED = (Admission.REFUSED, Admission.NOT_EVALUATED)
 
-# Recorded details that carry times (risk/admission.py); each time is an ISO-8601 text with an
-# offset. A detail of any other code is shown as recorded, unless it holds such a time: then the
-# cause is UNKNOWN (a new detail shape is read on purpose, never by accident).
+# Recorded details that carry times (risk/admission.py, and the pause after a loss of past
+# days); each time is an ISO-8601 text with an offset. A detail of any other code is shown as
+# recorded, unless it holds such a time: then the cause is UNKNOWN (a new detail shape is read on
+# purpose, never by accident).
 _COOLDOWN = re.compile(r"(?P<symbol>\S+) closed at a loss at (?P<since>\S+); "
                        r"no entry before (?P<until>\S+)")
 _AFTER_LAST_ENTRY = re.compile(r"last entry was (?P<since>\S+)")
@@ -3139,7 +3222,7 @@ def refusal_of(cause: str | None) -> RefusalV1 | None:
         return unknown
     code = RefusalCode(code_text)
     since = until = None
-    if code_text == AdmissionCause.SYMBOL_COOLDOWN:
+    if code_text == SYMBOL_COOLDOWN:
         match = _COOLDOWN.fullmatch(detail)
         if match is None:
             return unknown
@@ -4020,6 +4103,8 @@ SCHEMA_TYPES: dict[str, type] = {
     "onboarding-v1": OnboardingV1,
     "command-challenge-v1": CommandChallengeV1,
     "broker-v1": BrokerV1,
+    "live-intent-v1": LiveIntentV1,
+    "broker-key-answer-v1": BrokerKeyAnswerV1,
     "pending-commands-v1": PendingCommandsV1,
     "error-v1": ErrorV1,
     "days-v1": DaysV1,
@@ -4165,6 +4250,10 @@ def _decode(where: str, raw: Any, hint: Any, meta: Any = None) -> Any:
         if not isinstance(raw, bool):
             raise ContractError(f"{where}: expected true/false, got {raw!r}")
         return raw
+    if hint is type(None):
+        if raw is not None:
+            raise ContractError(f"{where}: expected null, got {raw!r}")
+        return None
     if hint is int:
         if isinstance(raw, bool) or not isinstance(raw, int):
             raise ContractError(f"{where}: expected an integer, got {raw!r}")
@@ -4281,6 +4370,8 @@ def _schema(hint: Any, meta: Any = None) -> dict[str, Any]:
     if meta is not None and "const" in meta:
         kind = "string" if isinstance(meta["const"], str) else "integer"
         return {"type": kind, "const": meta["const"]}
+    if hint is type(None):  # a retired key kept for the apps
+        return {"type": "null"}
     if hint is bool:
         return {"type": "boolean"}
     if hint is int:
@@ -4507,25 +4598,43 @@ def write_command(inbox: Path | str, command: CommandV1) -> Path:
 
 @dataclass(frozen=True)
 class InboxItem:
-    """One file in the inbox: a command to act on, or a refusal (bad file, expired, future)."""
+    """One file in the inbox: a command to act on (no refusal), or a refusal (bad file, expired,
+    future). A refusal with its command (superseded, withdrawn) is recorded as that command's
+    outcome."""
 
     path: Path
     command: CommandV1 | None
     refusal: str | None
+    # Why a command of `HELD_KINDS` would have been refused as too old; None when it is in time.
+    late: str | None = None
+
+
+# Commands that only hold trading back. They never expire: one sent while the bot was down or
+# restarting still takes effect when the bot next reads its inbox, so a pause or a stop is never
+# lost. Everything else is refused past its age, `entry-stop` off included.
+HELD_KINDS = frozenset({CommandKind.ENTRY_STOP_ON, CommandKind.STOP_BOT})
+COMMAND_SUPERSEDED = "superseded by a later entry-stop off"
+COMMAND_WITHDRAWN = "withdrawn before the bot read it: starts were allowed again"
 
 
 def read_commands(inbox: Path | str, now: datetime, max_age_seconds: Decimal) -> list[InboxItem]:
-    """Read every command file in the inbox, oldest request first; refusals come first.
+    """Read every command file in the inbox, oldest request first; refusals come first, and
+    also the commands `withdraw_stops` took out of it, as refusals with their command.
 
     The bot's contract for each item: journal it (command_id, kind, outcome or refusal) in one
-    transaction, act on it if it has a command, then `retire_command`. After a crash a retired-less
+    transaction, act on it if it has no refusal, then `retire_command`. After a crash a retired-less
     file is read again: a command_id already in the journal must be retired without acting.
+    A command of `HELD_KINDS` past its age is still returned, with `late` saying so, except an
+    entry-stop on that an expired entry-stop off requested later ends: neither is executed. Those
+    come before the off's refusal, so a crash between the two never leaves the on alone.
     """
     inbox = Path(inbox)
+    withdrawn = _withdrawn_commands(inbox)
     if not inbox.is_dir():
-        return []
+        return withdrawn
     refused: list[InboxItem] = []
     valid: list[InboxItem] = []
+    resumed: list[tuple[datetime, str]] = []  # the expired entry-stop offs
     for path in sorted(inbox.iterdir()):
         if not _COMMAND_FILE.match(path.name):
             continue  # temp files and anything else are not commands
@@ -4542,12 +4651,51 @@ def read_commands(inbox: Path | str, now: datetime, max_age_seconds: Decimal) ->
         elif age < 0:
             refused.append(InboxItem(path, None, f"requested {-age} s in the future"))
         elif age > max_age_seconds:
-            refused.append(InboxItem(
-                path, None, f"expired: requested {age} s ago (limit {max_age_seconds} s)"))
+            expired = f"expired: requested {age} s ago (limit {max_age_seconds} s)"
+            if command.kind in HELD_KINDS:
+                valid.append(InboxItem(path, command, None, late=expired))
+            else:
+                refused.append(InboxItem(path, None, expired))
+                if command.kind is CommandKind.ENTRY_STOP_OFF:
+                    resumed.append((command.requested_at, command.command_id))
         else:
             valid.append(InboxItem(path, command, None))
     valid.sort(key=lambda item: (item.command.requested_at, item.command.command_id))
-    return refused + valid
+    superseded = [item for item in valid
+                  if item.late is not None and item.command.kind is CommandKind.ENTRY_STOP_ON
+                  and any(off > (item.command.requested_at, item.command.command_id)
+                          for off in resumed)]
+    return (withdrawn
+            + [InboxItem(item.path, item.command, COMMAND_SUPERSEDED) for item in superseded]
+            + refused + [item for item in valid if item not in superseded])
+
+
+def withdraw_stops(inbox: Path | str) -> list[str]:
+    """Move every stop-bot still waiting in the inbox to `WITHDRAWN` beside it; their command
+    ids. The bot records each as refused when it next reads its inbox."""
+    inbox = Path(inbox)
+    target = inbox.parent / WITHDRAWN
+    moved: list[str] = []
+    for command in pending_commands(inbox):
+        if command.kind is not CommandKind.STOP_BOT:
+            continue
+        target.mkdir(parents=True, exist_ok=True)
+        name = f"{command.command_id}.json"
+        try:
+            os.replace(inbox / name, target / name)
+        except FileNotFoundError:
+            continue  # read by the bot meanwhile
+        moved.append(command.command_id)
+    if moved:
+        fsync_dir(target)
+        fsync_dir(inbox)
+    return moved
+
+
+def _withdrawn_commands(inbox: Path) -> list[InboxItem]:
+    folder = inbox.parent / WITHDRAWN
+    return [InboxItem(folder / f"{command.command_id}.json", command, COMMAND_WITHDRAWN)
+            for command in pending_commands(folder)]
 
 
 def pending_commands(inbox: Path | str) -> list[CommandV1]:

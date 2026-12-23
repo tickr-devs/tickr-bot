@@ -348,6 +348,23 @@ def test_a_remainder_is_sized_with_the_budget_of_its_own_minute(tmp_path, monkey
 
 
 @pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
+def test_the_strategy_is_sized_and_budgeted_by_the_percent_limits(tmp_path):
+    rig = Rig(tmp_path)
+    equity = FUNDS.net_liquidation
+    percent = D("0.001")  # of a large test account: under every USD limit
+    rig.evaluator.desk.adopt(replace(CFG.risk, planned_loss_percent=percent,
+                                     max_daily_loss_percent=percent), None)
+    rig.symbol("ABC")
+    rig.strategy.verdicts["ABC"] = Verdict.WATCH
+    rig.evaluator.tick(Market(["ABC"]))
+    (seen,) = rig.strategy.seen
+    assert seen.sizing.planned_loss_usd == equity * percent / 100 < CFG.risk.planned_loss_usd
+    assert seen.loss_budget_usd == equity * percent / 100
+    assert seen.sizing.notional_cap_usd == CFG.risk.position_notional_cap_usd
+    assert rig.broker.balance_reads == 1
+
+
+@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
 def test_a_remainder_freed_after_the_next_bar_still_uses_its_own_bar(tmp_path):
     rig = breakout(tmp_path)
     protect(rig)
@@ -1071,68 +1088,6 @@ def test_a_candidate_bug_never_skips_the_positions_minute(tmp_path):
     assert [c.symbol for c in rig.strategy.seen] == ["WAT", "WAT", "CAN"]
 
 
-def _collared(rig: Rig, bar: str = "0", quote: str = "0") -> None:
-    desk = rig.evaluator.desk
-    desk.limits = replace(desk.limits, collar_bar_ratio=D(bar), collar_quote_ratio=D(quote))
-
-
-@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
-def test_the_collar_gets_the_decision_bar_and_the_quote_before_the_current_one(tmp_path):
-    """SYNTHETIC bars (every close 10) and quotes: the decision bar is the 09:34 bar and the
-    previous quote is the one the newest replaced in the stream inbox."""
-    rig = Rig(tmp_path)
-    rig.inbox.on_quote(Quote("ABC", D("9.00"), D("9.01"), D(100), D(100),
-                             rig.now - timedelta(seconds=1), rig.now - timedelta(seconds=1)))
-    rig.symbol("ABC")  # the current quote, ask 10.05
-    rig.strategy.verdicts["ABC"] = Verdict.ENTER
-    _collared(rig, bar="0.05", quote="0.05")  # limit 10.10: 0.01 from the bar, 0.1210 from 9.01
-    rig.evaluator.tick(Market(["ABC"]))
-    (record,) = load_records(list(rig.dir.rglob("*.jsonl")))
-    assert record.admission is RecordAdmission.REFUSED
-    assert record.refusal_cause == (
-        f"{AdmissionCause.PRICE_COLLAR_BREACH}: limit 10.10 is 0.0100 from bar close 10 "
-        "(max 0.05) and 0.1210 from previous ask 9.01 (max 0.05)")
-    assert rig.broker.sent == []
-
-
-@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
-def test_the_collar_needs_a_previous_quote_and_passes_a_close_one(tmp_path):
-    rig = Rig(tmp_path)
-    rig.symbol("ABC")  # one quote only
-    rig.strategy.verdicts["ABC"] = Verdict.ENTER
-    _collared(rig, bar="0.05")
-    rig.evaluator.tick(Market(["ABC"]))
-    rig.now = NOW + timedelta(minutes=1)
-    for seconds in (1, 0):  # a fresh previous quote, then the newest
-        at = rig.now - timedelta(seconds=seconds)
-        rig.inbox.on_quote(Quote("ABC", D("10.04"), D("10.06"), D(100), D(100), at, at))
-    rig.source.add_bars(bars("ABC", OPEN + timedelta(minutes=6), 1))
-    rig.evaluator.tick(Market(["ABC"]))
-    first, second = load_records(list(rig.dir.rglob("*.jsonl")))
-    assert first.refusal_cause == f"{AdmissionCause.PRICE_COLLAR_UNKNOWN}: no previous quote"
-    assert second.admission is RecordAdmission.TAKEN, second.refusal_cause
-
-
-@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
-def test_with_the_collar_on_a_remainder_is_recorded_not_evaluated(tmp_path):
-    """A remainder (the rest of a breakout minute put aside for protection) is never admitted:
-    its ENTERs are recorded `not_evaluated`, never PRICE_COLLAR_UNKNOWN for want of a
-    reference. SYNTHETIC bars and quotes."""
-    rig = Rig(tmp_path)
-    _collared(rig, bar="0.05", quote="0.05")
-    for symbol in BREAKOUT:
-        rig.inbox.on_quote(Quote(symbol, D("10.03"), D("10.04"), D(100), D(100),
-                                 rig.now - timedelta(seconds=1), rig.now - timedelta(seconds=1)))
-        rig.symbol(symbol)
-        rig.strategy.verdicts[symbol] = Verdict.ENTER
-    rig.evaluator.tick(Market(list(BREAKOUT)))
-    protect(rig)
-    rig.now += timedelta(seconds=20)
-    rig.evaluator.tick(Market(list(BREAKOUT)))
-    assert records(rig) == [("ABC", "09:34", "taken"), ("DEF", "09:34", "not_evaluated"),
-                            ("GHI", "09:34", "not_evaluated")]
-
-
 class Discovering(Market):
     """Discovery is in flight on the first pass, so the candidates wait for a later pass."""
 
@@ -1146,43 +1101,22 @@ class Discovering(Market):
 
 
 @pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
-def test_candidates_evaluated_on_a_later_pass_get_the_collar_references(tmp_path):
+def test_candidates_evaluated_on_a_later_pass_get_the_newest_quote(tmp_path):
     """Candidates that wait for discovery are evaluated later in their minute with the
-    inbox's newest quote and the one it replaced, so the collar sees real references.
-    SYNTHETIC bars and quotes."""
+    inbox's newest quote. SYNTHETIC bars and quotes."""
     rig = Rig(tmp_path)
-    rig.inbox.on_quote(Quote("ABC", D("10.03"), D("10.04"), D(100), D(100),
-                             rig.now - timedelta(seconds=1), rig.now - timedelta(seconds=1)))
     rig.symbol("ABC")
     rig.strategy.verdicts["ABC"] = Verdict.ENTER
-    _collared(rig, bar="0.05", quote="0.05")
     market = Discovering(["ABC"])
     rig.evaluator.tick(market)
     assert rig.strategy.seen == []
     rig.now += timedelta(seconds=10)
-    for seconds in (1, 0):  # a fresh previous quote, then the newest
-        at = rig.now - timedelta(seconds=seconds)
-        rig.inbox.on_quote(Quote("ABC", D("10.04"), D("10.06"), D(100), D(100), at, at))
+    newest = Quote("ABC", D("10.04"), D("10.06"), D(100), D(100), rig.now, rig.now)
+    rig.inbox.on_quote(newest)
     rig.evaluator.tick(market)
+    assert [c.quote for c in rig.strategy.seen] == [newest]
     (record,) = load_records(list(rig.dir.rglob("*.jsonl")))
     assert record.admission is RecordAdmission.TAKEN, record.refusal_cause
-
-
-@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
-def test_a_stale_previous_quote_is_no_collar_reference(tmp_path):
-    """The quote the newest replaced is older than [risk] max_quote_age_seconds: refused as
-    PRICE_COLLAR_UNKNOWN, nothing sent. SYNTHETIC bars and quotes."""
-    rig = Rig(tmp_path)
-    stale = rig.now - timedelta(seconds=float(CFG.risk.max_quote_age_seconds) + 1)
-    rig.inbox.on_quote(Quote("ABC", D("10.03"), D("10.04"), D(100), D(100), stale, stale))
-    rig.symbol("ABC")  # the newest quote, at now
-    rig.strategy.verdicts["ABC"] = Verdict.ENTER
-    _collared(rig, quote="0.05")
-    rig.evaluator.tick(Market(["ABC"]))
-    (record,) = load_records(list(rig.dir.rglob("*.jsonl")))
-    assert record.refusal_cause == (f"{AdmissionCause.PRICE_COLLAR_UNKNOWN}: previous quote "
-                                    "6.0 s old > 5 s (regular)")
-    assert rig.broker.sent == []
 
 
 def test_a_strategy_sees_the_entry_stop_of_a_trailed_position(tmp_path):

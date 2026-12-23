@@ -113,9 +113,9 @@ run as `tickr` and read it). `deploy-server.sh` checks that folder and its `comp
 
 No other `config/*.toml` is copied: `backtest.toml`, `replay.toml`, `research.toml`, `demo.toml`,
 `settings_schema.toml` and `config/calendar/` are read from the image (`/app/config`); compose
-mounts only `bot.toml` over the image's copy. Production only, later: the owner authorization
-file (`[environments.production] authorization_file`) and its mount in `compose.yaml` (step 7
-below); not needed in Sandbox.
+mounts only `bot.toml` over the image's copy. The owner authorizations (`[environments.*]
+authorization_file`) lie in `/srv/tickr/authorization` (`[runtime] authorization_host_dir`), mounted
+read-only into the bot's jobs and the API; the folder stays empty until step 8 below.
 
 Never copy the Mac's alert routing file (`<data_dir>/alert-routing.json`, `[alerts]
 routing_file`) to the server. A file with `mac` or `imessage` cells is unusable there: every kind
@@ -211,7 +211,20 @@ every release.
    the bot until the message is on the owner's phone.
 7. API: `docker compose -f /srv/tickr/etc/compose.yaml up -d api`;
    `curl -s http://127.0.0.1:8766/` on the server.
-8. Production only: uncomment the authorization bind mount in `compose.yaml`.
+8. Only for an environment that requires owner authorization: the owner writes its record in a
+   terminal session on the server, with the authorization folder mounted writable into a container
+   of its own that gets no env file:
+   ```sh
+   sudo docker run --rm -it --network none --user 0:0 --entrypoint python \
+     -v /srv/tickr/etc/bot.toml:/app/config/bot.toml:ro -v /srv/tickr/data:/app/data:ro \
+     -v /srv/tickr-keys/state:/srv/tickr-keys/state:ro \
+     -v /srv/tickr/authorization:/app/authorization \
+     <release image> -m tickr.cli --config /app/config/bot.toml \
+     authorize-environment <environment>
+   ```
+   It shows the broker key and the money limits and writes only when the environment's name is
+   typed. A new key, another account or a release that changes a value no app can change voids the
+   record, so the command runs again after it.
 9. Schedule the jobs with systemd timers (below). Stop the bot with
    `docker compose -f /srv/tickr/etc/compose.yaml stop bot`; logs with `... logs -f bot`.
    Before rebooting the server, the same rule as the Mac: wait for the `bot-exit` line.
@@ -265,7 +278,9 @@ It writes:
   `TICKR_DATA_HOST`, `TICKR_AUTH_SYNC_HOST` and `TICKR_AUTH_SYNC_MOUNT` (tickr-auth's snapshot
   socket folder, `[api] auth_sync_host_dir`, mounted read-only into the API at the folder of
   `[api] auth_sync_socket`; the host folder is tickr-infra's, 2750 tickr-auth with this account's
-  group, and must exist before the API starts) and `TICKR_IMAGE` (below).
+  group, and must exist before the API starts), the credentials worker's folders and key file
+  (`TICKR_KEYS_*`, `TICKR_KEY_FILES`, `TICKR_KEY_NAMES`, `[broker_keys]`, docs/broker-keys.md "On the server"),
+  `TICKR_AUTHORIZATION_HOST` (`[runtime] authorization_host_dir`, step 8 above) and `TICKR_IMAGE` (below).
 - `ports.env`: `TICKR_API_PORT` and `TICKR_API_REMOTE_PORT` from `[api] port` and `remote_port`.
   Install it at `/srv/tickr/etc/ports.env`.
 
@@ -332,13 +347,20 @@ refuses (exit 1, nothing changed), in this order:
   `bot.toml` the image's code rejects), or the rendered `limits.env` does not name the release
   image. render-systemd runs with no network; `bot.toml` and `compose.yaml` are mounted
   read-only, and only a scratch folder owned by the image's user is writable.
+- `keys-folder-unsafe`: only when an environment takes its broker key from the site
+  (`TICKR_KEY_FILES` in the rendered `limits.env` is not empty): the credentials worker's `state`,
+  `socket`, `handover` or `report` folder is missing or has another owner, group or mode than the
+  table in docs/broker-keys.md "On the server". Nothing is fixed here: `tickr-keys-setup`
+  (tickr-infra) sets them.
 - unless `python -m tickr.runtime require-flat` passes, run in the release image with
   `docker run --rm --pull never --network host`, the image's own entrypoint (it sources the env
   file), `bot.toml` and the env file mounted read-only and the data folder read-write, the same
   mounts and network as the jobs: a fresh read-only broker read (the one `release` uses) shows no
   position and no open order, and the database has no open trade (opened read-only). The data
   folder is not mounted read-only because the broker's token folder is in it (the SDK may
-  refresh the token) and SQLite needs the WAL's shared-memory file.
+  refresh the token) and SQLite needs the WAL's shared-memory file. With a broker key from the
+  site it also gets `TICKR_KEY_FILES` and `TICKR_KEY_NAMES`, and the `handover` and `state`
+  folders read-only.
 - while a bot restart or start request is waiting in `DATA/control` (its path unit would
   restart or start the bot the moment it starts: read the request, remove it, deploy again).
 - when the rendered start request is not in the restart request's folder (render-systemd
@@ -523,7 +545,6 @@ change ends hosting on the Mac (its launchd jobs no longer work with it):
 - `[api] start_bot_command = ["python", "-m", "tickr.runtime", "--config",
   "/app/config/bot.toml", "request-start", "--cause", "start-bot"]` (above, "Bot start on the
   server");
-- `[api] system_services = "none"` with `sleep_check_command = []` (no launchd, no caffeinate);
 - `[api] training_progress_file = "training-progress.json"` under the data folder (no training
   job runs on the server: "no training job is reporting").
 

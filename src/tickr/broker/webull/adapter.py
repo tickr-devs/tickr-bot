@@ -1,13 +1,13 @@
 """`WebullBroker`: the Broker protocol over a `Transport` (request budget, exactly-once sends,
-typed outcomes), and the instrument reads behind the tradability check."""
+typed outcomes)."""
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -39,7 +39,6 @@ from tickr.broker.webull.wire import (
     HISTORY_END_PARAM,
     HISTORY_START_PARAM,
     HTTP_TOO_MANY_REQUESTS,
-    INSTRUMENT_CATEGORY,
     MESSAGE_ORDER_NOT_PRESENT,
     PLACE_REFUSAL_CODES,
     TRADED_ACCOUNT_CLASS,
@@ -55,7 +54,6 @@ from tickr.broker.webull.wire import (
     WireResponse,
     _history_time,
     _optional,
-    _require,
     _unwrap_list,
     account_rows,
     build_order_body,
@@ -75,18 +73,14 @@ from tickr.broker.webull.wire import (
 )
 from tickr.calendar import NEW_YORK, ny_date_of
 from tickr.config import GateResult
-from tickr.data.base import (
-    InstrumentProfile,
-    SourceRead,
-)
+from tickr.live.dispatch import Kind
+from tickr.live.fence import LiveFence
 from tickr.types import (
     ComboRole,
     OrderDetail,
     OrderRequest,
     Position,
     Side,
-    Tradability,
-    TradabilityState,
 )
 
 log = logging.getLogger(__name__)
@@ -148,6 +142,7 @@ class WebullBroker:
         follow_account_class: bool = False,
         account_relist_seconds: float | None = None,
         handle_key: bytes | None = None,
+        fence: LiveFence | None = None,
     ) -> None:
         if open_orders_max_pages < 1:
             raise AdapterConfigError("open_orders_max_pages must be at least 1")
@@ -164,6 +159,9 @@ class WebullBroker:
             raise AdapterConfigError("own client order id prefixes must be non-empty")
         self._own_prefixes = own_client_order_id_prefixes
         self._gate = gate
+        # Admits every trading request of an environment that requires owner authorization
+        # (live/fence.py); None: this environment has no Live switch.
+        self.fence = fence
         self._transport = transport
         self._budget = budget
         self._open_orders_max_pages = open_orders_max_pages
@@ -207,6 +205,14 @@ class WebullBroker:
         result = self._gate(protective)
         if not result.open:
             raise Refused(GATE_CLOSED, result.cause)
+
+    def _admitted(self, kind: Kind, client_order_id: str,
+                  request: OrderRequest | None = None) -> AbstractContextManager[None]:
+        """Around the one request of a place, cancel or replace, after every local check."""
+        if self.fence is None:
+            return nullcontext()
+        return self.fence.admitting(kind, client_order_id, request,
+                                    lambda: (self.positions(), self.open_orders()))
 
     def _history_window(self, day: date) -> dict[str, str]:
         """The history query for New York date `day`: its midnight to the next midnight, an
@@ -350,61 +356,6 @@ class WebullBroker:
             self._relist(transport)
         finally:
             self._relist_lock.release()
-
-    # -- tradability (backlog T8, read only) ----------------------------------------------
-
-    def tradability(self, symbol: str) -> Tradability:
-        """The symbol's profile `status` and its trade instrument's `trade_policy` and
-        `forbid_reason`: two reads, each sent once. A symbol with no profile row or several
-        (OPENW had two, probe M1) is refused, never resolved by guessing."""
-        rows = [p for p in read_profiles(self._read(Route.PROFILES, {
-            "symbols": symbol, "category": INSTRUMENT_CATEGORY})).values()
-            if p.symbol == symbol]
-        if len(rows) != 1:
-            raise MalformedResponse(f"profiles: {len(rows)} instruments for {symbol}, need one")
-        row = rows[0]
-        policy, reason = read_trade_instrument(
-            self._read(Route.TRADE_INSTRUMENT, {"instrument_id": row.instrument_id}),
-            row.instrument_id)
-        return tradability_state(symbol, row.fields.get(PROFILE_STATUS_KEY), policy, reason)
-
-    def can_read_tradability(self) -> bool:
-        """Check 7's question for the two reads `tradability` sends (one each route)."""
-        return all(self._budget.can_take(route.path) for route in TRADABILITY_ROUTES)
-
-    def tradability_sources(self, symbols: Sequence[str]) -> list[tuple[str, SourceRead]]:
-        """Probe T8, read only: the instrument profiles of `symbols` (one request), then the
-        trade instrument of every profile row's instrument id, each sent once and kept as
-        answered (a refusal is evidence too). Returns (label, read) pairs, the label naming
-        the symbols or the instrument. Never used to trade."""
-        category = INSTRUMENT_CATEGORY
-        joined = ",".join(symbols)
-        found: list[tuple[str, SourceRead]] = []
-
-        def read(label: str, name: str, route: Route, params: Mapping[str, Any]) -> Any:
-            try:
-                response = self._send(route, params)
-            except (RateLimited, BrokerReadFailed) as exc:
-                found.append((label, SourceRead(name, None, type(exc).__name__, None,
-                                                self._wall())))
-                return None
-            found.append((label, SourceRead(name, response.status, response.error_code,
-                                            response.body, self._wall())))
-            return response.body if response.ok else None
-
-        body = read(joined, SOURCE_PROFILES, Route.PROFILES,
-                    {"symbols": joined, "category": category})
-        try:
-            rows = _unwrap_list(body, "profiles") if body is not None else []
-        except MalformedResponse:
-            rows = []
-        for row in rows:
-            iid = row.get("instrument_id") if isinstance(row, Mapping) else None
-            if iid is None:
-                continue
-            read(f"{row.get('symbol')} {iid}", SOURCE_TRADE_INSTRUMENT, Route.TRADE_INSTRUMENT,
-                 {"instrument_id": str(iid)})
-        return found
 
     # -- Broker protocol ------------------------------------------------------------------
 
@@ -605,6 +556,13 @@ class WebullBroker:
         raise BrokerReadFailed(Route.OPEN_ORDERS.name, None, "PAGE_LIMIT_REACHED")
 
     def order_detail(self, client_order_id: str) -> OrderDetail:
+        if self.fence is None:
+            return self._order_detail(client_order_id)
+        with self.fence.reading(client_order_id) as found:
+            found.append(self._order_detail(client_order_id))
+        return found[0]
+
+    def _order_detail(self, client_order_id: str) -> OrderDetail:
         response = self._send(Route.ORDER_DETAIL, {"client_order_id": client_order_id})
         if response.ok:
             return read_order_detail(
@@ -618,11 +576,15 @@ class WebullBroker:
         self._require_gate(protective=request.side is Side.SELL)
         # Refused before any budget is taken or anything is sent.
         body = build_order_body(request, self._client_order_id_max_length)
+        with self._admitted(Kind.PLACE, request.client_order_id, request):
+            return self._place(body, request.client_order_id)
+
+    def _place(self, body: dict[str, Any], client_order_id: str) -> Acknowledgement:
         response = self._send(Route.PLACE, {"new_orders": [body]})
         if response.ok:
             try:
                 return read_acknowledgement(
-                    response.body, request.client_order_id, self._transport.is_own_account
+                    response.body, client_order_id, self._transport.is_own_account
                 )
             except MalformedResponse as exc:
                 # The broker accepted something; we cannot tell what. Detail decides.
@@ -639,6 +601,8 @@ class WebullBroker:
         echo the combo id (`read_combo_acknowledgement`, shape from probe F8); any other
         success body is OutcomeUnknown, with its top-level keys named in the evidence."""
         self._require_gate(protective=False)  # its master is an entry
+        if self.fence is not None:
+            raise Refused("LOCAL_COMBO", "the Live fence admits no combo")
         if not combo_id or len(combo_id) > self._client_order_id_max_length:
             raise Refused("LOCAL_CLIENT_ORDER_ID", "combo id empty or longer than the limit")
         masters = [r for role, r in legs if role is ComboRole.MASTER]
@@ -667,6 +631,10 @@ class WebullBroker:
 
     def cancel(self, client_order_id: str) -> None:
         self._require_gate(protective=True)
+        with self._admitted(Kind.CANCEL, client_order_id):
+            self._cancel(client_order_id)
+
+    def _cancel(self, client_order_id: str) -> None:
         response = self._send(Route.CANCEL, {"client_order_id": client_order_id})
         if response.ok:
             return
@@ -680,6 +648,10 @@ class WebullBroker:
         self._require_gate(protective=True)
         body = build_replace_stop_body(client_order_id, quantity, stop_price,
                                        self._client_order_id_max_length)
+        with self._admitted(Kind.AMEND, client_order_id):
+            return self._replace(body, client_order_id)
+
+    def _replace(self, body: dict[str, Any], client_order_id: str) -> ReplaceAck:
         response = self._send(Route.REPLACE, {"modify_orders": [body]})
         if response.ok:
             try:
@@ -691,121 +663,3 @@ class WebullBroker:
         # No replace refusal code is proven yet (probe F5): Detail decides what happened.
         raise OutcomeUnknown(
             f"REPLACE: HTTP {response.status} {response.error_code or ''}".strip())
-
-
-# --------------------------------------------------------------------------------------------
-# Instrument reads (profiles and trade instrument): tradability only, never market data.
-# --------------------------------------------------------------------------------------------
-
-# Security type of an instrument profile row (probe M1, 2026-11-14): COMMON_STOCK, ETF, WARRANT;
-# ADRs are COMMON_STOCK. `category` is US_STOCK for all of them and is not the type.
-SECURITY_TYPE_KEY = "sub_category"
-
-
-def _field_text(value: Any) -> str:
-    """A provider value as capture text: booleans in their JSON spelling ("true", not
-    Python's "True"), everything else as `str` (strings as sent, numbers as written)."""
-    if isinstance(value, bool):
-        return json.dumps(value)
-    return str(value)
-
-
-def read_profiles(body: Any) -> dict[str, InstrumentProfile]:
-    """Instrument profile rows (`{data: [...]}`, probe M1) -> {instrument_id: InstrumentProfile}.
-
-    Identity is the instrument_id: one symbol may return several rows (OPENW returned a stale
-    and a current id), and the caller matches the screener row's id, never the first symbol hit.
-    A row without `sub_category` has an unknown type (None)."""
-    profiles: dict[str, InstrumentProfile] = {}
-    for index, item in enumerate(_unwrap_list(body, "profiles")):
-        where = f"profiles[{index}]"
-        profile = InstrumentProfile(
-            instrument_id=str(_require(item, "instrument_id", where)),
-            symbol=str(_require(item, "symbol", where)),
-            security_type=(None if _optional(item, SECURITY_TYPE_KEY) is None
-                           else str(item[SECURITY_TYPE_KEY])),
-            fields={str(k): _field_text(v) for k, v in item.items() if v is not None},
-        )
-        previous = profiles.get(profile.instrument_id)
-        if previous is not None:
-            # The same instrument twice must agree on what discovery uses; other fields of a
-            # repeat are not compared, and the first row is the one captured.
-            if (previous.symbol, previous.security_type) != (profile.symbol,
-                                                             profile.security_type):
-                raise MalformedResponse(f"{where}: instrument {profile.instrument_id} listed "
-                                        "twice with different contents")
-            continue
-        profiles[profile.instrument_id] = profile
-    return profiles
-
-
-# Webull's words for whether an instrument may be traded (backlog T8): `trade_policy` of the
-# trade instrument read (SDK `TradePolicy`: ALL, CLOSE_ONLY, DENIED) and the SDK's instrument
-# status HALTED. Where HALTED shows (profile `status`, `trade_policy` or neither) is UNPROVEN
-# until `tickr probe-tradability` has seen a halted symbol (docs/webull-facts.md).
-TRADE_POLICY_ALL = "ALL"
-TRADE_POLICY_CLOSE_ONLY = "CLOSE_ONLY"
-TRADE_POLICY_DENIED = "DENIED"
-INSTRUMENT_HALTED = "HALTED"
-# Profile `status` values that allow an entry: OC was seen on every common stock, ETF and ADR
-# probed (M1, docs/webull-facts.md); its meaning is not documented.
-ENTRY_PROFILE_STATUSES = frozenset({"OC"})
-# Profile `status` values known to mean not tradable: none proven yet (NT was seen on a stale
-# OPENW row, CO on warrants; both stay unknown, so refused, until the probe says what they mean).
-BLOCKED_PROFILE_STATUSES: frozenset[str] = frozenset()
-
-
-def tradability_state(symbol: str, profile_status: str | None, trade_policy: str | None,
-                      forbid_reason: str | None) -> Tradability:
-    """Webull's tradability answers -> one TradabilityState. HALTED (as policy or profile
-    status), CLOSE_ONLY and DENIED are their own states; a policy other than ALL, ALL with a
-    forbid reason, or a profile status in neither list is UNKNOWN (refused, never guessed)."""
-    reason = forbid_reason
-    if INSTRUMENT_HALTED in (trade_policy, profile_status):
-        return Tradability(symbol, TradabilityState.HALTED, reason)
-    if trade_policy == TRADE_POLICY_CLOSE_ONLY:
-        return Tradability(symbol, TradabilityState.CLOSE_ONLY, reason)
-    if trade_policy == TRADE_POLICY_DENIED:
-        return Tradability(symbol, TradabilityState.DENIED, reason)
-    if trade_policy != TRADE_POLICY_ALL:
-        return Tradability(symbol, TradabilityState.UNKNOWN, f"trade_policy {trade_policy!r}")
-    if forbid_reason is not None:
-        return Tradability(symbol, TradabilityState.UNKNOWN,
-                           f"trade_policy ALL with forbid_reason {forbid_reason!r}")
-    if profile_status in BLOCKED_PROFILE_STATUSES:
-        return Tradability(symbol, TradabilityState.NOT_TRADABLE,
-                           f"profile status {profile_status}")
-    if profile_status not in ENTRY_PROFILE_STATUSES:
-        return Tradability(symbol, TradabilityState.UNKNOWN,
-                           f"profile status {profile_status!r}")
-    return Tradability(symbol, TradabilityState.OPEN)
-
-
-# Keys of the trade instrument read (SDK `TradePolicy` docs; the body is UNPROVEN: no answer has
-# been recorded yet, `tickr probe-tradability` records the first) and the profile's status.
-TRADE_POLICY_KEY = "trade_policy"
-FORBID_REASON_KEY = "forbid_reason"
-PROFILE_STATUS_KEY = "status"
-# The reads `WebullBroker.tradability` sends, one request each, in order.
-TRADABILITY_ROUTES = (Route.PROFILES, Route.TRADE_INSTRUMENT)
-
-
-def read_trade_instrument(body: Any, instrument_id: str) -> tuple[str, str | None]:
-    """A trade instrument body -> (trade_policy, forbid_reason or None). Read strictly as the
-    SDK names it, an object with `trade_policy`, because no answer has been recorded yet: any
-    other shape (a `data` wrapper included), a missing policy, or another instrument's answer is
-    refused, never guessed (the entry is then refused as TRADABILITY_UNKNOWN)."""
-    where = f"trade instrument {instrument_id}"
-    policy = _require(body, TRADE_POLICY_KEY, where)
-    named = _optional(body, "instrument_id")
-    if named is not None and str(named) != instrument_id:
-        raise MalformedResponse(f"{where}: answer names instrument {named}")
-    reason = _optional(body, FORBID_REASON_KEY)
-    if not isinstance(policy, str) or not (reason is None or isinstance(reason, str)):
-        raise MalformedResponse(f"{where}: trade_policy and forbid_reason must be strings")
-    return policy, reason
-
-
-# Names of the tradability probe's reads (`tickr probe-tradability`).
-SOURCE_PROFILES = "profiles"
-SOURCE_TRADE_INSTRUMENT = "trade-instrument"

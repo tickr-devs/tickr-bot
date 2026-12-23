@@ -21,6 +21,9 @@ UNRECOGNIZED = "unrecognized"
 
 _NUM = r"-?[0-9][0-9.E+-]*"
 _DAY = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+# How the watchdog-started fence ends, as the bot words it; the second as earlier versions did.
+_WATCHDOG_TAIL = (r"no new entry until (?:the broker shows no working entry and every position "
+                  r"protected|the operator clears this \(tickr clear-fence watchdog-started\))")
 # Decimal exponent of a tenth: an age in seconds is shown to a tenth (unit factor, not a setting).
 TENTH_EXPONENT = -1
 
@@ -55,6 +58,8 @@ _GATE = _shapes(
     ("authorization_not_toml", r"owner authorization file is not valid TOML"),
     ("authorization_keys_wrong", r"owner authorization file must have exactly: (?P<keys>.+)"),
     ("authorization_other_environment", r"owner authorization is for another environment"),
+    ("authorization_no_revision", r"owner authorization has no revision number"),
+    ("authorization_not_checked", r"owner authorization cannot be checked: (?P<cause>.+)"),
     ("authorization_digest_mismatch",
      r"owner authorization does not match the current config digest"),
     ("authorization_other_key", r"owner authorization is for another broker key"),
@@ -69,6 +74,13 @@ _GATE = _shapes(
      r"broker key generation variable (?P<variable>[A-Za-z0-9_]+) is not set"),
     ("restart_pending", r"restart pending: broker key generation (?P<generation>[0-9]+) is "
                         r"committed, this process runs another"),
+    # The Live switch (runtime/live_switch.py)
+    ("live_starting", r"live trading starts once no paper trade is open"),
+    ("live_turning_off", r"live trading is being turned off"),
+    ("live_limits_changed",
+     r"a money limit changed: live trading waits for the owner's confirmation"),
+    ("live_off", r"live trading is off"),
+    ("live_unreadable", r"the live trading switch is unreadable"),
 )
 
 
@@ -149,6 +161,10 @@ _FENCE = {
          r"in the (?P<broker>.+?) app")),
     "stop-rejected": _shapes(
         ("stop_rejected_exiting", r"protective stop refused after retries; exiting")),
+    "stops-refused": _shapes(
+        ("stops_refused", r"(?P<broker>.+?) refused or never confirmed the stops of "
+         r"(?P<trades>[0-9]+) trades in a row; no new entry until the operator allows entries "
+         r"again")),
     "exit-refused": _shapes(
         ("exit_refused_no_stop", r"closing order refused and the stop was refused after every "
          r"retry: NO broker stop; close the position in the (?P<broker>.+?) app"),
@@ -170,8 +186,10 @@ _FENCE = {
         ("quantity_mismatch", r"broker holds (?P<held>" + _NUM + r"), Detail says (?P<expected>"
          + _NUM + r")")),
     "shutting-down": _shapes(("shutting_down", r"shutdown in progress")),
-    "entry-stop": _shapes(("operator_command", r"operator command \S+"),
-                          ("operator_emergency", r"operator emergency \S+")),
+    "entry-stop": _shapes(("operator_command", r"(?:operator command|close-and-stop) \S+"),
+                          ("operator_emergency", r"operator emergency \S+"),
+                          ("pause_unknown", r"whether new entries were paused before could not "
+                                            r"be read")),
     "replace-unresolved": _shapes(
         ("replace_unresolved", r"stop replace to (?P<stop_price>" + _NUM + r") not confirmed; "
          r"operator must look")),
@@ -187,17 +205,13 @@ _FENCE = {
          r"\(halt\? no buyers\?\)")),
     "watchdog-started": _shapes(
         ("watchdog_started", r"the watchdog started the bot at (?P<time>[0-9]{2}:[0-9]{2}) "
-         r"for a resting entry: no new entry until the operator clears this \(tickr "
-         r"clear-fence watchdog-started\)"),
+         r"for a resting entry: " + _WATCHDOG_TAIL),
         ("watchdog_record_unreadable", r"the watchdog's early restart record is unreadable "
-         r"\((?P<error>\w+)\): no new entry until the operator clears this \(tickr "
-         r"clear-fence watchdog-started\)"),
+         r"\((?P<error>\w+)\): " + _WATCHDOG_TAIL),
         ("watchdog_started_unprotected", r"the watchdog started the bot at (?P<time>[0-9]{2}:"
-         r"[0-9]{2}) for a position without a broker stop: no new entry until the operator "
-         r"clears this \(tickr clear-fence watchdog-started\)"),
+         r"[0-9]{2}) for a position without a broker stop: " + _WATCHDOG_TAIL),
         ("watchdog_extended_record_unreadable", r"the watchdog's extended restart record is "
-         r"unreadable \((?P<error>\w+)\): no new entry until the operator clears this \(tickr "
-         r"clear-fence watchdog-started\)")),
+         r"unreadable \((?P<error>\w+)\): " + _WATCHDOG_TAIL)),
     "disk-low": _shapes(
         ("disk_low", r"less than (?P<mb>[0-9]+) MB free on the data disk: no new entry until "
          r"there is room"),
@@ -276,11 +290,6 @@ _REFUSAL = {
     "PRICE_OUTSIDE_WINDOW": _shapes(
         ("", r"ask (?P<ask>" + _NUM + r") outside (?P<entry_low>" + _NUM + r")\.\.limit "
          r"(?P<limit>" + _NUM + r")")),
-    "PRICE_COLLAR_BREACH": _shapes(
-        ("", r"limit (?P<limit>" + _NUM + r") is (?P<bar_distance>" + _NUM + r") from bar close "
-         r"(?P<bar_close>" + _NUM + r") \(max (?P<bar_max>" + _NUM + r")\) and (?P<quote_distance>"
-         + _NUM + r") from previous ask (?P<previous_ask>" + _NUM + r") \(max (?P<quote_max>"
-         + _NUM + r")\)")),
     "QUANTITY_NOT_WHOLE": _shapes(
         ("", r"quantity (?P<quantity>" + _NUM + r") is not a whole number of shares")),
     "QUANTITY_BELOW_ONE": _shapes(
@@ -551,21 +560,14 @@ _PROSE = _shapes(
     ("no_backup", r"no backup recorded yet"),
     ("nightly_never_ran", r"the nightly fetch has not run yet"),
     ("nightly_file_unreadable", r"nightly\.json unreadable \((?P<error>\w+)\)"),
-    # the System card (api/system.py) and the watchdog's restart causes (runtime/watchdog.py)
+    # the System card (api/system.py) and the readiness checks (api/readiness.py)
     ("no_broker_read", r"no broker read recorded yet"),
     ("no_preflight_record", r"no preflight recorded yet"),
     ("preflight_record_unreadable", r"preflight record unreadable \((?P<error>\w+)\)"),
     ("no_training_job", r"no training job is reporting"),
     ("training_progress_unreadable", r"training progress unreadable \((?P<error>\w+)\)"),
-    ("no_host_services",
-     r"no machine services on this host \(\[api\] system_services = none\)"),
+    ("no_host_services", r"no machine services on this host"),
     ("watchdog_journal_unreadable", r"watchdog journal unreadable \((?P<error>\w+)\)"),
-    ("sleep_check_failed", r"sleep check failed \((?P<error>\w+)\)"),
-    ("sleep_check_exited", r"sleep check exited (?P<code>-?[0-9]+)"),
-    ("restart_command_exited", r"restart command exited (?P<code>-?[0-9]+)"),
-    ("restart_command_failed", r"restart command failed \((?P<error>\w+)\)"),
-    ("restart_refused_operator_stop",
-     r".+; the watchdog never starts a bot the operator stopped"),
     # the nightly fetch's own refusals (backtest/nightly.py); any other is `nightly_refused`.
     # nightly_no_pool and nightly_too_many_missing are read from the nightly.json of older releases.
     ("nightly_in_session", r"refused during the bot's trading day"),
@@ -755,20 +757,35 @@ _PROSE = _shapes(
     ("command_from_future", r"requested (?P<seconds>" + _NUM + r") s in the future"),
     ("command_expired", r"expired: requested (?P<seconds>" + _NUM + r") s ago \(limit "
                         r"(?P<limit>" + _NUM + r") s\)"),
+    ("command_superseded", r"superseded by a later entry-stop off"),
+    ("command_withdrawn", r"withdrawn before the bot read it: starts were allowed again"),
     # live-on refused by the API (error-v1 `cause`)
     ("step_up_key_missing", r"this device has no step-up key: sign in again on a device with "
                             r"Face ID or Touch ID"),
     ("step_up_expired", r"the challenge expired or was used: ask for a new one"),
     ("step_up_invalid", r"the step-up signature does not verify"),
+    ("step_up_unattested", r"Apple has not confirmed this device's step-up key: sign in again in "
+                           r"the app on an iPhone, an iPad or a Mac with macOS 27"),
     ("generation_changed", r"the key changed since you looked: generation (?P<expected>"
                            + _NUM + r") was shown, (?P<generation>" + _NUM + r") is active"),
     ("authorization_missing", r"no valid authorization for live trading with this key"),
     ("not_owner", r"only the owner can turn live trading on"),
+    ("live_already_on", r"live trading is already on"),
+    ("live_still_ending", r"live trading is still ending for an earlier key, account or "
+                          r"authorization: ask again once it is off"),
+    ("sign_in_too_old", r"this sign-in is older than the account's last security change: sign in "
+                        r"again"),
+    ("confirmation_unknown", r"this confirmation is not known: ask again"),
+    ("confirmation_used", r"this confirmation was already used or replaced: ask again"),
+    ("confirmation_late", r"the confirmation came too late: ask again"),
+    ("confirmation_stale", r"something changed since you looked: ask again"),
+    ("live_switch_unreadable", r"the live trading switch cannot be read"),
     # a display part that failed unexpectedly: `TypeName: message`
     ("display_failed", r"(?P<error>" + _ERROR + r"): (?P<detail>.*)"),
 )
 _WIRE_PARAMS = ("time", "until", "since")
 # One step of an emergency command and what it did (runtime/service.py EMERGENCY_STEPS).
+# entry-stop-on is a step of records written before the command stopped pausing entries.
 _COMMAND_STEP = re.compile(r"(?P<step>entry-stop-on|cancel-own-orders|flatten): (?P<cause>.+)")
 COMMAND_STEP = "command_step"
 _FENCE_CAUSE = re.compile(r"(?P<fence>[a-z-]+(?::\S+)?): (?P<cause>.+)")

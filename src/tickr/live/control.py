@@ -3,7 +3,8 @@ one SQLite store so that every change of them is one transaction (docs/live-cont
 
 States: off -> on (an owner confirmation commits an intent) -> winding_down (Off, a raised
 account floor or a changed authority) -> off (only on a broker-confirmed flat with every
-admission resolved). In winding_down no opening send is admitted; reducing sends for the bot's
+admission resolved), or back to on by a new confirmation under the same owner, account and key.
+In winding_down no opening send is admitted; reducing sends for the bot's
 own positions are, within the reconciled quantity (dispatch.py).
 
 Every write is BEGIN IMMEDIATE, which is also the lock between processes: an Off, an intent
@@ -16,10 +17,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
-from collections.abc import Iterator
+import stat
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta
@@ -28,9 +31,10 @@ from pathlib import Path
 
 from tickr.api import stepup
 
-SCHEMA_VERSION = 1  # layout of the store (user_version); a store of another version is refused
+SCHEMA_VERSION = 3  # layout of the store (user_version); a store of another version is refused
 MIN_SQLITE = (3, 35, 0)  # RETURNING and the strict DDL below (protocol floor, as tickr-auth)
 MESSAGE_PREFIX = "tickr-live-on/v2"  # first line of the confirmed bytes: they mean nothing else
+NO_CHANGE = "-"  # its line for the next day's limits when no change waits
 INTENT_ID_BYTES = 16  # 128 random bits per intent id (protocol constant)
 PRINTABLE = range(0x21, 0x7F)  # bytes a field of the confirmed message may hold (no space, no LF)
 
@@ -39,6 +43,16 @@ class State(StrEnum):
     OFF = "off"
     ON = "on"
     WINDING_DOWN = "winding_down"
+
+
+class Winding(StrEnum):
+    """Why Live winds down. `finish_off` ends every one of them but LIMITS: a changed money limit
+    waits for the owner's confirmation or Off, however long nothing is open."""
+
+    OFF = "off"  # the owner turned it off
+    LIMITS = "limits"  # a money limit differs from the confirmed ones
+    AUTHORITY = "authority"  # the key, the account or the authorization changed, or is changing
+    SECURITY = "security"  # the account's security version was raised above the confirming one
 
 
 class IntentState(StrEnum):
@@ -51,8 +65,9 @@ class IntentState(StrEnum):
 class Cause(StrEnum):
     """Why a Live step was refused: one recorded cause each (rule 7)."""
 
-    NOT_OFF = "live_not_off"  # arming needs the switch off (winding_down must finish first)
-    PENDING = "authority_pending"  # a credential or config change is staged
+    NOT_OFF = "live_not_off"  # it is on already and no changed limit waits
+    STILL_ENDING = "live_still_ending"  # what an earlier key, account or authorization opened
+    PENDING = "authority_pending"  # a credential change is staged, or no valid authorization
     NOT_OWNER = "not_the_owner"  # the session's account is not the authorization's owner
     BELOW_FLOOR = "session_revoked"  # the session's security version is below its account floor
     UNKNOWN_INTENT = "intent_unknown"  # no such intent for this owner and environment
@@ -62,7 +77,9 @@ class Cause(StrEnum):
     PROOF_USED = "proof_used"  # this confirmation was already spent
     PROOF_MISMATCH = "proof_mismatch"  # wrong account, client, key, version or binding
     NOT_WINDING = "live_not_winding_down"
+    WAITING = "confirmation_awaited"  # winds down for changed money limits: not ended by itself
     NOT_FLAT = "not_flat"  # the reconciliation does not show the armed account flat
+    STILL_READ = "account_still_read"  # the key reads the armed account: the bot ends it itself
     UNRESOLVED = "admissions_unresolved"  # an admitted send has no resolved outcome yet
 
 
@@ -75,16 +92,20 @@ class LiveRefused(Exception):
 @dataclass(frozen=True)
 class Authority:
     """What the environment's authority is now, read by the caller from the committed
-    credential state, the owner authorization and the published config. `pending` = a change
-    of any of them is staged and not yet verified, which blocks arming and opening sends."""
+    credential state, the owner authorization and the loaded config (`limits_digest`: its money
+    limits, config.config_digests). `pending` = one of them is changing or not valid, which blocks
+    arming and opening sends."""
 
     environment: str
     owner: str
     account_digest: str
     generation: int
-    config_revision: int
+    limits_digest: str
     authorization_revision: int
     pending: bool
+    # The limits the bot's next day starts with, when a saved change waits for it: the owner
+    # confirms them together with today's. Read only where a confirmation is asked for.
+    next_limits_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -92,8 +113,7 @@ class Session:
     """The signed-in session asking to arm Live: its key (native) or client (web) is the only
     thing that may confirm the intent issued to it."""
 
-    session_id: str
-    family: str
+    family: str  # the sign-in: a new one of the same device has another
     account: str
     security_version: int
     credential: str  # native: SHA-256 hex of the step-up key; web: the client id
@@ -106,12 +126,11 @@ class Intent:
     owner: str
     account_digest: str
     generation: int
-    config_revision: int
+    limits_digest: str
+    next_limits_digest: str | None
     authorization_revision: int
     expected_revision: int
-    session_id: str
     session_family: str
-    session_epoch: int
     security_version: int
     credential: str
     issued_at: datetime
@@ -122,7 +141,7 @@ class Intent:
         Native: the step-up key signs these bytes (ECDSA P-256 over one SHA-256 pass). Web:
         `binding()` is what the Live proof carries."""
         parts = (MESSAGE_PREFIX, self.intent_id, self.environment, self.account_digest,
-                 str(self.generation), str(self.config_revision),
+                 str(self.generation), self.limits_digest, self.next_limits_digest or NO_CHANGE,
                  str(self.authorization_revision), str(self.expected_revision), self.owner,
                  self.session_family, str(self.security_version))
         for part in parts:
@@ -144,9 +163,11 @@ class Switch:
     account_digest: str | None
     generation: int | None
     security_version: int | None
-    config_revision: int | None
+    limits_digest: str | None
+    next_limits_digest: str | None
     authorization_revision: int | None
     sender_epoch: int
+    winding: Winding | None  # why it winds down; None in every other state
 
 
 @dataclass(frozen=True)
@@ -169,16 +190,18 @@ class Flat:
 SCHEMA = """
 CREATE TABLE switch (environment TEXT PRIMARY KEY, state TEXT NOT NULL,
   revision INTEGER NOT NULL, owner TEXT, account_digest TEXT, generation INTEGER,
-  security_version INTEGER, config_revision INTEGER, authorization_revision INTEGER,
-  sender_epoch INTEGER NOT NULL) STRICT;
-CREATE TABLE sessions (session_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL) STRICT;
+  security_version INTEGER, limits_digest TEXT, next_limits_digest TEXT,
+  authorization_revision INTEGER,
+  sender_epoch INTEGER NOT NULL, winding TEXT) STRICT;
 CREATE TABLE floors (account TEXT PRIMARY KEY, version INTEGER NOT NULL) STRICT;
 CREATE TABLE intents (intent_id TEXT PRIMARY KEY, environment TEXT NOT NULL, owner TEXT NOT NULL,
-  account_digest TEXT NOT NULL, generation INTEGER NOT NULL, config_revision INTEGER NOT NULL,
+  account_digest TEXT NOT NULL, generation INTEGER NOT NULL, limits_digest TEXT NOT NULL,
+  next_limits_digest TEXT,
   authorization_revision INTEGER NOT NULL, expected_revision INTEGER NOT NULL,
-  session_id TEXT NOT NULL, session_family TEXT NOT NULL, session_epoch INTEGER NOT NULL,
+  session_family TEXT NOT NULL,
   security_version INTEGER NOT NULL, credential TEXT NOT NULL, issued_at TEXT NOT NULL,
   expires_at TEXT NOT NULL, state TEXT NOT NULL) STRICT;
+CREATE TABLE limits (digest TEXT PRIMARY KEY, limit_values TEXT NOT NULL) STRICT;
 CREATE TABLE used_proofs (digest TEXT PRIMARY KEY, keep_until TEXT NOT NULL) STRICT;
 CREATE TABLE receipts (intent_id TEXT PRIMARY KEY, environment TEXT NOT NULL,
   owner TEXT NOT NULL, outcome TEXT NOT NULL, revision INTEGER NOT NULL, at TEXT NOT NULL) STRICT;
@@ -192,16 +215,32 @@ CREATE TABLE admissions (op_id TEXT PRIMARY KEY, environment TEXT NOT NULL,
 """
 
 
+class StoreUnusable(RuntimeError):
+    """The control store cannot be opened; the text is the cause (names and types only)."""
+
+
 class Store:
     """The control store (one file under the bot's data folder). Every method that writes is
     one transaction; readers see either all of it or none."""
 
     def __init__(self, path: Path) -> None:
-        if sqlite3.sqlite_version_info < MIN_SQLITE:
-            raise RuntimeError("SQLite is older than the live control store needs")
         self._path = path
+        try:
+            self._prepare(path)
+        except (sqlite3.Error, OSError) as exc:
+            raise StoreUnusable(
+                f"the live control store cannot be opened ({type(exc).__name__})") from exc
+
+    def _prepare(self, path: Path) -> None:
+        if sqlite3.sqlite_version_info < MIN_SQLITE:
+            raise StoreUnusable("SQLite is older than the live control store needs")
         # Created owner-only before SQLite opens it, so it is never readable by others.
-        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
+                raise StoreUnusable("the live control store is open to other accounts")
+        finally:
+            os.close(fd)
         with self._write() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0 and not db.execute(
@@ -211,7 +250,7 @@ class Store:
                     db.execute(statement)
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             elif version != SCHEMA_VERSION:
-                raise RuntimeError("the live control store has an unknown layout")
+                raise StoreUnusable("the live control store has an unknown layout")
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
@@ -237,8 +276,10 @@ class Store:
         if row is None:
             db.execute("INSERT INTO switch (environment, state, revision, sender_epoch) "
                        "VALUES (?, ?, 0, 0)", (environment, State.OFF.value))
-            return Switch(environment, State.OFF, 0, None, None, None, None, None, None, 0)
-        return Switch(row[0], State(row[1]), *row[2:])
+            return Switch(environment, State.OFF, 0, None, None, None, None, None, None, None, 0,
+                          None)
+        return Switch(row[0], State(row[1]), *row[2:-1],
+                      None if row[-1] is None else Winding(row[-1]))
 
     @staticmethod
     def _floor(db: sqlite3.Connection, account: str) -> int:
@@ -246,22 +287,20 @@ class Store:
         return row[0] if row else 0
 
     @staticmethod
-    def _epoch(db: sqlite3.Connection, session_id: str) -> int:
-        row = db.execute("SELECT epoch FROM sessions WHERE session_id = ?",
-                         (session_id,)).fetchone()
-        return row[0] if row else 0
-
-    @staticmethod
     def advance(db: sqlite3.Connection, environment: str, state: State,
-                 armed: tuple | None = None) -> int:
-        """Set the state (and, when arming, what it was armed with); revision + 1."""
+                armed: tuple | None = None, winding: Winding | None = None) -> int:
+        """Set the state (when arming, what it was armed with; when it winds down, `winding`,
+        None keeping the recorded one); revision + 1."""
         if armed is None:
-            db.execute("UPDATE switch SET state = ?, revision = revision + 1 "
-                       "WHERE environment = ?", (state.value, environment))
+            db.execute("UPDATE switch SET state = ?, revision = revision + 1, winding = CASE "
+                       "WHEN ? THEN coalesce(?, winding) END WHERE environment = ?",
+                       (state.value, state is State.WINDING_DOWN, winding, environment))
         else:
             db.execute("UPDATE switch SET state = ?, revision = revision + 1, owner = ?, "
                        "account_digest = ?, generation = ?, security_version = ?, "
-                       "config_revision = ?, authorization_revision = ? WHERE environment = ?",
+                       "limits_digest = ?, next_limits_digest = ?, authorization_revision = ?, "
+                       "winding = NULL "
+                       "WHERE environment = ?",
                        (state.value, *armed, environment))
         return db.execute("SELECT revision FROM switch WHERE environment = ?",
                           (environment,)).fetchone()[0]
@@ -279,39 +318,54 @@ class Store:
             return self.read_switch(db, environment)
 
     def issue(self, authority: Authority, session: Session, now: datetime,
-              lifetime: timedelta) -> Intent:
-        """A new activation intent for `session`; any older open intent of the environment is
-        voided (revision + 1), so only the newest can ever be confirmed."""
+              lifetime: timedelta) -> tuple[Intent, Switch]:
+        """A new activation intent for `session` and the switch it was made against; any older
+        open intent of the environment is voided (revision + 1), so only the newest can ever be
+        confirmed."""
         with self._write() as db:
             current = self.read_switch(db, authority.environment)
-            if current.state is not State.OFF:
-                raise LiveRefused(Cause.NOT_OFF)
             if authority.pending:
                 raise LiveRefused(Cause.PENDING)
+            if not _can_arm(current, authority):
+                raise LiveRefused(Cause.STILL_ENDING if unlike(current, authority)
+                                  is Winding.AUTHORITY else Cause.NOT_OFF)
             if session.account != authority.owner:
                 raise LiveRefused(Cause.NOT_OWNER)
             if session.security_version < self._floor(db, session.account):
                 raise LiveRefused(Cause.BELOW_FLOOR)
             revision = current.revision
             if self._void_open(db, "environment = ?", (authority.environment,)):
-                revision = self.advance(db, authority.environment, State.OFF)
+                revision = self.advance(db, authority.environment, current.state)
             intent = Intent(
                 base64.urlsafe_b64encode(secrets.token_bytes(INTENT_ID_BYTES)).rstrip(b"=")
                 .decode("ascii"), authority.environment, authority.owner,
-                authority.account_digest, authority.generation, authority.config_revision,
-                authority.authorization_revision, revision, session.session_id, session.family,
-                self._epoch(db, session.session_id), session.security_version,
-                session.credential, now, now + lifetime)
+                authority.account_digest, authority.generation, authority.limits_digest,
+                authority.next_limits_digest, authority.authorization_revision, revision,
+                session.family, session.security_version, session.credential, now, now + lifetime)
             intent.message()  # refuses a field the confirmed bytes cannot carry
             db.execute(f"INSERT INTO intents VALUES ({', '.join('?' * (len(fields(Intent)) + 1))})",
                        (*_row(intent), IntentState.ISSUED.value))
-            return intent
+            return intent, current
 
-    def commit_native(self, intent_id: str, owner: str, key: bytes, signature: str,
+    def remember_limits(self, digest: str, values: Mapping[str, str]) -> None:
+        """What a digest of money limits stands for, so that a later change can be named."""
+        with self._write() as db:
+            db.execute("INSERT OR IGNORE INTO limits VALUES (?, ?)",
+                       (digest, json.dumps(dict(values), sort_keys=True)))
+
+    def limits(self, digest: str | None) -> dict[str, str] | None:
+        """The limits `remember_limits` kept under `digest`; None when it never saw it."""
+        with self._write() as db:
+            row = db.execute("SELECT limit_values FROM limits WHERE digest = ?",
+                             (digest,)).fetchone()
+            return None if row is None else json.loads(row[0])
+
+    def commit_native(self, intent_id: str, session: Session, key: bytes, signature: str,
                       authority: Authority, now: datetime, keep: timedelta) -> Receipt:
-        """Confirm with the session's step-up key. A signature that does not verify leaves the
-        intent as it was; only a verified confirmation can close it."""
-        intent = self._intent(intent_id, owner, authority.environment)
+        """Confirm with the step-up key of `session`, which must be the sign-in that asked. A
+        signature that does not verify leaves the intent as it was; only a verified confirmation
+        can close it."""
+        intent = self._intent(intent_id, session.account, authority.environment)
         if hashlib.sha256(key).hexdigest() != intent.credential:
             raise LiveRefused(Cause.PROOF_MISMATCH)
         try:
@@ -319,20 +373,21 @@ class Store:
         except stepup.StepUpRefused as exc:
             raise LiveRefused(Cause.PROOF_MISMATCH) from exc
         digest = "native:" + hashlib.sha256(signature.encode("ascii")).hexdigest()
-        return self._commit(intent, digest, now + keep, intent.security_version, authority, now)
+        return self._commit(intent, session, digest, now + keep, session.security_version,
+                            authority, now)
 
-    def commit_web(self, intent_id: str, owner: str, proof_account: str, proof_client: str,
+    def commit_web(self, intent_id: str, session: Session, proof_account: str, proof_client: str,
                    proof_binding: str, proof_jti: str, proof_version: int,
                    proof_expires_at: datetime, authority: Authority, now: datetime,
                    keep: timedelta) -> Receipt:
         """Confirm with a Live proof the caller has already checked (signin.check_live_proof)."""
-        intent = self._intent(intent_id, owner, authority.environment)
+        intent = self._intent(intent_id, session.account, authority.environment)
         if (proof_account, proof_client) != (intent.owner, intent.credential) \
                 or not secrets.compare_digest(proof_binding, intent.binding()):
             raise LiveRefused(Cause.PROOF_MISMATCH)
         digest = "web:" + hashlib.sha256(proof_jti.encode("utf-8")).hexdigest()
-        return self._commit(intent, digest, proof_expires_at + keep, proof_version, authority,
-                            now)
+        return self._commit(intent, session, digest, proof_expires_at + keep, proof_version,
+                            authority, now)
 
     def _intent(self, intent_id: str, owner: str, environment: str) -> Intent:
         with self._write() as db:
@@ -342,8 +397,8 @@ class Store:
             raise LiveRefused(Cause.UNKNOWN_INTENT)
         return _from_row(row)
 
-    def _commit(self, intent: Intent, proof_digest: str, keep_until: datetime, version: int,
-                authority: Authority, now: datetime) -> Receipt:
+    def _commit(self, intent: Intent, session: Session, proof_digest: str, keep_until: datetime,
+                version: int, authority: Authority, now: datetime) -> Receipt:
         with self._write() as db:
             state = IntentState(db.execute("SELECT state FROM intents WHERE intent_id = ?",
                                            (intent.intent_id,)).fetchone()[0])
@@ -357,9 +412,9 @@ class Store:
             cause = None
             if now >= intent.expires_at:
                 cause, closed = Cause.EXPIRED, IntentState.EXPIRED
-            elif (current.state is not State.OFF or current.revision != intent.expected_revision
+            elif (not _can_arm(current, authority) or current.revision != intent.expected_revision
                   or authority.pending or _frozen(authority) != _frozen_intent(intent)
-                  or self._epoch(db, intent.session_id) != intent.session_epoch):
+                  or session.family != intent.session_family):
                 cause, closed = Cause.STALE, IntentState.VOID
             elif version != intent.security_version \
                     or version < self._floor(db, intent.owner):
@@ -372,7 +427,7 @@ class Store:
                 return self._receipt(db, intent, cause.value, current.revision, now)
             revision = self.advance(db, intent.environment, State.ON, (
                 intent.owner, intent.account_digest, intent.generation, intent.security_version,
-                intent.config_revision, intent.authorization_revision))
+                intent.limits_digest, intent.next_limits_digest, intent.authorization_revision))
             db.execute("UPDATE intents SET state = ? WHERE intent_id = ?",
                        (IntentState.COMMITTED.value, intent.intent_id))
             return self._receipt(db, intent, State.ON.value, revision, now)
@@ -397,32 +452,20 @@ class Store:
             return Receipt(intent_id, row[0], row[1], self.read_switch(db, environment))
 
     def off(self, environment: str) -> Switch:
-        """Off: on -> winding_down; in every state any open activation intent is voided with a
+        """Off: on -> winding_down, and one that waited for its limits to be confirmed waits no
+        more; in every state any open activation intent is voided with a
         new revision first, so a confirmation already on its way can never turn Live on. A
         second Off with nothing open writes nothing."""
         with self._write() as db:
             current = self.read_switch(db, environment)
             voided = self._void_open(db, "environment = ?", (environment,))
-            if current.state is State.ON:
-                self.advance(db, environment, State.WINDING_DOWN)
+            if current.state is State.ON or current.winding is Winding.LIMITS:
+                self.advance(db, environment, State.WINDING_DOWN, winding=Winding.OFF)
             elif voided:
                 self.advance(db, environment, current.state)
             return self.read_switch(db, environment)
 
-    # --- events from sessions, accounts and authority -----------------------------------------
-
-    def session_changed(self, session_id: str) -> None:
-        """A logout, refresh, replacement or key change of one session: its epoch rises, so an
-        intent issued to it can no longer commit, and its open intents are voided. An active
-        switch is the account's, not the device's: it is not touched."""
-        with self._write() as db:
-            db.execute("INSERT INTO sessions VALUES (?, 1) ON CONFLICT (session_id) DO UPDATE "
-                       "SET epoch = epoch + 1", (session_id,))
-            for (environment,) in db.execute(
-                    "SELECT DISTINCT environment FROM intents WHERE session_id = ? AND state = ?",
-                    (session_id, IntentState.ISSUED.value)).fetchall():
-                self._void_open(db, "session_id = ?", (session_id,))
-                self.advance(db, environment, self.read_switch(db, environment).state)
+    # --- events from accounts and authority --------------------------------------------------
 
     def raise_floor(self, account: str, version: int) -> None:
         """An account-wide security change: the floor only rises. Every switch armed by that
@@ -437,7 +480,7 @@ class Store:
                     "SELECT environment FROM switch WHERE owner = ? AND state = ? AND "
                     "security_version < ?", (account, State.ON.value, floor)).fetchall():
                 self._void_open(db, "environment = ?", (environment,))
-                self.advance(db, environment, State.WINDING_DOWN)
+                self.advance(db, environment, State.WINDING_DOWN, winding=Winding.SECURITY)
             for (environment,) in db.execute(
                     "SELECT DISTINCT environment FROM intents WHERE owner = ? AND state = ? AND "
                     "security_version < ?", (account, IntentState.ISSUED.value, floor)).fetchall():
@@ -445,17 +488,24 @@ class Store:
                 self.advance(db, environment, self.read_switch(db, environment).state)
 
     def authority_changed(self, authority: Authority) -> Switch:
-        """A staged or committed change of the key, account, authorization or config: an active
-        switch that no longer matches it winds down and its open intents are voided; while the
-        change is pending, open intents are voided in every state. Any other open intent for an
-        older authority is refused as stale when it is committed."""
+        """A staged or committed change of the key, account, authorization or money limits: an
+        active switch that no longer matches it winds down and its open intents are voided; while
+        the change is pending, open intents are voided in every state. Any other open intent for
+        an older authority is refused as stale when it is committed."""
         with self._write() as db:
             current = self.read_switch(db, authority.environment)
-            armed = (current.owner, current.account_digest, current.generation,
-                     current.config_revision, current.authorization_revision)
-            if current.state is State.ON and (authority.pending or armed != _frozen(authority)):
+            why = unlike(current, authority)
+            if why is None and current.limits_digest != authority.limits_digest:
+                # The day the confirmed change was waiting for: from now on only it counts.
+                db.execute("UPDATE switch SET limits_digest = ?, next_limits_digest = NULL "
+                           "WHERE environment = ?", (authority.limits_digest,
+                                                     authority.environment))
+            if current.state is State.ON and why is not None:
                 self._void_open(db, "environment = ?", (authority.environment,))
-                self.advance(db, authority.environment, State.WINDING_DOWN)
+                self.advance(db, authority.environment, State.WINDING_DOWN, winding=why)
+            elif current.winding is Winding.LIMITS and why is Winding.AUTHORITY:
+                # Nothing is left to confirm the new limits for.
+                self.advance(db, authority.environment, State.WINDING_DOWN, winding=why)
             elif authority.pending and self._void_open(db, "environment = ?",
                                                        (authority.environment,)):
                 self.advance(db, authority.environment, current.state)
@@ -471,6 +521,8 @@ class Store:
             current = self.read_switch(db, environment)
             if current.state is not State.WINDING_DOWN:
                 raise LiveRefused(Cause.NOT_WINDING)
+            if current.winding is Winding.LIMITS:
+                raise LiveRefused(Cause.WAITING)
             if flat.account_digest != current.account_digest:
                 raise LiveRefused(Cause.NOT_FLAT)
             if db.execute("SELECT 1 FROM admissions WHERE environment = ? AND state != ?",
@@ -482,6 +534,27 @@ class Store:
                 if any(datetime.fromisoformat(at) >= flat.read_at
                        for at in (admitted, resolved) if at is not None):
                     raise LiveRefused(Cause.NOT_FLAT)
+            self.advance(db, environment, State.OFF)
+            return self.read_switch(db, environment)
+
+    def give_up(self, environment: str, account_digest: str | None, now: datetime,
+                write_off: Callable[[], None]) -> Switch:
+        """winding_down -> off by the operator's word, for an armed account no key reads any more:
+        no Flat of it can come. `account_digest`: the account the key in place reads, None
+        without a key; the armed one is refused, `finish_off` is its way. Sends whose outcome
+        was never read end with it. `write_off` ends the bot's own records of that account; it
+        runs once nothing here refuses and before the switch is off, so one that fails or a
+        crash in between leaves the wind-down to be given up again."""
+        with self._write() as db:
+            current = self.read_switch(db, environment)
+            if current.state is not State.WINDING_DOWN:
+                raise LiveRefused(Cause.NOT_WINDING)
+            if account_digest == current.account_digest:
+                raise LiveRefused(Cause.STILL_READ)
+            write_off()
+            self._void_open(db, "environment = ?", (environment,))
+            db.execute("UPDATE admissions SET state = ?, resolved_at = ? WHERE environment = ? "
+                       "AND state != ?", ("resolved", now.isoformat(), environment, "resolved"))
             self.advance(db, environment, State.OFF)
             return self.read_switch(db, environment)
 
@@ -497,11 +570,51 @@ class Store:
                        (environment,))
             return self.read_switch(db, environment).sender_epoch
 
+    def prune(self, before: datetime) -> None:
+        """Forget resolved admissions, closed intents and receipts older than `before`."""
+        with self._write() as db:
+            for (op_id, at) in db.execute("SELECT op_id, resolved_at FROM admissions WHERE "
+                                          "resolved_at IS NOT NULL").fetchall():
+                if datetime.fromisoformat(at) < before:
+                    db.execute("DELETE FROM admissions WHERE op_id = ?", (op_id,))
+            for (intent_id, at) in db.execute(
+                    "SELECT intent_id, expires_at FROM intents WHERE state != ?",
+                    (IntentState.ISSUED.value,)).fetchall():
+                if datetime.fromisoformat(at) < before:
+                    db.execute("DELETE FROM intents WHERE intent_id = ?", (intent_id,))
+                    db.execute("DELETE FROM receipts WHERE intent_id = ?", (intent_id,))
+
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """For dispatch.py: one write transaction on this store."""
         with self._write() as db:
             yield db
+
+
+def unlike(current: Switch, authority: Authority) -> Winding | None:
+    """Why the switch no longer stands for what is in force now; None while it does."""
+    if authority.pending or (current.owner, current.account_digest, current.generation,
+                             current.authorization_revision) != (
+            authority.owner, authority.account_digest, authority.generation,
+            authority.authorization_revision):
+        return Winding.AUTHORITY
+    confirmed = (current.limits_digest, current.next_limits_digest)
+    return None if authority.limits_digest in confirmed else Winding.LIMITS
+
+
+def _can_arm(current: Switch, authority: Authority) -> bool:
+    """Off, or still winding down what the same owner, account and key opened: the owner may turn
+    Live on again before the last position is closed, for example to confirm a new limit. While it
+    is on only changed limits are left to confirm, today's (also before the bot saw the change) or
+    the next day's."""
+    if current.state is State.OFF:
+        return True
+    if current.state is State.WINDING_DOWN:
+        return (current.owner, current.account_digest, current.generation) == (
+            authority.owner, authority.account_digest, authority.generation)
+    why = unlike(current, authority)
+    return why is Winding.LIMITS or (why is None and authority.next_limits_digest not in (
+        None, current.limits_digest, current.next_limits_digest))
 
 
 def _row(intent: Intent) -> tuple:
@@ -517,9 +630,10 @@ def _from_row(row: tuple) -> Intent:
 
 def _frozen(authority: Authority) -> tuple:
     return (authority.owner, authority.account_digest, authority.generation,
-            authority.config_revision, authority.authorization_revision)
+            authority.limits_digest, authority.next_limits_digest,
+            authority.authorization_revision)
 
 
 def _frozen_intent(intent: Intent) -> tuple:
-    return (intent.owner, intent.account_digest, intent.generation, intent.config_revision,
-            intent.authorization_revision)
+    return (intent.owner, intent.account_digest, intent.generation, intent.limits_digest,
+            intent.next_limits_digest, intent.authorization_revision)

@@ -285,6 +285,14 @@ def test_daily_ceiling_alerts_once_per_day_when_the_net_loss_reaches_it(tmp_path
     assert rig.kinds() == [AlertKind.DAILY_CEILING_REACHED] * 2
 
 
+def test_daily_ceiling_alerts_at_the_ceiling_in_force(tmp_path, monkeypatch):
+    rig = Rig(tmp_path)
+    monkeypatch.setattr("tickr.runtime.watch.realized_loss_today", lambda engine, now: D(20))
+    rig.watch.daily_ceiling = lambda: D(20)
+    rig.watch.check()
+    assert "reached the 20 USD ceiling" in rig.store.journal(ALERT)[0].body["text"]
+
+
 def test_daily_ceiling_uses_the_real_net_result(tmp_path):
     rig = Rig(tmp_path)
     t = rig.engine.open_trade("ABC", D(100), D(10), D(5), D(1))

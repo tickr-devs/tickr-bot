@@ -24,7 +24,7 @@ from tickr.api.server import (
 from .test_remote import NOW, PHONE, REMOTE, link_code, paired, redeem, remote, with_remote_hosts
 from .test_server import ROOT, Clock, doc
 
-PROXY = "127.0.0.1"  # the test client's TCP peer, as Caddy's and tailscale serve's
+PROXY = "127.0.0.1"  # the test client's TCP peer, as Caddy's
 CLIENT = "203.0.113.5"  # documentation addresses (RFC 5737)
 OTHER = "203.0.113.6"
 SERVED = 404  # GET /status past authorization: these servers have no bot status file

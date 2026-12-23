@@ -10,10 +10,7 @@ never waits for their ~40 market-data reads. That thread only reads market data,
 records (`CaptureWriter`, one lock around every write) and folds the session bars (`SessionFolds`,
 one lock); the loop collects a finished pass on a later pass (`collect`, never waits) and does
 everything else itself: the journal, the discovery.jsonl pass record, the candidate list. Strategy
-evaluation is `runtime.evaluation`; the service copies its WATCH set into `watch`. The
-screener-signal observer (`observers.ignition`, optional) gets each pass's
-screener rows and snapshot quotes on the discovery thread and the stream's quotes on the
-provider's thread (it has its own lock); its open paper trades are followed on the stream.
+evaluation is `runtime.evaluation`; the service copies its WATCH set into `watch`.
 """
 
 from __future__ import annotations
@@ -55,7 +52,6 @@ from tickr.data.discovery import (
 from tickr.data.folds import SessionFolds
 from tickr.data.health import FanOut, StreamHealth, StreamState
 from tickr.engine.core import Engine, Leg
-from tickr.observers.ignition import Ignition
 from tickr.runtime.profiles import ProfileRecorder
 from tickr.runtime.screeners import ScreenerRecorder, decision_session
 from tickr.store import Store
@@ -69,10 +65,6 @@ DISCOVERY_FAILED = "discovery-failed"
 # A capture record outside discovery (the screener recorder's lists or a bot-start event) not
 # written: `what` names it; the run goes on without it.
 CAPTURE_FAILED = "capture-failed"
-# The screener-signal observer failed in a pass (discovery and trading go on).
-IGNITION_FAILED = "ignition-failed"
-# `[observers] ignition` could not be loaded at start (the bot runs without it).
-IGNITION_NOT_LOADED = "ignition-not-loaded"
 PROFILE_RECORDER = "profile-recorder"  # its `what` for the profile recorder after a pass
 # The day's discovery.jsonl could not seed the refused-symbol memory (the bot starts with it empty).
 REFUSED_SYMBOLS_UNREAD = "refused-symbols-unread"
@@ -88,27 +80,24 @@ class StreamInbox:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._latest: dict[str, Quote] = {}
-        # The quote each newest one replaced: the price collar's previous quote (backlog T10).
-        self._previous: dict[str, Quote] = {}
         self._events: deque[tuple[str, dict[str, Any]]] = deque()
         # When the transport last came up (connect or reconnect); None before the first.
         self._connected_at: datetime | None = None
+        # Symbols followed for the model alone, set by the loop: not in the apps' quotes file.
+        # A symbol is here before its first quote can come and until its last one is forgotten.
+        self.unshown: frozenset[str] = frozenset()
 
     def on_quote(self, quote: Quote) -> None:
         with self._lock:
             previous = self._latest.get(quote.symbol)
             if previous is None or quote.provider_time >= previous.provider_time:
                 self._latest[quote.symbol] = quote
-                if previous is not None:
-                    self._previous[quote.symbol] = previous
 
     def on_quote_withdrawn(self, symbol: str) -> None:
         """A book that is no longer firm: `latest` serves nothing for the symbol until its
-        next quote (the previous quote stays for the price collar)."""
+        next quote."""
         with self._lock:
-            withdrawn = self._latest.pop(symbol, None)
-            if withdrawn is not None:
-                self._previous[symbol] = withdrawn
+            self._latest.pop(symbol, None)
 
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         with self._lock:
@@ -137,16 +126,11 @@ class StreamInbox:
         with self._lock:
             return self._latest.get(symbol)
 
-    def latest_and_previous(self, symbol: str) -> tuple[Quote | None, Quote | None]:
-        """The newest quote of `symbol` and the one it replaced, read together (so a quote
-        arriving between two reads cannot pair a newest with the wrong previous)."""
+    def snapshot(self) -> tuple[dict[str, Quote], frozenset[str]]:
+        """A copy of the newest quote of every symbol and, of the same moment, the symbols not to
+        show (for the quotes file thread)."""
         with self._lock:
-            return self._latest.get(symbol), self._previous.get(symbol)
-
-    def snapshot(self) -> dict[str, Quote]:
-        """A copy of the newest quote of every symbol (for the quotes file thread)."""
-        with self._lock:
-            return dict(self._latest)
+            return dict(self._latest), self.unshown
 
     def connected_at(self) -> datetime | None:
         """When the transport last came up: a quote received before it predates a gap in the
@@ -157,7 +141,6 @@ class StreamInbox:
     def forget(self, symbol: str) -> None:
         with self._lock:
             self._latest.pop(symbol, None)
-            self._previous.pop(symbol, None)
 
     def last_receipt(self) -> datetime | None:
         with self._lock:
@@ -229,47 +212,6 @@ class DiscoveryOutcome:
     seconds: float  # how long the pass took (monotonic clock)
     result: DiscoveryResult | None  # None when it failed
     error: Exception | None  # why it failed (any exception: never raised into the loop)
-    ignition_error: Exception | None = None  # the screener-signal observer's failure, if any
-
-
-class _Tee:
-    """Discovery's capture sink: the capture writer, then the screener-signal observer. An
-    observer failure is kept (journaled by the loop) and never reaches discovery."""
-
-    def __init__(self, capture: CaptureWriter | None, ignition: Ignition) -> None:
-        self.capture = capture
-        self.ignition = ignition
-        self.error: Exception | None = None
-
-    def _observe(self, call: Callable[[], None]) -> None:
-        try:
-            call()
-        except Exception as exc:  # noqa: BLE001 - an observer never stops discovery
-            self.error = self.error or exc
-
-    def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime,
-                 *, session: ScreenerSession | None = None) -> None:
-        """Captured to screener.jsonl, an extended pass's lists with their session; only
-        regular-session lists reach the ignition observer."""
-        if self.capture is not None:
-            self.capture.screener(rows, provider, receipt_time, session=session)
-        if session is None:
-            self._observe(lambda: self.ignition.screener(rows, provider, receipt_time))
-
-    def screener_skipped(self, kinds: Sequence[ScreenerKind], cause: str, source: str,
-                         receipt_time: datetime) -> None:
-        if self.capture is not None:
-            self.capture.screener_skipped(kinds, cause, source, receipt_time)
-
-    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime,
-             *, session: ScreenerSession | None = None) -> None:
-        if self.capture is not None:
-            self.capture.bars(bars, provider, receipt_time, session=session)
-
-    def quotes(self, quotes: Sequence[Quote], provider: str, source: str) -> None:
-        if self.capture is not None:
-            self.capture.quotes(quotes, provider, source)
-        self._observe(lambda: self.ignition.quotes(quotes, provider, source))
 
 
 Spawn = Callable[[Callable[[], None]], threading.Thread | None]
@@ -376,7 +318,7 @@ class MarketRuntime:
                  health: StreamHealth, inbox: StreamInbox, capture: CaptureWriter | None,
                  calendar: SessionCalendar | None,
                  now: Callable[[], datetime], monotonic: Callable[[], float],
-                 spawn: Spawn = daemon_thread, ignition: Ignition | None = None) -> None:
+                 spawn: Spawn = daemon_thread) -> None:
         self.engine = engine
         self.config = config
         self.source = source
@@ -387,20 +329,21 @@ class MarketRuntime:
         self.session_folds = SessionFolds()  # each symbol's session, from pass to pass
         self.now = now
         self.monotonic = monotonic
-        self.ignition = ignition
         listeners: list[QuoteListener] = [health, inbox]
         self.captured_quotes: TradedQuotes | None = (
             None if capture is None else TradedQuotes(capture))
         if self.captured_quotes is not None:
             listeners.append(self.captured_quotes)
-        if ignition is not None:
-            listeners.append(ignition)
         self.listener = FanOut(*listeners, on_error=inbox.on_listener_error)
         self.settings = DiscoverySettings.from_config(config)
         self.subscribed: set[str] = set()
         self.watch: set[str] = set()  # the strategy's WATCH symbols, set by the service
         # Observers' WATCH and ENTER symbols, set by the service; lowest priority on the stream
         self.observer_watch: set[str] = set()
+        # The model's symbols of the day (runtime.model_evaluation): their quotes only, so one
+        # is there at the minute the model enters. Not captured, like a candidate's, and those
+        # followed for nothing else stay out of the apps' quotes file (`StreamInbox.unshown`).
+        self.model_symbols: frozenset[str] = frozenset()
         self.discovery: DiscoveryState | None = None
         self._refused_symbols = RefusedSymbols()  # unknown to a route, kept for the session
         self._checked_symbols = CheckedSymbols()  # last decided, read least recent first
@@ -514,12 +457,6 @@ class MarketRuntime:
             return set()
         return {c.instrument.symbol for c in self.discovery.candidates}
 
-    def _observer_symbols(self) -> set[str]:
-        """The symbols the observers watch, the screener-signal observer's open paper trades
-        included."""
-        paper = set() if self.ignition is None else self.ignition.watching()
-        return self.observer_watch | paper
-
     def _sync_subscriptions(self) -> None:
         """One pass of `_apply_subscriptions`; a change of the bot's subscribed set is
         journaled as `stream-subscriptions`: the symbols `added` and `removed` by this pass,
@@ -541,15 +478,16 @@ class MarketRuntime:
     def _apply_subscriptions(self) -> None:
         """Quotes for the open positions, the working entries and the strategy's WATCH symbols
         (spec 6), the discovery candidates (so a quote is there the first minute the strategy
-        says ENTER) and the observers' symbols, in one subscribe of what is new and one
-        unsubscribe of what is no longer wanted. The stream has one connection for the whole
+        says ENTER), the model's and the observers' symbols, in one subscribe of what is new and
+        one unsubscribe of what is no longer wanted. The stream has one connection for the whole
         market (runtime.massive_market): following a symbol is bookkeeping, so no set is
         capped, paused or ordered. Only the position, entry and WATCH symbols' quotes are
         written to the capture (`captured_quotes`)."""
         essential = self._position_symbols() | self._entry_symbols() | self.watch
         if self.captured_quotes is not None:
             self.captured_quotes.symbols = frozenset(essential)
-        desired = essential | self._candidate_symbols() | self._observer_symbols()
+        shown = essential | self._candidate_symbols() | self.observer_watch
+        desired = shown | self.model_symbols
         removed = self.subscribed - desired
         if removed:
             try:
@@ -560,6 +498,7 @@ class MarketRuntime:
             for symbol in removed:
                 self.inbox.forget(symbol)
             self.subscribed -= removed
+        self.inbox.unshown = self.model_symbols - shown  # once the removed quotes are forgotten
         self._subscribe(desired - self.subscribed)
 
     def _sync_ticks(self) -> None:
@@ -672,9 +611,7 @@ class MarketRuntime:
         # Everything the thread uses is taken here; it never touches the store, the engine,
         # subscriptions or this object's state.
         source = _StopsBetweenRequests(self.source, self._worker.stopping)
-        settings, screen, ignition = self.settings, self.screen, self.ignition
-        tee = None if ignition is None else _Tee(self.capture, ignition)
-        capture = self.capture if tee is None else tee
+        settings, screen, capture = self.settings, self.screen, self.capture
         refused, checked, folds, clock, monotonic = (
             self._refused_symbols, self._checked_symbols, self.session_folds, self.now,
             self.monotonic)
@@ -686,14 +623,7 @@ class MarketRuntime:
                                   refused, folds, checked, session)
             except Exception as exc:  # noqa: BLE001 - collected and journaled by the loop
                 return DiscoveryOutcome(now, clock(), monotonic() - begun, None, exc)
-            failed: Exception | None = None
-            if tee is not None and ignition is not None:
-                failed = tee.error
-                try:
-                    ignition.after_pass(day, result.universe_symbols(), clock())
-                except Exception as exc:  # noqa: BLE001 - journaled by the loop
-                    failed = failed or exc
-            return DiscoveryOutcome(now, clock(), monotonic() - begun, result, None, failed)
+            return DiscoveryOutcome(now, clock(), monotonic() - begun, result, None)
 
         if self._worker.start(job):
             self._discovery_anchor = anchor
@@ -709,13 +639,6 @@ class MarketRuntime:
         outcome = self._worker.take()
         if outcome is None:
             return
-        if outcome.ignition_error is not None:
-            exc = outcome.ignition_error
-            with self.engine.store.transaction():
-                self.engine.store.append(IGNITION_FAILED, {
-                    "error": type(exc).__name__,
-                    "detail": str(exc)[:self.config.market_data.failure_detail_max_chars]},
-                    run_id=self.engine.run_id)
         result = outcome.result
         if result is None:
             assert outcome.error is not None

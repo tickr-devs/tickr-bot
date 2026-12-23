@@ -7,13 +7,15 @@ under a generation of its own and names that generation in the key state. The ch
 pending, with entries closed, until a restarted bot has shown that it runs the new key. A
 removal goes the same way, to no key at all; only then are stored keys deleted.
 
-Not wired: no process runs this.
+`broker/keyprocess.py` runs it for an environment that names a `credential_state_file`; none
+does yet.
 """
 
 from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
 
@@ -28,10 +30,21 @@ REMOVALS = {RemoveMode.NOW: BrokerChangeKind.REMOVE_NOW,
             RemoveMode.WHEN_FLAT: BrokerChangeKind.REMOVE_WHEN_FLAT}
 
 
+@dataclass(frozen=True)
+class Reading:
+    """What a read answers. The attempt alone cannot tell how a choice or a removal ended: it says
+    `selected` even if storing the key failed, and a removal drops it. The key state can."""
+
+    attempt: AttemptView | None
+    generation: int | None  # the committed key; None = none
+    pending: str | None  # the change under way
+
+
 class KeyStore(Protocol):
     """Where the bot's start reads its key from."""
 
-    def put(self, generation: int, candidate: Candidate, account_id: str) -> None:
+    def put(self, generation: int, candidate: Candidate, account_id: str,
+            token: str | None) -> None:
         """Keep the key for `generation`, whole or not at all. Never touches the key of another
         generation, so the active one works until the bot restarts. A generation is stored once
         at most: a key whose change failed keeps its number, and no later key gets it."""
@@ -71,12 +84,14 @@ class KeyWorker:
                                           self._environment, grant.generation)
             return self._book.create(grant.owner, self._environment, candidate, now)
 
-    def latest(self, token: str, now: datetime) -> AttemptView | None:
-        """The owner's latest attempt as `poll` last left it. Asks the broker nothing, so a read
-        grant may be used again until it expires."""
+    def read(self, token: str, now: datetime) -> Reading:
+        """The key state, and the owner's latest attempt as `poll` last left it. Asks
+        the broker nothing, so a read grant may be used again until it expires."""
         with self._lock:
             grant = self._grant(token, Action.READ, now)
-            return self._book.latest(grant.owner, self._environment)
+            record = self._state.read()
+            return Reading(self._book.latest(grant.owner, self._environment),
+                           record.generation or None, record.pending)
 
     def poll(self, now: datetime) -> None:
         """Ask the broker once about each attempt under way. The worker's own loop calls this;
@@ -95,10 +110,10 @@ class KeyWorker:
             self._unchanged(grant)
             chosen = self._book.select(grant.owner, self._environment, grant.attempt or "",
                                        handle, grant.generation, now)
-            generation = self._state.begin(
-                "connect" if grant.generation is None else "replace", grant.generation)
+            generation = self._state.begin(BrokerChangeKind.REPLACE, grant.generation, now)
             try:
-                self._store.put(generation, chosen.candidate, chosen.account_id)
+                self._store.put(generation, chosen.candidate, chosen.account_id,
+                                chosen.token)
             except Exception:  # noqa: BLE001 - whatever failed, the active key was not touched
                 stored = False
             else:
@@ -106,7 +121,8 @@ class KeyWorker:
             if not stored:  # raised out here so the store's error, key and all, is not its context
                 self._state.settle()
                 raise EnrollmentRefused("the key could not be stored; the active key is unchanged")
-            return self._state.install(grant.owner, chosen.account_digest)
+            return self._state.install(grant.owner, chosen.account_digest,
+                                       chosen.candidate.last4, chosen.account_label)
 
     def remove(self, token: str, now: datetime) -> None:
         """Start removing the active key, and drop any key being checked. The pending
@@ -117,24 +133,31 @@ class KeyWorker:
             grant = self._grant(token, Action.REMOVE, now)
             if grant.generation is None or grant.mode is None:
                 raise EnrollmentRefused("no key is connected")
-            self._state.begin(REMOVALS[grant.mode], grant.generation)
+            self._state.begin(REMOVALS[grant.mode], grant.generation, now)
             for owner in self._rules.owners:
                 self._book.supersede(owner, self._environment)
             if grant.mode is RemoveMode.NOW:
                 self._state.clear()
 
-    def advance_removal(self, flat: Callable[[], bool]) -> None:
+    def advance_removal(self, flat: Callable[[int], bool]) -> None:
         """Take the key out of the key state once its removal is due; the worker's own loop calls
-        this. `flat` asks the broker and is called only after entries have closed: True means no
-        position, no working order and no order whose outcome is unknown. A removal at once that
+        this. `flat` is given the change's number and called only after entries have closed: True
+        means that the broker, read after this change began, showed no position and no working
+        order, and that no order's outcome is unknown. A removal at once that
         a crash interrupted is finished without asking."""
         with self._lock:
             record = self._state.read()
             if record.generation == 0:
                 return
             if record.pending == BrokerChangeKind.REMOVE_NOW or (
-                    record.pending == BrokerChangeKind.REMOVE_WHEN_FLAT and flat()):
+                    record.pending == BrokerChangeKind.REMOVE_WHEN_FLAT and flat(record.issued)):
                 self._state.clear()
+
+    def show(self, committed: Callable[[int], None]) -> None:
+        """Call `committed` with the committed generation (0: none) while no request is changing
+        it, so what it does is never overtaken by an account choice halfway."""
+        with self._lock:
+            committed(self._state.read().generation)
 
     def adopted(self, generation: int) -> bool:
         """End the pending change once a bot runs on `generation` (0: it runs without a key) and

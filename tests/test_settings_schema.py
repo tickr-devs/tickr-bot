@@ -83,6 +83,14 @@ def test_keys_are_unique_and_a_strategy_has_no_sizing_of_its_own():
     assert not [k for _, k in keys if k.startswith("sizing.")]
 
 
+def test_the_dollar_settings_their_percents_and_the_position_count_are_money_limits():
+    assert {s.key for s in SETTINGS if s.money_limit} == {
+        s.key for s in SETTINGS if s.owner == schema.PLATFORM
+        and s.unit is schema.Unit.USD} | {
+            "risk.max_open_positions", "risk.planned_loss_percent",
+            "risk.position_notional_cap_percent", "risk.max_daily_loss_percent"}
+
+
 def test_rules_name_schema_keys_on_the_left_and_existing_keys_on_the_right():
     for rule in schema.RULES:
         assert rule.left in schema.settings_of(SETTINGS, rule.owner)
@@ -111,8 +119,7 @@ P = schema.PLATFORM
     ({"risk.max_quote_age_seconds": "5"}, [("risk.max_quote_age_seconds", Cause.WRONG_TYPE)]),
     ({"risk.max_quote_age_seconds": float("nan")},
      [("risk.max_quote_age_seconds", Cause.WRONG_TYPE)]),
-    ({"risk.symbol_cooldown_after_loss_enabled": 1},
-     [("risk.symbol_cooldown_after_loss_enabled", Cause.WRONG_TYPE)]),
+    ({"session.premarket_enabled": 1}, [("session.premarket_enabled", Cause.WRONG_TYPE)]),
     ({"risk.max_working_entries": 0}, [("risk.max_working_entries", Cause.BELOW_MINIMUM)]),
     ({"risk.max_quote_age_seconds": 0}, [("risk.max_quote_age_seconds", Cause.BELOW_MINIMUM)]),
     ({"risk.max_clock_skew_seconds": 0}, []),
@@ -141,9 +148,6 @@ def test_loosening_protection_waits_for_the_next_session_and_needs_face_id():
         Applies.NEXT_SESSION, needs_face_id=True)
     assert schema.change_effect(ceiling, 5000, 4000) == schema.ChangeEffect(
         Applies.AT_ONCE, needs_face_id=False)
-    cooldown = specs["risk.symbol_cooldown_after_loss_enabled"]
-    assert schema.change_effect(cooldown, True, False).needs_face_id
-    assert not schema.change_effect(cooldown, False, True).needs_face_id
     for key in ("session.premarket_enabled", "session.postmarket_enabled"):
         # A running day keeps its hours in both directions; only trading more needs Face ID.
         assert schema.change_effect(specs[key], False, True) == schema.ChangeEffect(
@@ -165,7 +169,7 @@ def _schema_file(tmp_path: Path, text: str) -> Path:
 @pytest.mark.parametrize(("change", "match"), [
     (lambda t: t.replace('[platform."risk.max_daily_loss_usd"]', '[platform."risk.gone"]'),
      "risk.max_daily_loss_usd"),
-    (lambda t: t + '\n[platform."risk.symbol_cooldown_after_loss_enabled"]\nstep = 1\n', "on/off"),
+    (lambda t: t + '\n[platform."session.premarket_enabled"]\nstep = 1\n', "on/off"),
     (lambda t: t + '\n[platform."risk.unknown"]\nstep = 1\n', "no record"),
     (lambda t: t.replace("step = 1000", "step = 1000\nfloor = 1", 1), "unknown fields"),
     (lambda t: t.replace("step = 0.5", "step = 0", 1), "above 0"),
@@ -187,9 +191,11 @@ def test_a_maximum_comes_from_the_schema_file(tmp_path):
         ("risk.max_open_positions", Cause.ABOVE_MAXIMUM)]
 
 
-@pytest.mark.parametrize("key", ["risk.max_weekly_loss_usd", "risk.stop_out_streak_limit"])
-def test_a_loss_lock_turned_off_or_raised_is_a_loosening(key):
-    """0 = off (backlog T11): raising the limit or setting it to 0 loosens; turning it on from 0
+@pytest.mark.parametrize("key", [
+    "risk.max_weekly_loss_usd", "risk.stop_out_streak_limit", "risk.planned_loss_percent",
+    "risk.position_notional_cap_percent", "risk.max_daily_loss_percent"])
+def test_a_limit_where_0_is_off_loosens_when_raised_or_turned_off(key):
+    """0 = off (backlog T11, X2): raising the limit or setting it to 0 loosens; turning it on from 0
     or lowering it tightens."""
     lock = schema.settings_of(SETTINGS, P)[key]
     loosen = schema.ChangeEffect(Applies.NEXT_SESSION, needs_face_id=True)

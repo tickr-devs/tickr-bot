@@ -19,6 +19,7 @@ from tickr.api import authlimit, contract
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK
 from tickr.cli import data_paths
+from tickr.engine.core import Fence
 from tickr.lock import SingleInstanceLock
 from tickr.runtime import __main__ as runtime_main
 from tickr.runtime import stopmarker, watchdog
@@ -343,7 +344,8 @@ def test_a_stop_signal_ends_the_watchdog_at_once_and_clears_its_marker(config_pa
     code, lines = run_weekend_watchdog(config_path, monkeypatch, capsys, on_sleep=stop)
     # The marker was there while it ran; exit 1 only because tests have no alert channel.
     assert code == 1 and seen == [True]
-    assert (lines[-1]["record"], lines[-1]["signal"]) == (watchdog.STOPPED, "SIGTERM")
+    # The off-server alarm writes its line from its own thread, so before or after this one.
+    assert [x["signal"] for x in lines if x["record"] == watchdog.STOPPED] == ["SIGTERM"]
     assert not run_marker(cfg).exists()
     assert signal.getsignal(signal.SIGTERM) is not runtime_main._watchdog_stop
     _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
@@ -783,6 +785,89 @@ def test_unreadable_status_of_a_stopped_bot_alerts_once(cfg, tmp_path):
         guard.check(AT + timedelta(minutes=minute))
     (shown,) = recorder.shown
     assert "an unreadable status file" in shown
+
+
+# --- the reminder of the operator's stop and entry-stop --------------------------------------
+
+REMIND = datetime(2026, 11, 16, 14, tzinfo=UTC)  # Monday 09:00 ET, operator_hold_reminder_local
+
+
+def _pause(cfg, at: datetime, fence: Fence = Fence.ENTRY_STOP) -> None:
+    database, _ = data_paths(cfg)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    store = Store.open(database, busy_timeout_seconds=0)
+    with store.transaction():
+        store.execute("INSERT INTO fences(name, cause, set_at, set_at_epoch) VALUES (?, ?, ?, ?)",
+                      (str(fence), "test", at.isoformat(), at.timestamp()))
+    store.close()
+
+
+def _reminders(cfg, tmp_path, *times: datetime) -> list[str]:
+    shown = []
+    for at in times:  # a relaunched watchdog each time: what was reminded is on disk
+        guard, recorder = sentinel(cfg, Clock(at), tmp_path)
+        guard.check(at)
+        shown += [s for s in recorder.shown if "operator-hold" in s]
+    return shown
+
+
+def test_an_operator_stop_and_pause_are_reminded_once_each_trading_day(cfg, tmp_path):
+    friday = REMIND - timedelta(days=3) + timedelta(hours=1)
+    stopmarker.write(cfg, "cmd-1", friday)
+    _pause(cfg, friday)
+    sunday = REMIND - timedelta(days=1)
+    shown = _reminders(cfg, tmp_path, sunday, REMIND - timedelta(minutes=1), REMIND,
+                       REMIND + timedelta(minutes=1), REMIND + timedelta(days=1))
+    assert len(shown) == 2
+    assert "the bot is stopped since Fri Nov 13 10:00 ET" in shown[0]
+    assert "new entries are paused since Fri Nov 13 10:00 ET" in shown[0]
+    assert stopmarker.describe(cfg) is not None  # only read
+    assert watchdog.entry_holds(data_paths(cfg)[0]) == {Fence.ENTRY_STOP: friday}
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_the_bots_own_block_after_refused_stops_is_reminded_apart(cfg, tmp_path, paused):
+    _pause(cfg, REMIND - timedelta(hours=1), Fence.STOPS_REFUSED)
+    if paused:
+        _pause(cfg, REMIND - timedelta(hours=2))
+    (shown,) = _reminders(cfg, tmp_path, REMIND, REMIND + timedelta(minutes=1))
+    assert "the bot itself has blocked new entries since Mon Nov 16 08:00 ET" in shown
+    assert ("new entries are paused since Mon Nov 16 07:00 ET by your command" in shown) is paused
+
+
+@pytest.mark.parametrize(("fence", "text"), [(Fence.ENTRY_STOP, "paused"),
+                                             (Fence.STOPS_REFUSED, "blocked new entries")])
+def test_a_hold_set_after_the_reminder_time_waits_for_the_next_day(cfg, tmp_path, fence, text):
+    _pause(cfg, REMIND + timedelta(hours=2), fence)
+    assert _reminders(cfg, tmp_path, REMIND + timedelta(hours=3)) == []
+    (shown,) = _reminders(cfg, tmp_path, REMIND + timedelta(days=1))
+    assert f"{text} since Mon Nov 16 11:00 ET" in shown and "stopped" not in shown
+
+
+def test_no_hold_no_reminder_and_an_unreadable_database_is_tried_again(cfg, tmp_path):
+    assert _reminders(cfg, tmp_path, REMIND) == []
+    database, _ = data_paths(cfg)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    database.write_bytes(b"not a database, not a database, not a database")
+    guard, recorder = sentinel(cfg, Clock(REMIND), tmp_path)
+    guard.check(REMIND)
+    assert recorder.shown == []
+    assert [r for r in records(tmp_path / "watchdog.jsonl")
+            if r["record"] == watchdog.HOLD_UNREADABLE]
+    database.unlink()
+    _pause(cfg, REMIND - timedelta(hours=1))
+    guard.check(REMIND + timedelta(minutes=1))
+    assert len(recorder.shown) == 1
+
+
+def test_an_unreadable_database_does_not_hide_the_stop(cfg, tmp_path):
+    database, _ = data_paths(cfg)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    database.write_bytes(b"not a database, not a database, not a database")
+    stopmarker.write(cfg, "cmd-1", REMIND - timedelta(hours=1))
+    (shown,) = _reminders(cfg, tmp_path, REMIND, REMIND + timedelta(minutes=1))
+    assert "the bot is stopped since" in shown
+    assert "whether new entries are paused or blocked too could not be read" in shown
 
 
 def test_low_disk_alerts_once_per_level_and_again_after_recovery(cfg, tmp_path):

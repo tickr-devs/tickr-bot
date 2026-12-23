@@ -18,9 +18,19 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from tickr.types import Bar, Quote
 
 if TYPE_CHECKING:
-    from tickr.config import RiskConfig
+    from tickr.config import Config, RiskConfig
     from tickr.data.movers import Mover
     from tickr.strategy.series import SymbolSeries
+
+
+# The name the trained model's decisions carry (tickr.model.decide): the one strategy whose entries
+# admission takes while `[model] enabled` is true.
+MODEL_STRATEGY = "model-l1"
+
+
+def deciding_strategy(config: Config) -> str:
+    """The name that decides entries: the active strategy's, the model's while it is on."""
+    return MODEL_STRATEGY if config.model.enabled else config.strategy.active
 
 
 class Verdict(StrEnum):

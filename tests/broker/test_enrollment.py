@@ -20,9 +20,9 @@ from tickr.broker.fake import FakeValidator
 T0 = datetime(2026, 11, 30, 14, 0, tzinfo=UTC)
 PENDING, CHOOSE = 300, 600
 OWNER, ENV = "1", "sandbox"
-MARGIN = BrokerAccount("ACC-0000-4821", "Margin", tradable=True)
-CASH = BrokerAccount("ACC-0000-1190", "Cash", tradable=False)
-SECOND = BrokerAccount("ACC-0000-5562", "Margin 2", tradable=True)
+MARGIN = BrokerAccount("ACC-0000-4821", "5XA14821", "Margin", tradable=True)
+CASH = BrokerAccount("ACC-0000-1190", "5XA11190", "Cash", tradable=False)
+SECOND = BrokerAccount("ACC-0000-5562", "5XA15562", "Margin 2", tradable=True)
 DIGEST_KEY = b"server-held-test-key"
 KEY = Candidate("APPKEY-1234-7Q2F", "SECRET-very-long-value")
 
@@ -53,6 +53,13 @@ def test_candidate_never_shows_its_parts():
     assert KEY.last4 == "7Q2F"
     with pytest.raises(EnrollmentRefused):
         Candidate(" ", "x")
+
+
+@pytest.mark.parametrize("bad", ["a'b", "a\nb", "a\0b", "\u043a\u043b\u044e\u0447"])
+def test_a_key_the_bots_start_could_not_read_back_is_refused(bad):
+    for parts in ((bad, "secret"), ("key", bad)):
+        with pytest.raises(EnrollmentRefused, match="a character no key has"):
+            Candidate(*parts)
 
 
 def test_approved_key_offers_only_tradable_accounts_masked():
@@ -86,6 +93,14 @@ def test_pending_then_approved_then_select_hands_out_one_activation():
         b.book.select(OWNER, ENV, view.attempt_id, handle, None, T0 + timedelta(seconds=21))
 
 
+def test_the_activation_shows_the_account_that_was_chosen():
+    for index, shown in enumerate(["••••4821", "••••5562"]):
+        b = Book(approved(CASH, MARGIN, SECOND))
+        view = b.book.create(OWNER, ENV, KEY, T0)
+        act = b.book.select(OWNER, ENV, view.attempt_id, view.choices[index].handle, None, T0)
+        assert act.account_label == shown
+
+
 def test_not_approved_in_time_expires_and_drops_the_key():
     b = Book(FakeValidator([TokenState.PENDING]))
     view = b.book.create(OWNER, ENV, KEY, T0)
@@ -93,6 +108,15 @@ def test_not_approved_in_time_expires_and_drops_the_key():
     assert view.state is AttemptState.EXPIRED
     assert view.cause == "not approved in the broker app in time"
     assert b.book._attempts[view.attempt_id].candidate is None
+
+
+def test_an_approved_key_whose_accounts_never_come_is_not_called_unapproved():
+    b = Book(FakeValidator([TokenState.PENDING, TokenState.LISTING, TokenState.LISTING]))
+    view = b.book.create(OWNER, ENV, KEY, T0)
+    assert b.book.advance(view.attempt_id, T0).state is AttemptState.PENDING
+    view = b.book.advance(view.attempt_id, T0 + timedelta(seconds=PENDING))
+    assert (view.state, view.cause) \
+        == (AttemptState.EXPIRED, "approved, but the broker gave no account list in time")
 
 
 def test_valid_attempt_expires_when_nobody_chooses():
@@ -169,7 +193,7 @@ def test_selection_refused_when_the_active_generation_changed():
 
 def test_the_validator_has_no_order_operation():
     names = {n for n in dir(Validator) if not n.startswith("_")}
-    assert names == {"begin", "poll", "accounts"}
+    assert names == {"begin", "poll", "accounts", "token"}
 
 
 class Broken(FakeValidator):
@@ -205,7 +229,7 @@ def test_a_validator_failure_ends_the_attempt_refused_and_drops_the_key(where):
 
 
 def test_an_account_id_too_short_to_mask_is_refused_not_shown():
-    b = Book(approved(BrokerAccount("4821", "Margin", tradable=True)))
+    b = Book(approved(BrokerAccount("4821", "4821", "Margin", tradable=True)))
     view = b.book.create(OWNER, ENV, KEY, T0)
     assert view.state is AttemptState.REFUSED and "4821" not in repr(view)
 

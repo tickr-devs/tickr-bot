@@ -6,9 +6,10 @@ The bot computes it; nobody names it. It is a SHA-256 (hex) over a canonical tex
   settings in the settings schema (`tickr.settings_schema.RECORDS`, owner `platform`). The
   schema has no narrower marker for owner-relevant settings, so every platform key it lists
   counts, and the part grows with the schema.
-- `model`: what decides entries. With `[model] enabled = true`, the verified bundle's identity
-  and manifest hash (`tickr.model.bundle.Bundle.manifest_sha256`; the manifest pins the sha256
-  of every model file). With it false, the active strategy's resolved values (`read_values`),
+- `model`: what decides entries. With `[model] enabled = true`, the identity and manifest hash of
+  the verified entry and exit bundles (`tickr.model.bundle.Bundle.manifest_sha256`; the manifest
+  pins the sha256 of every model file and carries the rules its scores are read with,
+  `tickr.model.rules`). With it false, the active strategy's resolved values (`read_values`),
   until backlog R28 removes the hand-written strategies. An observer's part is always its own
   strategy's values.
 
@@ -37,8 +38,9 @@ from decimal import Decimal
 from typing import Any
 
 from tickr.config import Config
-from tickr.model.bundle import bundle_folder, open_bundle
+from tickr.model.bundle import ENTRY_BUNDLE, EXIT_BUNDLE, Bundle, bundle_folder, read_bundle
 from tickr.model.errors import ModelRefused
+from tickr.model.rules import entry_rules, exit_rules
 from tickr.settings_schema import PLATFORM, RECORDS
 
 IDENTITY_TABLE = "strategy"  # [strategy]: name and version
@@ -92,14 +94,25 @@ def strategy_part(values: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def model_part(config: Config) -> dict[str, Any]:
-    """The configured bundle's identity and manifest hash, after it verifies."""
+    """The identity and manifest hash of the bundles that decide entries and exits, after their
+    files verify. The manifests carry the rules the scores are read with (`tickr.model.rules`): one
+    that does not is refused here, before anything is decided."""
     try:
-        bundle = open_bundle(bundle_folder(config))
+        entry, exits = (read_bundle(bundle_folder(config, key))
+                        for key in (ENTRY_BUNDLE, EXIT_BUNDLE))
+        entry_rules(entry)
+        exit_rules(exits, entry)
     except ModelRefused as exc:
         raise SettingsVersionRefused("model_bundle", str(exc)) from exc
     except OSError as exc:  # an unreadable folder or file: refused like a bundle that fails
         raise SettingsVersionRefused("model_bundle", f"{type(exc).__name__}: {exc}") from exc
-    return {"bundle": bundle.identity, "manifest_sha256": bundle.manifest_sha256}
+    return bundles_part(entry, exits)
+
+
+def bundles_part(entry: Bundle, exits: Bundle) -> dict[str, Any]:
+    """What names the two verified bundles, their rules included."""
+    return {key: {"bundle": bundle.identity, "manifest_sha256": bundle.manifest_sha256}
+            for key, bundle in ((ENTRY_BUNDLE, entry), (EXIT_BUNDLE, exits))}
 
 
 def compute(platform: Mapping[str, Any], model: Mapping[str, Any]) -> SettingsVersion:

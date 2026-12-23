@@ -15,7 +15,9 @@
       },
       "change": null,
       "live_ready": null,
-      "live_on": null
+      "live_on": null,
+      "live_state": null,
+      "limits_to_confirm": false
     },
     {
       "environment": "production",
@@ -32,8 +34,11 @@
       },
       "change": null,
       "live_ready": true,
-      "live_on": true
+      "live_on": true,
+      "live_state": "on",
+      "limits_to_confirm": false
     }
   ],
+  "owner": null,
   "api_version": 1
 }

@@ -40,6 +40,7 @@ STATEMENT = "I approve trading with real money at the configured limits."
 def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     shutil.copytree(ROOT / "config" / "calendar", tmp_path / "config" / "calendar")
+    shutil.copy(ROOT / "config" / "settings_schema.toml", tmp_path / "config")
     return config.load(ROOT / "config" / "bot.toml", root=tmp_path)
 
 
@@ -56,7 +57,8 @@ def _enabled(cfg: config.Config, name: str) -> config.Config:
 
 
 def _authorize(cfg: config.Config, name: str, **fields: str) -> Path:
-    record = {"environment": name, "config_digest": cfg.digest, "approved_on": "2026-11-20",
+    record = {"environment": name, "config_digest": config.config_digests(cfg).fixed,
+              "revision": 1, "approved_on": "2026-11-20",
               "statement": STATEMENT, **fields}
     path = cfg.root / cfg.environments[name].authorization_file
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,9 +94,23 @@ def test_endpoint_answers_its_schema_and_refuses_post(cfg):
         server.shutdown()
         server.server_close()
     assert body["environment"] == cfg.environment_name
-    assert body["config_digest"] == cfg.digest
+    assert body["config_digest"] == config.config_digests(cfg).fixed
     clean = next(c for c in body["checklist"] if c["code"] == "clean_days")
     assert (clean["state"], clean["value"]) == ("fail", f"0 / {cfg.api.readiness_clean_days}")
+
+
+def test_an_unreadable_settings_schema_is_a_typed_answer(cfg):
+    (cfg.root / cfg.api.settings_schema_file).unlink()
+    server = make_server(replace(settings_from_config(cfg), port=0), Clock(T0))
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    try:
+        resp, payload = request(server, "GET", "/readiness")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert (resp.status, doc(payload)["error"], doc(payload)["cause"]) == (
+        503, "unavailable", "settings schema unreadable: FileNotFoundError")
 
 
 def test_every_environment_shows_the_gate_itself_without_switching(cfg):
@@ -265,12 +281,31 @@ def _watchdog(cfg, day: str, running: bool = True) -> None:
 @pytest.mark.parametrize(("day", "state"), [(None, FAIL), ("2026-11-13", UNKNOWN),
                                             (T0.date().isoformat(), PASS)])
 def test_unattended_safeguard_is_the_watchdog_started_today(cfg, day, state):
-    # The shipped config is the server's, without host services: the journal answers there too.
-    assert cfg.api.system_services != config.SYSTEM_SERVICES_MAC
     if day is not None:
         _watchdog(cfg, day)
     check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)
     assert check.state is state and check.value == day
+
+
+def _journal_line(cfg, line: str) -> None:
+    with ReadinessSettings.from_config(cfg).watchdog_journal.open("a", encoding="utf-8") as file:
+        file.write(line + "\n")
+
+
+def test_a_watchdog_start_without_a_session_keeps_the_last_session_day(cfg):
+    """The watchdog runs at every hour, so weekends and holidays write a start line too."""
+    _watchdog(cfg, T0.date().isoformat())
+    _journal_line(cfg, json.dumps({"record": "watchdog-start", "no_session": "weekend"}))
+    check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)
+    assert (check.state, check.value) == (PASS, T0.date().isoformat())
+
+
+def test_an_unreadable_watchdog_journal_leaves_the_safeguard_unknown(cfg):
+    _watchdog(cfg, T0.date().isoformat())
+    _journal_line(cfg, "not json")
+    check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)
+    assert (check.state, check.value, check.cause) == (
+        UNKNOWN, None, "watchdog journal unreadable (JSONDecodeError)")
 
 
 def test_a_watchdog_stopped_today_is_no_safeguard(cfg):

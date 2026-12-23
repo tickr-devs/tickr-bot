@@ -21,14 +21,25 @@ environment, and today's keys come from the bot's env file.
    could name its own and read what is sealed to it.
 2. The owner confirms with a fresh passkey. tickr-auth signs a broker grant for one action,
    environment and key generation; for a new key it also names the envelope's digest.
-3. The API relays envelope and grant to the worker. It decides nothing about them.
+   With it comes a grant that only reads, for as long as a change may take.
+3. The API relays envelope and grant to the worker (`api/keyrelay.py`, `POST /broker/key` on the
+   page's live socket). It decides nothing about them.
 4. The worker checks the grant itself (`api/brokergrant.py`), spends it, opens the envelope and
-   starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders.
+   starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders
+   (`broker/webull/keycheck.py`). The broker's silence is no verdict: it is asked again until the
+   attempt's time is up. The token the owner approves meanwhile stays in memory
+   until step 6 and is stored with the key, so the bot starts with it and the owner approves once.
 5. The owner picks the account by a one-use handle, with a grant for that.
 6. The worker writes the change as pending, which closes entries, stores the key under a new
    generation and names it in the key state (`broker/keyworker.py`). The old key stays in the
    store. The change ends once a restarted bot reads the chosen account with the new key; every
    other stored key is deleted just before that.
+
+The API reaches the worker only through a Unix socket (`broker/keysocket.py`) that answers no
+other account: one request, one answer. A refusal carries the worker's own words and nothing of
+the request. A lost answer is not asked for again, since the grant is spent. A read tells what
+came of it: a new key by its attempt, an account choice or a removal by the committed generation
+and the pending change, which it carries too.
 
 Removing the key takes a grant of its own, for one of two ways. Both close entries at once.
 `remove_now` takes the key out of the key state in the same step: a position that is still open
@@ -54,28 +65,85 @@ key at the broker.
 - RSA-OAEP, SHA-256 for both hash and MGF1, a key of 3072 bits or more.
 - Label (UTF-8 lines, no trailing newline): `tickr-broker-key/v1`, the owner's account id, the
   environment, the active generation the page showed (`none` for the first key).
+- The page takes the account id from `GET /broker` (`owner`) and the generation from the
+  `generation` of `active` there, `none` when `active` is null. An API that names either wrongly gets
+  an envelope that does not open: the grant tickr-auth signs names the real ones.
 - Sent as standard base64. The grant's `envelope` is base64url SHA-256 of that text, unpadded.
 
 ## The stored keys
 
-`broker/keystore.py` keeps one file per generation in a folder on the data disk that only the
-worker's account can enter. Each file is sealed with AES-256-GCM for its environment and
+`broker/keystore.py` keeps one file per generation in a folder on the server's disk that only the
+worker's account can enter. A file holds the key pair,
+its account id and the approved access token (null where the broker checks none). Each file is
+sealed with AES-256-GCM for its environment and
 generation, so a file moved to another name does not open. The data key comes from the server's
 secret store into memory and is never on that disk, so a disk or a snapshot of it alone gives no
 key. A file is written once. Older files are deleted only after the key to keep has
 been opened; a removal deletes them all.
 
+## The worker process
+
+`python -m tickr.broker.keyprocess serve` (`broker/keyprocess.py`, `[broker_keys]`) serves every
+environment whose `credential_state_file` is named, each with its own socket, store folder and
+state. `new-keys` makes its three secrets, `public-key` prints the key the site pins, `set-up`
+makes an environment's first state once.
+
+Beside answering requests it works in rounds: it asks Webull about a key being checked, takes a
+key out once its removal is due, keeps the handover file equal to the committed key and ends a
+change. It believes only the running bot's own report (`broker/keyreport.py`,
+`runtime/key_change.py`), written to a folder the API does not mount: which generation the bot
+runs, whether it read the account, and whether the account is flat by a broker read made after
+that very change closed entries. A missing or old report leaves a new key pending. For a removal
+it means that nothing runs the key any more.
+
+## What the bot does on a change
+
+`runtime/key_change.py` looks at the key state on every loop pass. While the committed key
+is not the one it runs, the bot asks for its own restart as soon as the handover file holds that
+key and it has no open trade and no live order; until then it keeps the key it was started with,
+because the other key may be for another account. That also covers a key committed while the bot
+was starting, and a start that got a key the worker then never committed. It asks once for each
+pair of the two keys, across restarts (journal `key-restart-requested`): a start that still did
+not load the key is journaled as `key-change-failed` and entries stay closed. A bot that is not
+running picks the key up at its next start. A key that was taken out ends the bot. An
+account chosen in the app (`choose-account`) counts only for the key it was chosen under, so a
+new key trades the account picked with it.
+
+The watchdog holds the key too, for its read-only checks. It follows the bot: once another key is
+handed over and the bot's database shows no open trade and no live order, it ends and Docker starts
+it again with that key. When the key was taken out it ends at once. It ends once for a key; a start
+that still did not load it alerts `watchdog-cannot-check` and goes on with every check that needs
+no broker. An account that looks flat counts only when the bot's last report names the watchdog's
+own key; otherwise the watchdog reports that it cannot check. Without a key it reports that only
+while the bot's database still shows an open trade or a live order.
+
+## From the store to the bot
+
+The worker writes the committed key to `<environment>.env` in a folder in the server's memory
+(`broker/keyhandover.py`): the variables the env file would hold, the access token and the
+generation. The worker owns the folder and the bot's group may read it. The container entrypoint
+loads the file after the env file when `TICKR_KEY_FILES` names it, and drops what the env file
+says about the variables in `TICKR_KEY_NAMES`: with no file the job starts without any key. The API runs under the bot's
+account too, so its container does not get the folder.
+
+Without the file no generation is set and the trading gate stays closed. The adapter puts the
+token where the SDK looks for one, once per generation (`broker/webull/keytoken.py`), so a token
+Webull renewed later is kept and a token of an older key is not.
+
 ## The key state
 
 `credential_state_file` says which key is active; `config.credential_state` reads it before every
-entry and `broker/keystate.py` is what writes it. No key and no account id is in it.
+entry and `broker/keystate.py` is what writes it. Of the key and the account it holds only what
+may be shown.
 
 | Field | Meaning |
 |---|---|
 | `generation` | The active key's number; 0 when none is connected. The bot trades only if it was started with the same number. |
 | `issued` | The highest number ever given out. Every change takes a new one when it starts, so the number of a removed key or of a failed change is never used again. |
 | `owner`, `account_digest` | Who entered the key and which account it is for; null without a key. |
+| `key_last4`, `account_label` | What `GET /broker` shows of the key: its last characters and the masked account; null without a key. |
 | `pending` | The change under way. While it is set, no entry is sent. |
+| `changing_since` | When that change began; null without one. |
 
 While entries are closed, sells, stop moves and cancels still pass on the key the bot was started
 with (`trading_gate(protective=True)`), so an open position keeps its stop and its exit. That ends
@@ -86,8 +154,30 @@ the owner authorization file, that file must name the generation the bot runs.
 A worker that stops halfway leaves `pending` set, so entries stay closed until the change is
 settled.
 
+## On the server
+
+`ops/keys/compose.yaml` runs the worker from the bot's release image as a compose project of its
+own (`tickr-keys`), under the account `tickr-keys`, with a read-only root and no capabilities.
+Stopped, it leaves the bot trading on its key; only a change waits. `ops/keys/smoke.sh` starts it
+that way in CI. The folders have the same path on the host and in every container:
+
+| Folder | Owner, group, mode | Seen by |
+|---|---|---|
+| `/srv/tickr-keys/store` | `tickr-keys`, 0700 | the worker |
+| `/srv/tickr-keys/state` | `tickr-keys`, 0755 | the worker writes; API, bot, watchdog, start checks read |
+| `/run/tickr-keys/socket` | `tickr-keys`, the bot's group, 2750 | the worker writes; API reads |
+| `/run/tickr-keys/handover` | `tickr-keys`, the bot's group, 2750 | the worker writes; bot, watchdog, start checks read |
+| `/run/tickr-keys/report` | the bot's account, 0755 | the bot writes; the worker and the watchdog read |
+
+The API runs under the bot's account, so what it may not see is what its container does not mount.
+The account, the folders, the secret and the refusal of instance metadata are tickr-infra's.
+`render-systemd` writes the folders into `limits.env`. While no environment names a
+`credential_state_file`, a missing folder stops nothing: Docker makes it, owned by root. So
+tickr-infra's `tickr-keys-setup` sets the owner and mode of folders that are already there too.
+Once an environment names one, a container refuses to start without them and `deploy-server.sh`
+refuses folders that differ from this table (`keys-folder-unsafe`).
+
 ## Not yet done
 
-The worker process and its socket, its private key and data key on the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
-changes in `GET /broker`, the restart that applies a key, and the page itself. Before any of it is
-switched on, the whole path gets a security review of its own.
+The server's side in tickr-infra and the page itself. Before any of it is switched on, the whole
+path gets a security review of its own.

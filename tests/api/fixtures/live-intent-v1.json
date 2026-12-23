@@ -1,0 +1,16 @@
+{
+  "environment": "production",
+  "intent_id": "aWQ",
+  "confirms": "live_on",
+  "message": "tickr-live-on/v2\naWQ\nproduction\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n3\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n-\n2\n5\n1\nf1\n4",
+  "limits": {
+    "max_daily_loss_usd": "5000",
+    "position_notional_cap_usd": "1000",
+    "max_open_positions": 20
+  },
+  "next_limits": null,
+  "next_from": null,
+  "changed": [],
+  "expires_at": "2026-11-16T15:02:00.123Z",
+  "api_version": 1
+}

@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from tickr.config import PLAIN_FOLDER, Config, ConfigError
+from tickr.config import PLAIN_FOLDER, Config, ConfigError, key_variables
 from tickr.runtime import jobtimes, restartrequest
 
 SERVICE_SUFFIX = ".service.template"
@@ -49,6 +49,8 @@ PATH_SUFFIX = ".path.template"
 BOT_SERVICE = "bot"
 PORTS_ENV = "ports.env"
 COMPOSE_ENV = "limits.env"
+# Where compose.yaml mounts the owner authorizations, relative to the repo root (/app).
+AUTHORIZATION_DIR = Path("authorization")
 # The lock file, in the request files' control folder, that the bot, restart and start units
 # hold with `flock` around their compose command (and deploy-server.sh from its running-bot check
 # to its removal of a stopped bot container), so two compose commands never act on the bot at
@@ -125,6 +127,49 @@ def _auth_sync_mount(config: Config) -> dict[str, str]:
             raise ConfigError(f"[api] {key} must be an absolute path below /, without ..")
     return {"TICKR_AUTH_SYNC_HOST": _safe("auth_sync_host_dir", str(host)),
             "TICKR_AUTH_SYNC_MOUNT": _safe("auth_sync_socket", str(mount))}
+
+
+def _authorization_mount(config: Config) -> dict[str, str]:
+    """The host folder of the owner authorizations ([runtime] authorization_host_dir), mounted
+    read-only at AUTHORIZATION_DIR; every environment's record lies directly in it."""
+    host = Path(config.runtime.authorization_host_dir)
+    if not host.is_absolute() or host == Path(host.anchor) or ".." in host.parts:
+        raise ConfigError("[runtime] authorization_host_dir must be an absolute path below /, "
+                          "without ..")
+    for name, env in config.environments.items():
+        if env.authorization_file and Path(env.authorization_file).parent != AUTHORIZATION_DIR:
+            raise ConfigError(f"[environments.{name}] authorization_file must lie directly in "
+                              f"{AUTHORIZATION_DIR}/, the folder the containers are given")
+    return {"TICKR_AUTHORIZATION_HOST": _safe("authorization_host_dir", str(host))}
+
+
+def _key_mounts(config: Config) -> dict[str, str]:
+    """The credentials worker's folders ([broker_keys]), at the same path on the host and in the
+    containers, whether they may be missing (no environment takes its key from the site), and
+    for the entrypoint the key file of every environment that does, with the variables only those
+    files may set (the bot may start in any of them, see runtime/live_switch.py). Every key state
+    lies in the one mounted folder (`config.check_key_states`)."""
+    keys = config.broker_keys
+    entered = [name for name, env in config.environments.items() if env.credential_state_file]
+    folders = {"STATE": keys.state_dir, "SOCKET": keys.socket_dir,
+               "HANDOVER": keys.handover_dir, "REPORT": keys.report_dir}
+    if len(set(folders.values())) != len(folders):
+        raise ConfigError("[broker_keys] the folders must differ: each container gets its own")
+    for name, folder in folders.items():
+        path = Path(folder)
+        if not path.is_absolute() or path == Path(path.anchor) or ".." in path.parts:
+            raise ConfigError(f"[broker_keys] {name.lower()}_dir must be an absolute path below "
+                              "/, without ..")
+    variables = [v for name in config.environments for v in key_variables(config, name)]
+    if entered and len(set(variables)) != len(variables):
+        raise ConfigError("two environments read their broker key from one variable: the key of "
+                          "one would reach the other")
+    return {**{f"TICKR_KEYS_{name}": _safe(f"{name.lower()}_dir", folder)
+               for name, folder in folders.items()},
+            "TICKR_KEYS_OFF": "false" if entered else "true",
+            "TICKR_KEY_FILES": ",".join(f"{keys.handover_dir}/{name}.env" for name in entered),
+            "TICKR_KEY_NAMES": ",".join(_safe("broker key variable", v) for name in entered
+                                        for v in key_variables(config, name))}
 
 
 def _safe(name: str, value: str) -> str:
@@ -256,8 +301,8 @@ def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]
     """The values compose.yaml interpolates: from [runtime] (the bot's stop_grace_period is its
     exit timeout; the API's memory limit; the env-file variable NAMES the chart feed may read,
     as on the Mac; every environment's token folder, hidden from the API; the nightly fetch's
-    folders and the one env-file variable NAME it may read), the host data folder and the
-    image."""
+    folders and the one env-file variable NAME it may read), the host data folder, the
+    owner authorizations' folder and the image."""
     runtime = config.runtime
     return {"TICKR_BOT_EXIT_TIMEOUT": str(runtime.bot_exit_timeout_seconds),
             "TICKR_API_MEMORY_LIMIT_MB": str(runtime.api_memory_limit_mb),
@@ -270,6 +315,8 @@ def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]
                 jobtimes.nightly_credential_variables(config)),
             "TICKR_DATA_HOST": _safe("data", data_host),
             **_auth_sync_mount(config),
+            **_key_mounts(config),
+            **_authorization_mount(config),
             "TICKR_IMAGE": check_image(image)}
 
 

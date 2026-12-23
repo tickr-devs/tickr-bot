@@ -43,7 +43,7 @@ later version by priority.
 | Version | Goal | Done when (built, not waited for) |
 |---|---|---|
 | **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done |
-| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, R27, T13, T21, T22 and A8 merged and released; T8, T10 and X3 turned on |
+| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, R27, T13, T21, T22 and A8 merged and released |
 | **v3** | The owner sets the bot up from the apps | S2, S4, S6 merged in both apps; R30 turned on if R29 passes; X5 only if its condition holds |
 | **v4** | Real money at small size | R23 passed, M2-M7 done, T11 and X2 turned on; enabling Production stays an owner decision |
 | **v5** | The product: one cloud bot per user, accounts on tickr.bot | W1 agreed with the owner, W3-W7, W15-W17 and the kept P items built |
@@ -66,8 +66,8 @@ The bot, its safety and its server:
   since 2026-11-27, first trading day by timer Mon 2026-11-30. The 5 clean days of spec section 1 are
   collected while later versions are built; they block nothing.
 - **V4** Safety controls redesign (decided 2026-11-18, own thread): a Close button per position;
-  "Close all" in the positions header (pauses entries, cancels working entries, closes every
-  position); the "Cancel orders" and "Emergency stop" buttons are removed; the Safety card keeps
+  "Close all" in the positions header (cancels working entries, closes every position; new
+  entries go on); the "Cancel orders" and "Emergency stop" buttons are removed; the Safety card keeps
   "Pause entries" and "Stop bot"; stopping asks "Close and stop / Leave open / Cancel"; while the
   bot is stopped with positions open, a warning "bot stopped, N positions open" stays on screen.
   Both apps and the API. Status: done: Close per position, "Close all" (`POST /commands/emergency`), stop-bot modes `close_and_stop` and `leave_open`.
@@ -125,12 +125,12 @@ The bot, its safety and its server:
   comes later as a second channel), several device tokens in the API,
   the Mac app paired by address and token like the iPhone, `render-systemd` and a server deploy that
   refuses unless flat, an off-server heartbeat alarm, and the infrastructure as code. Cut over on a
-  weekend while flat, not before V2; the Mac stays the fallback for two weeks, then Tailscale goes.
+  weekend while flat, not before V2; the Mac stays the fallback for two weeks, then Tailscale went (O7).
   Trading-critical and auth parts: independent review. Status: done 2026-11-27: the bot runs on the AWS
   server (api.tickr.bot); device tokens (old repo #794), systemd and flat-only deploy (#803), Telegram
   (#809) and the iMessage removal (#823) merged; APNs push tickr-bot#7 and Live Activity tickr-bot#8
-  merged (switched on later, A7). Follow-ups: T20 (done), T21, T22; the Mac fallback
-  and Tailscale removal are owner tasks O6 and O7.
+  merged (switched on later, A7). Follow-ups: T20 (done), T21, T22; the Mac's
+  data copy is owner task O6; Tailscale is gone (O7, done).
 - **T16** Discovery stamps candle completeness per request; no symbol starved (#750).
 - **T17** Reads scale with today's work, not with history (#749).
 - **T18** Daily backup retried the same day after a failure (#745).
@@ -212,6 +212,9 @@ Items from earlier versions of this file that are built:
 - Screener rank and source, acceleration check: studied on history 2026-11-15 (R7 rechecks live).
 - **O1** Merge-queue timeout 30 to 60 minutes in the GitHub repository settings (decided
   2026-11-18). Status: done: the merge queue's check timeout is 60 minutes.
+- **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
+  iPhone after its reinstall). Status: done (nothing on the Mac serves or listens on 8767; the port stays
+  on the server, where Caddy forwards api.tickr.bot to it).
 
 ## Owner's own tasks (open, outside the repository, any time)
 
@@ -229,8 +232,6 @@ Items from earlier versions of this file that are built:
   releases are removed and the repository no longer has a Mac mode (there is no Mac rollback); the
   6.9 GB data copy stays until about 2026-12-11, deleted only with the owner's yes. Status: waiting
   on the owner (date).
-- **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
-  iPhone after its reinstall). Status: waiting on the owner.
 - **O9** First TestFlight upload in Xcode on the Mac (Archive, Distribute, internal testing); the
   repository side is ready. Status: waiting on the owner.
 - **O8** Live checks on the owner's devices: the Mac app's chart pinch zoom and first-open build-up
@@ -284,8 +285,7 @@ Model live in the Sandbox (the model thread owns R24 to R37):
   owner (which way, and the sum).
 - **R26** Sandbox, regular session. Status: decided, after R24 (no shadow run first).
 - **R28** Cleanup of the old hand-written strategies, right after R26 once the models trade the
-  regular session; it does not wait for R27. It also removes the dropped T1's
-  unused stop-tightening rule (`src/tickr/risk/trailing.py`, `[trailing_stop]`). Status: decided, after R26.
+  regular session; it does not wait for R27. Status: decided, after R26.
 - **R14** The apps follow mockup v126 (https://claude.ai/artifact/FzDPRpGgQPmKWi3AJyzztN): "model
   version" everywhere, confidence against the threshold with the top reasons, "Closest to entry", the
   Model lab, candidate versions and the "New model version" flow. Training runs as a job (W13).
@@ -297,26 +297,10 @@ All sessions:
 - **R27** Pre- and post-market. Status: decided, after R26 (X4 is done).
 - **T13** Profit target and time exit become the exit rules stored per model version (in its
   manifest), unless an exit model replaces them (R17/R18 layer 2). Not covered by the research heads,
-  which model fixed-time exits only as targets. Status: decided, not started.
-
-Built and switched off, turned on in v2 once the owner gives the probe or the numbers:
-- **T8** Tradability and halts: instrument profile `status` and trade-instrument
-  `trade_policy`/`forbid_reason` (CLOSE_ONLY, DENIED, HALTED) refuse entries with a typed cause and
-  never block exits; probe first how a halt and the LULD band show in snapshot, profile and stream
-  (old #158). A halt with a position open follows Q2. Status: merged off (old repo #800); the owner runs the probe, then the check is turned on. Before Production it also gates price-action-v3's spike setup, which
-  enters right after a sharp move, where LULD pauses are most likely (review of #476).
-  Moved from v1 (built, switched off) on 2026-11-28.
-- **X3** Limit-exit chase before a market exit. Old-tracker answer, reconfirm when it starts: SELL
-  LIMIT one tick through the bid, re-price every 10 s at most 6 times, never worse than 0.5 ATR from
-  the first reference, then MARKET in the regular session (old Q22, Q110). Needed by X4: outside the regular session
-  only limit orders work, so the exit has to chase; X4 step 2b builds its extended LIMIT exit on X3's
-  cancel-then-place re-pricing. Using the chase in the regular session instead of a MARKET close is
-  optional and not needed for X4. Status: merged off (old repo #813); the owner
-  reconfirms the 4 numbers.
-  Moved from v1 (built, switched off) on 2026-11-28.
-- **T10** Price collar: refuse an entry whose price is implausibly far from the last completed bar
-  and the previous quote. Status: merged off (old repo #807); the owner picks the width.
-  Moved from v1 (built, switched off) on 2026-11-28.
+  which model fixed-time exits only as targets. Status: the bot reads them
+  from the manifest (`tickr.model.rules`), with the levels and the sessions; no version has them yet.
+  A trade another version opened gets no exit by the running rules and stops new entries until it is
+  closed (`runtime.model_versions`).
 
 Unattended days:
 - **A13** The Live Activity alert title in EN and ES through the app's strings (today the product
@@ -408,22 +392,19 @@ is built in v1.
   applied to Production). Status: report merged (old repo #808); waits for real fills.
 - **M5** Webull support questions: is there a documented Sandbox calendar endpoint; which real-time
   entitlement applies to Sandbox L1 (old #080). Status: questions doc merged (#814); the owner sends them.
-- **T11** Loss locks: weekly loss ceiling and a stop-out streak lock, beyond v1's per-symbol pause.
-  Status: merged off (old repo #812); the owner picks the values.
+- **T11** Loss locks: weekly loss ceiling and a stop-out streak lock.
+  Status: merged off; both are owner settings (0 = off), switched on in the apps.
   Moved from v1 (built, switched off) on 2026-11-28.
-- **X2** Risk as percent of equity. Status: merged off (old repo #819); the owner picks the percents.
+- **X2** Risk as percent of equity. Status: merged off; the three percents are owner settings (0 = off),
+  switched on in the apps, and size the entry as well as admit it.
   Moved from v1 (built, switched off) on 2026-11-28.
 - **M7** Live trading gate in the apps (mockup backlog boards MacGateAlerts and IOSGateAlerts):
   Settings > Environment, Paper to Live with the readiness checks and the authorization of M1. The
   notification half of these boards shipped (tickr-ios#4, #5). Status: decided (boards approved),
   not built.
-- **M8** App Attest for the live step-up key: at sign-in the app attests with `DCAppAttestService`,
-  with `clientDataHash` = SHA-256(step-up key || server nonce); the server verifies Apple's
-  certificate chain, the app id and the counter, and stores the attested key id. iOS and iPadOS
-  first, then Macs where `isSupported` is true; elsewhere the documented trust stays. Until then the
-  bot trusts the signed-in app's claim that the key lives in the Secure Enclave, and the owner
-  authorization file stays the independent control. Raised in the review of tickr-bot#41.
-  Status: proposed.
+- **M8** App Attest for the live step-up key: the server checks Apple's proof at sign-in
+  (`api/attest.py`) and `[api] step_up_attested_only` requires it for live trading. Left: the apps
+  send it, and one real iPhone, iPad and Mac are signed in with it. Status: in progress.
 - **M6** Before Production: site alerts (about 1.20 USD a month), CloudTrail
   (cents) and GuardDuty (about 3 USD a month) are switched on, each with the owner's yes on its sum;
   probe H2d (one open-orders page holds 4N + 6 orders) is repeated on Production. Status: decided.
@@ -495,7 +476,7 @@ from being redone later. Each lists the items it applies to; a PR on those items
 the rule.
 
 - **W9** Apps talk only to the API, over a server address plus a bearer token, never to bot files
-  and never assuming Tailscale or a LAN (Tailscale is only today's transport). The token check sits
+  and never assuming a VPN or a LAN. The token check sits
   in one place, so an account token can replace pairing tokens later. Applies to: V5, A1, A2, V4,
   S4, S6, every app screen.
 - **W10** One bot instance = one config folder + one data folder. Nothing global outside them, so
@@ -603,6 +584,10 @@ Answered (recorded in `docs/decisions.md`):
 
 Kept for the record; ids are never reused.
 
+- **X3** Limit-exit chase before a market exit: SELL LIMIT one tick through the bid, re-priced every
+  10 s at most 6 times, never worse than 0.5 ATR from the first reference, then MARKET in the regular
+  session (old Q22, Q110). Status: dropped (2026-12-23), code removed: it was never wired to live
+  prices, and the extended sessions close by their own LIMIT exits.
 - **R2** Walk-forward run as the standard evaluation, with a counter of how often each data set and
   hold-out was used. Status: merged into R15 and R16 (2026-11-19).
 - **R3** Parameter sweep and sensitivity report: result against each parameter moved by one step; a
@@ -645,8 +630,8 @@ Kept for the record; ids are never reused.
 - **T1** Trailing stop / stop tightening by replace (best price since entry minus 1.5 ATR, at
   least the fill after +1.0 R), with the mockup boards MacTrailing and IOSTrailing. Status: dropped
   (2026-11-28): it belonged to the hand-written strategy, and the model manages its own exits
-  (R17, T13). The pure rule `src/tickr/risk/trailing.py` and `[trailing_stop]` (off, never in the
-  loop) go with R28's cleanup; the replace facts (V1, F5) stay in `docs/webull-facts.md`.
+  (R17, T13). The unused rule and its settings
+  are removed (2026-12-23); the replace facts (V1, F5) stay in `docs/webull-facts.md`.
 - **V3** GTC protective stop at entry (decided 2026-11-18): the broker-side stop placed GTC instead
   of DAY. Status: dropped (2026-11-28): outside the regular session Webull refuses every DAY and
   every session-ALL stop and accepts a GTC CORE stop, which could act only in the regular session (unproven)

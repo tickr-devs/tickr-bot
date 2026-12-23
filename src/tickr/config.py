@@ -16,18 +16,22 @@ import re
 import tomllib
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields, replace
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, get_type_hints
 
-from tickr import overrides
+from tickr import overrides, settings_schema
 
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
 PERCENT_WHOLE = 100  # unit factor: a whole in percent
+MAX_NICE = 19  # the last place of a Unix process priority
 # One folder name: no separator, no "..", never absolute (keeps a cache inside [run] data_dir).
 PLAIN_FOLDER = re.compile(r"^[A-Za-z0-9_-]+$")
+# The [environments.*] keys that each name a file of that environment's own in the data folder.
+ENVIRONMENT_FILES = ("account_choice_file", "account_handle_key_file", "runs_database_file")
 PLAIN_FILE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$")  # one file name, no folder
 
 
@@ -99,10 +103,7 @@ class RiskConfig:
     max_working_entries: int
     max_quote_age_seconds: Decimal
     max_clock_skew_seconds: Decimal
-    symbol_cooldown_after_loss_enabled: bool
-    symbol_cooldown_minutes_after_loss: int
     max_entry_rest_bars: int
-    entry_snapshot_interval_seconds: Decimal
     max_weekly_loss_usd: Decimal
     """0 = the weekly loss ceiling is off (backlog T11)."""
     stop_out_streak_limit: int
@@ -110,9 +111,6 @@ class RiskConfig:
     planned_loss_percent: Decimal
     position_notional_cap_percent: Decimal
     max_daily_loss_percent: Decimal
-    tradability_check_enabled: bool
-    entry_collar_bar_ratio: Decimal
-    entry_collar_quote_ratio: Decimal
 
 
 @dataclass(frozen=True)
@@ -169,6 +167,7 @@ class OrdersConfig:
     probe_client_order_id_prefix: str
     detail_poll_seconds: Decimal
     stop_retry_attempts: int
+    stops_refused_trades_limit: int
     stop_retry_spacing_seconds: Decimal
     detail_reads_per_step: int
     cancel_retry_attempts: int
@@ -270,11 +269,6 @@ class BrokerProfileConfig:
     replaces_stops: bool
 
 
-# [api] system_services values: the machine services GET /system can report (docs/api.md).
-SYSTEM_SERVICES_MAC = "mac"
-SYSTEM_SERVICES = (SYSTEM_SERVICES_MAC, "none")
-
-
 @dataclass(frozen=True)
 class ApiConfig:
     host: str
@@ -331,6 +325,7 @@ class ApiConfig:
     web_activity_write_seconds: int
     web_cors_max_age_seconds: int
     web_read_routes: tuple[str, ...]
+    web_broker_keys_enabled: bool
     devices_enabled: bool
     onboarding_file: str
     device_sign_out_limit: int
@@ -348,6 +343,11 @@ class ApiConfig:
     step_up_challenge_seconds: int
     step_up_challenge_bytes: int
     step_up_max_open_challenges: int
+    step_up_ios_app_ids: tuple[str, ...]
+    step_up_mac_app_ids: tuple[str, ...]
+    step_up_attest_environments: tuple[str, ...]
+    step_up_attested_only: bool
+    signin_max_request_bytes: int
     app_min_build_macos: int
     demo_port: int
     status_file: str
@@ -406,10 +406,6 @@ class ApiConfig:
     lab_replay_outside_session_only: bool
     trade_whatif_outside_session_only: bool
     next_session_search_days: int
-    system_services: str
-    sleep_check_command: tuple[str, ...]
-    sleep_check_timeout_seconds: Decimal
-    system_restart_rows: int
     training_progress_file: str
     settled_cache_dir: str
     settled_memory_days: int
@@ -478,7 +474,6 @@ class ObserversConfig:
     decisions_dir: str
     forget_symbol_seconds: Decimal
     history_sends_per_pass: int
-    ignition: str
 
 
 @dataclass(frozen=True)
@@ -499,29 +494,32 @@ class AdvisorConfig:
 
 
 @dataclass(frozen=True)
-class TrailingStopConfig:
-    """Stop tightening by replace (backlog T1), read by `risk.trailing`; not in the loop yet."""
-
-    enabled: bool
-    atr_multiple: Decimal
-    breakeven_after_r: Decimal
-    min_move_usd: Decimal
-
-
-@dataclass(frozen=True)
 class ModelConfig:
     enabled: bool
     bundles_dir: str
     bundle: str
+    exit_bundle: str
     tick_groups: int
     live_marker_quote: bool
     live_wait_after_minute_seconds: str
     live_table_workers: int
-    entry_heads: tuple[str, ...]
-    exit_head: str
-    entry_level: str
-    exit_level: str
-    entry_stop_fraction: str
+    tick_enter_symbols: int
+    follow_ahead_rank: int
+    backfill_workers: int
+    backfill_wait_seconds: Decimal
+    backfill_look_seconds: Decimal
+    stream_gap_hold_seconds: Decimal
+    history_step_seconds: Decimal
+    relay_max_waiting_bytes: int
+    process_lead_minutes: int
+    process_nice: int
+    live_tick_dir: str
+    relay_mark_seconds: Decimal
+
+    @property
+    def version(self) -> str:
+        """The version the model's decisions carry: both bundles' names."""
+        return f"{self.bundle}+{self.exit_bundle}"
 
 
 @dataclass(frozen=True)
@@ -529,17 +527,6 @@ class SizingConfig:
     by_confidence: bool
     min_usd: Decimal
     max_usd: Decimal
-
-
-@dataclass(frozen=True)
-class ExitChaseConfig:
-    """Limit-exit chase before a market exit (backlog X3; tickr.engine.chase)."""
-
-    enabled: bool
-    ticks_through_bid: int
-    reprice_seconds: Decimal
-    max_reprices: int
-    max_worse_atr: Decimal
 
 
 @dataclass(frozen=True)
@@ -574,7 +561,6 @@ class MassiveConfig:
     stream_release_pause_seconds: Decimal
     stream_refused_retry_seconds: Decimal
     stream_refused_retry_max_seconds: Decimal
-    stream_ack_timeout_seconds: Decimal
     bars_backfill_settle_seconds: Decimal
     bars_before_lookback_days: int
     rest_read_workers: int
@@ -594,12 +580,14 @@ class MassiveConfig:
     news_probe_earnings_lookback_days: int
     news_probe_dir: str
     arrival_dir: str
+    arrival_log_enabled: bool
     arrival_flush_seconds: Decimal
     arrival_loop_seconds: Decimal
     arrival_tail_seconds: int
     arrival_report_points_seconds: tuple[Decimal, ...]
     stream_day_dir: str
     revision_report_quantiles: tuple[Decimal, ...]
+    security_types_dir: str
     profile_cache_dir: str
     profile_security_types: dict[str, str]
     profile_unknown_refresh_seconds: Decimal
@@ -630,11 +618,13 @@ class RuntimeConfig:
     supervisor_poll_seconds: Decimal
     bot_exit_timeout_seconds: int
     api_memory_limit_mb: int
+    authorization_host_dir: str
     stop_alert_after_seconds: int
     preflight_start_local: str
     bot_start_local: str
     launch_weekdays: tuple[int, ...]
     watchdog_start_local: str
+    operator_hold_reminder_local: str
     nightly_fetch_start_local: str
     nightly_fetch_out: str
     nightly_fetch_seed: str
@@ -720,6 +710,52 @@ class OffsiteAlarmConfig:
 
 
 @dataclass(frozen=True)
+class LiveConfig:
+    """`[live]`: the owner's switch for an environment that requires owner authorization
+    (docs/live-control.md)."""
+
+    store_file: str
+    record_keep_days: int
+    holding_max_age_seconds: int
+    absent_after_request_times: int
+    environment_file: str
+    follow_seconds: int
+    confirm_seconds: int
+
+
+@dataclass(frozen=True)
+class BrokerKeysConfig:
+    """`[broker_keys]`: broker keys entered on the site (docs/broker-keys.md): the credentials
+    worker, and the folders the bot shares with it. An environment takes part when its
+    `credential_state_file` is named."""
+
+    grant_key_file: str
+    grant_audience: str
+    grant_max_lifetime_seconds: int
+    read_grant_max_lifetime_seconds: int
+    private_key_variable: str
+    data_key_variable: str
+    digest_key_variable: str
+    socket_dir: str
+    worker_uid: int
+    relay_timeout_seconds: int
+    reader_uid: int
+    answer_timeout_seconds: int
+    socket_backlog: int
+    max_request_bytes: int
+    store_dir: str
+    state_dir: str
+    handover_dir: str
+    report_dir: str
+    loop_seconds: int
+    approve_seconds: int
+    choose_seconds: int
+    handle_bytes: int
+    shown_digits: int
+    report_max_age_seconds: int
+
+
+@dataclass(frozen=True)
 class EnvironmentConfig:
     """`[environments.<name>]`: what an environment is, whatever its broker: the broker it
     trades with, the trading gate and the broker keys entered on the site. How the adapter
@@ -730,8 +766,8 @@ class EnvironmentConfig:
     requires_owner_authorization: bool
     authorization_file: str
     # Broker keys entered on the site (docs/api.md "Broker keys"): the state file the credentials
-    # worker writes, relative to [run] data_dir; "" = the keys come from the env file alone and
-    # no generation is checked.
+    # worker writes, an absolute path directly in [broker_keys] state_dir; "" = the keys come
+    # from the env file alone and no generation is checked.
     credential_state_file: str
     # Name of the env variable holding the credential generation this process was started with
     # (a counter, not a credential); read by the trading gate when credential_state_file is set.
@@ -742,6 +778,9 @@ class EnvironmentConfig:
     # This bot's random key the account digests are keyed by (broker/choice.py), relative to
     # [run] data_dir; made once by the broker adapter at the start.
     account_handle_key_file: str
+    # The environment's own database (runs, trades, journal), relative to [run] data_dir: runs of
+    # two environments never share one.
+    runs_database_file: str
 
 
 @dataclass(frozen=True)
@@ -755,6 +794,7 @@ class WebullConnectionConfig:
     app_key_variable: str
     app_secret_variable: str
     account_variable: str
+    access_token_variable: str
     token_dir: str
     requests_per_route_per_minute: int
     rate_limit_cooldown_seconds: Decimal
@@ -797,14 +837,16 @@ class Config:
     model: ModelConfig
     confidence_sizing: SizingConfig
     massive: MassiveConfig
-    exit_chase: ExitChaseConfig
-    trailing_stop: TrailingStopConfig
     parity: ParityConfig
+    broker_keys: BrokerKeysConfig
+    live: LiveConfig
     environments: dict[str, EnvironmentConfig]
     brokers: dict[str, BrokerProfileConfig]
     webull_connections: dict[str, WebullConnectionConfig]  # by environment name
     root: Path
     digest: str
+    text: bytes = field(repr=False)  # what `digest` is the SHA-256 of
+    default_environment: str  # the text's [run] environment; `run.environment` is the one in use
     # Old key names read under their new names (`[section] old -> new`); preflight reports them.
     renamed_keys: tuple[str, ...] = ()
 
@@ -815,6 +857,11 @@ class Config:
     @property
     def environment(self) -> EnvironmentConfig:
         return self.environments[self.run.environment]
+
+    @property
+    def database(self) -> Path:
+        """The active environment's database."""
+        return self.root / self.run.data_dir / self.environment.runs_database_file
 
     @property
     def broker(self) -> BrokerProfileConfig:
@@ -846,9 +893,9 @@ _SECTIONS: dict[str, type] = {
     "model": ModelConfig,
     "confidence_sizing": SizingConfig,
     "massive": MassiveConfig,
-    "exit_chase": ExitChaseConfig,
-    "trailing_stop": TrailingStopConfig,
     "parity": ParityConfig,
+    "broker_keys": BrokerKeysConfig,
+    "live": LiveConfig,
 }
 
 
@@ -919,42 +966,21 @@ def live_wait_seconds(model: ModelConfig) -> Decimal | None:
     return value if value.is_finite() and value >= 0 else None
 
 
-MODEL_LEVELS = ("entry_level", "exit_level")  # [model] probabilities, closed 0..1
-MODEL_FRACTIONS = ("entry_stop_fraction",)  # [model] price fractions, open (0, 1)
+# What the model needs before it may decide; each is empty until it is chosen or measured.
+MODEL_NEEDS = ("bundle", "exit_bundle", "live_wait_after_minute_seconds")
 
 
-def model_level(text: str, key: str) -> Decimal | None:
-    """One `[model]` level (`MODEL_LEVELS`, a probability in 0..1) or fraction
-    (`MODEL_FRACTIONS`, in (0, 1) exclusive) written as text: None when empty (not fixed yet),
-    else the number; anything else raises ValueError naming the key. The one parser of these
-    keys: `config.load` and `tickr.model.decide` both read them through it."""
-    if text == "":
-        return None
-    try:
-        value = Decimal(text)
-    except ArithmeticError:
-        value = Decimal("NaN")
-    zero, one = Decimal(0), Decimal(1)
-    if key in MODEL_FRACTIONS:
-        if not (value.is_finite() and zero < value < one):
-            raise ValueError(f"[model] {key} must be empty (not fixed yet) or a number in (0, 1) "
-                             "exclusive written as text")
-    elif not (value.is_finite() and zero <= value <= one):
-        raise ValueError(f"[model] {key} must be empty (not fixed yet) or a number in 0..1 "
-                         "written as text")
-    return value
-
-
-def check_model_levels(model: ModelConfig) -> None:
-    """[model] heads, levels and fractions: the heads named, each level and fraction empty (not
-    fixed yet) or in its range (`model_level`)."""
-    if not model.entry_heads or any(h == "" for h in model.entry_heads) or model.exit_head == "":
-        raise ConfigError("[model] entry_heads and exit_head must name heads")
-    for key in (*MODEL_LEVELS, *MODEL_FRACTIONS):
-        try:
-            model_level(getattr(model, key), key)
-        except ValueError as exc:
-            raise ConfigError(str(exc)) from None
+def check_model_switch(model: ModelConfig) -> None:
+    """[model] enabled = true only with everything the model decides by: both bundles, the
+    measured wait, and the marker quote its tick features were compared with. Nothing is decided by
+    default. The levels are the bundles' own (tickr.model.rules)."""
+    if not model.enabled:
+        return
+    missing = [key for key in MODEL_NEEDS if getattr(model, key) == ""]
+    if missing or not model.live_marker_quote:
+        raise ConfigError("[model] enabled cannot be true: " + ", ".join(
+            [f"{key} is empty" for key in missing]
+            + ([] if model.live_marker_quote else ["live_marker_quote is false"])))
 
 
 # The probe settings of each broker the code has an adapter for (`[brokers.<name>.probe]`).
@@ -1028,6 +1054,43 @@ def build_section(name: str, table: Any, cls: type) -> Any:
     values = {k: _coerce(f"[{name}] {k}", table[k], hints[k]) for k in expected}
     return cls(**values)
 
+
+
+def check_broker_keys(keys: BrokerKeysConfig) -> None:
+    """Refuse values the credentials worker or the API's way to it could not work with, whether
+    or not they are on: a zero
+    wait asks the broker without a pause, a zero report age reads every report as absent."""
+    for name in ("grant_max_lifetime_seconds", "read_grant_max_lifetime_seconds",
+                 "answer_timeout_seconds", "socket_backlog", "max_request_bytes",
+                 "loop_seconds", "approve_seconds", "choose_seconds",
+                 "handle_bytes", "shown_digits", "report_max_age_seconds",
+                 "relay_timeout_seconds"):
+        if getattr(keys, name) < 1:
+            raise ConfigError(f"[broker_keys] {name} must be at least 1")
+    if keys.report_max_age_seconds <= keys.loop_seconds:
+        raise ConfigError("[broker_keys] report_max_age_seconds must be above loop_seconds")
+    for name in ("reader_uid", "worker_uid"):
+        if getattr(keys, name) < 1:
+            raise ConfigError(f"[broker_keys] {name} must be an account other than root")
+    for name in ("socket_dir", "store_dir", "state_dir", "handover_dir", "report_dir"):
+        if not Path(getattr(keys, name)).is_absolute():
+            raise ConfigError(f"[broker_keys] {name} must be an absolute path")
+    variables = (keys.private_key_variable, keys.data_key_variable, keys.digest_key_variable)
+    if not all(variables) or len(set(variables)) != len(variables):
+        raise ConfigError("[broker_keys] private_key_variable, data_key_variable and "
+                          "digest_key_variable must be three different names")
+
+
+def check_key_states(environments: Mapping[str, EnvironmentConfig], keys: BrokerKeysConfig) -> None:
+    """Refuse a key state outside the one folder the worker writes and the containers mount, or
+    one file for two environments."""
+    states = [Path(env.credential_state_file) for env in environments.values()
+              if env.credential_state_file]
+    if any(s.parent != Path(keys.state_dir) or s.name == ".." for s in states):
+        raise ConfigError("[environments.*] credential_state_file must be a file directly in "
+                          "[broker_keys] state_dir, an absolute path")
+    if len(set(states)) != len(states):
+        raise ConfigError("[environments.*] credential_state_file names one file twice")
 
 
 EXTENDED_SESSIONS = ("premarket", "postmarket")
@@ -1125,9 +1188,40 @@ def root_of(path: Path, root: Path | str | None = None) -> Path:
     return Path(root) if root is not None else path.resolve().parent.parent
 
 
-def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Config:
+def environment_in_use(run: RunConfig, live: LiveConfig,
+                       environments: Mapping[str, EnvironmentConfig], root: Path) -> str:
+    """The environment to load: `[run] environment`, unless the running bot moved to another one
+    when the owner turned Live on (`[live] environment_file`, runtime/live_switch.py). Only an
+    environment that requires owner authorization can be named there, so the file opens nothing by
+    itself: that one trades only with its authorization, its key and the Live switch."""
+    try:
+        found = (root / run.data_dir / live.environment_file).read_text("ascii").strip()
+    except FileNotFoundError:
+        return run.environment
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"[live] environment_file is unreadable ({type(exc).__name__})") from exc
+    if found not in environments or not environments[found].requires_owner_authorization:
+        raise ConfigError("[live] environment_file names no environment that requires owner "
+                          "authorization")
+    return found
+
+
+def environment_moved(config: Config) -> bool:
+    """Whether a start now would load another environment than this process runs. False when the
+    file does not read: a start would not get further."""
+    try:
+        return environment_in_use(replace(config.run, environment=config.default_environment),
+                                  config.live, config.environments, config.root) \
+            != config.environment_name
+    except ConfigError:
+        return False
+
+
+def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None,
+          environment: str | None = None) -> Config:
     """`load` on bytes already read by `effective` (one read, so the digest and the values come
-    from the same bytes: the running bot's live protection check, runtime/liveprotection.py)."""
+    from the same bytes: the running bot's live protection check, runtime/liveprotection.py).
+    `environment`: the one the process already runs; None: `environment_in_use`."""
     try:
         data = tomllib.loads(raw_bytes.decode("utf-8"))
     except tomllib.TOMLDecodeError as exc:
@@ -1154,7 +1248,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     }
 
     for name, env in environments.items():
-        for key in ("account_choice_file", "account_handle_key_file"):
+        for key in ENVIRONMENT_FILES:
             if not PLAIN_FILE.match(getattr(env, key)):
                 raise ConfigError(f"[environments.{name}] {key} must be one plain file name in "
                                   "the data folder")
@@ -1162,10 +1256,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             raise ConfigError(f"[environments.{name}] broker {env.broker!r} is not one of: "
                               f"{', '.join(BROKER_PROBES)}")
     files = [f for env in environments.values()
-             for f in (env.account_choice_file, env.account_handle_key_file)]
+             for f in (getattr(env, key) for key in ENVIRONMENT_FILES)]
     if len(set(files)) != len(files):
-        raise ConfigError("[environments.*] account_choice_file and account_handle_key_file must "
-                          "name a file of their own for each environment")
+        raise ConfigError(f"[environments.*] {', '.join(ENVIRONMENT_FILES)} must name a file of "
+                          "their own for each environment")
     brokers, webull_probe, webull_connections = build_brokers(data["brokers"], environments)
     for name, env in environments.items():
         if env.broker not in brokers:
@@ -1197,6 +1291,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         # compose reads 0m as no limit at all, and a negative one refuses every compose command
         # (the bot's start too).
         raise ConfigError("[runtime] api_memory_limit_mb must be above 0")
+    check_broker_keys(built["broker_keys"])
+    check_key_states(environments, built["broker_keys"])
     md: MarketDataConfig = built["market_data"]
     if md.stream_ticks_buffer < 1:
         raise ConfigError("[market_data] stream_ticks_buffer must be at least 1")
@@ -1226,10 +1322,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if built["observers"].history_sends_per_pass < 1:
         raise ConfigError("[observers] history_sends_per_pass must be at least 1")
     model: ModelConfig = built["model"]
-    if model.enabled:
-        raise ConfigError("[model] enabled must stay false: the trained model is not wired into "
-                          "the trading loop yet (the bundle loader and the shared feature code "
-                          "are; the live data feed and the decision path follow)")
     if model.tick_groups < 1:
         raise ConfigError("[model] tick_groups must be at least 1")
     if model.live_wait_after_minute_seconds != "" and live_wait_seconds(model) is None:
@@ -1237,18 +1329,28 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "yet) or a number of seconds of at least 0 written as text")
     if model.live_table_workers < 1:
         raise ConfigError("[model] live_table_workers must be at least 1")
-    check_model_levels(model)
-    check_sizing(built["confidence_sizing"], built["risk"], model)
-    trailing: TrailingStopConfig = built["trailing_stop"]
-    if trailing.enabled:
-        raise ConfigError("[trailing_stop] enabled must stay false: stop replacement is not in "
-                          "the trading loop yet (it waits for the Webull replace check, "
-                          "docs/webull-facts.md F5)")
-    if trailing.atr_multiple <= 0 or trailing.breakeven_after_r <= 0:
-        raise ConfigError("[trailing_stop] atr_multiple and breakeven_after_r must be above 0")
-    if trailing.min_move_usd < 0:
-        raise ConfigError("[trailing_stop] min_move_usd must be at least 0 (0 = no minimum "
-                          "step)")
+    if model.tick_enter_symbols < 1:
+        raise ConfigError("[model] tick_enter_symbols must be at least 1")
+    if model.backfill_workers < 1:
+        raise ConfigError("[model] backfill_workers must be at least 1")
+    if model.backfill_wait_seconds < 0:
+        raise ConfigError("[model] backfill_wait_seconds must be at least 0")
+    if model.backfill_look_seconds <= 0:
+        raise ConfigError("[model] backfill_look_seconds must be above 0")
+    if model.stream_gap_hold_seconds < 0:
+        raise ConfigError("[model] stream_gap_hold_seconds must be at least 0")
+    if model.history_step_seconds <= 0:
+        raise ConfigError("[model] history_step_seconds must be above 0")
+    if not PLAIN_FOLDER.match(model.live_tick_dir):
+        raise ConfigError("[model] live_tick_dir must be one plain folder name")
+    if model.process_lead_minutes < 1 or not 0 <= model.process_nice <= MAX_NICE:
+        raise ConfigError("[model] process_lead_minutes must be at least 1 and process_nice "
+                          f"between 0 and {MAX_NICE}")
+    if model.relay_max_waiting_bytes < 1 or model.relay_mark_seconds <= 0:
+        raise ConfigError("[model] relay_max_waiting_bytes must be at least 1 and "
+                          "relay_mark_seconds above 0")
+    check_model_switch(model)
+    check_sizing(built["confidence_sizing"])
     parity: ParityConfig = built["parity"]
     if (min(parity.disk_reserve_gb, parity.memory_reserve_gb, parity.duckdb_memory_gb,
             parity.probe_rows) < 1 or parity.disk_poll_seconds <= 0):
@@ -1257,7 +1359,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     massive: MassiveConfig = built["massive"]
     if (massive.http_timeout_seconds < 1 or massive.page_limit < 1 or massive.max_pages < 1
             or massive.stream_max_message_bytes < 1 or massive.stream_reconnect_seconds <= 0
-            or massive.stream_release_pause_seconds < 0 or massive.stream_ack_timeout_seconds < 0
+            or massive.stream_release_pause_seconds < 0
             or massive.stream_refused_retry_seconds <= 0
             or massive.stream_refused_retry_max_seconds < massive.stream_refused_retry_seconds
             or massive.calendar_lookback_days < 1
@@ -1277,8 +1379,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.watch_rest_timeout_seconds < 1
             or massive.unfollow_after_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
-                          "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
-                          "stream_ack_timeout_seconds not below 0, stream_refused_retry_seconds "
+                          "1, stream_reconnect_seconds above 0, stream_release_pause_seconds "
+                          "not below 0, stream_refused_retry_seconds "
                           "above 0 and stream_refused_retry_max_seconds not below it, "
                           "stock_types not empty, "
                           "revision_report_quantiles each above 0 and below 1, "
@@ -1305,19 +1407,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[massive] arrival_flush_seconds and arrival_loop_seconds must be above "
                           "0, arrival_tail_seconds at least 0, arrival_report_points_seconds "
                           "rising and not below 0")
-    chase: ExitChaseConfig = built["exit_chase"]
-    if (chase.ticks_through_bid < 0 or chase.reprice_seconds <= 0 or chase.max_reprices < 0
-            or chase.max_worse_atr <= 0):
-        raise ConfigError("[exit_chase] ticks_through_bid and max_reprices must be at least 0, "
-                          "reprice_seconds and max_worse_atr above 0")
-    if chase.enabled:
-        raise ConfigError("[exit_chase] enabled must stay false: the chase is not wired to a "
-                          "live bid and ATR yet (backlog X3), and its numbers are old-tracker "
-                          "proposals the owner has not reconfirmed")
     risk: RiskConfig = built["risk"]
-    if risk.symbol_cooldown_minutes_after_loss < 1:
-        raise ConfigError("[risk] symbol_cooldown_minutes_after_loss must be at least 1; to "
-                          "turn the cooldown off set symbol_cooldown_after_loss_enabled = false")
     probe: WebullProbeConfig = webull_probe
     if (probe.trailing_wide_percent <= 0 or not probe.trailing_tight_percents
             or not probe.trailing_amount_steps_usd
@@ -1366,11 +1456,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "trade is checked once per loop pass)")
     if risk.max_entry_rest_bars < 1:
         raise ConfigError("[risk] max_entry_rest_bars must be at least 1")
-    if risk.entry_snapshot_interval_seconds <= 0:
-        raise ConfigError("[risk] entry_snapshot_interval_seconds must be above 0")
-    if risk.entry_collar_bar_ratio < 0 or risk.entry_collar_quote_ratio < 0:
-        raise ConfigError("[risk] entry_collar_bar_ratio and entry_collar_quote_ratio must be "
-                          "at least 0 (0 = that side of the collar off)")
     if not 0 <= risk.min_daily_room_usd < risk.max_daily_loss_usd:
         raise ConfigError("[risk] min_daily_room_usd must be >= 0 and below max_daily_loss_usd")
     if risk.buying_power_max_age_seconds <= 0:
@@ -1382,6 +1467,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                  "max_daily_loss_percent"):
         if not 0 <= getattr(risk, name) <= 100:
             raise ConfigError(f"[risk] {name} must be between 0 (off) and 100")
+    if built["orders"].stops_refused_trades_limit < 1:
+        raise ConfigError("[orders] stops_refused_trades_limit must be at least 1")
     if built["orders"].detail_unreadable_seconds <= 0:
         raise ConfigError("[orders] detail_unreadable_seconds must be above 0")
     if built["orders"].stop_held_proof_seconds <= 0:
@@ -1405,16 +1492,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "reconcile_interval_seconds (the account file is written per reconcile)")
     if built["api"].next_session_search_days < 1:
         raise ConfigError("[api] next_session_search_days must be at least 1 (tomorrow)")
-    system = built["api"]
-    if system.system_services not in SYSTEM_SERVICES:
-        raise ConfigError("[api] system_services must be one of "
-                          + ", ".join(SYSTEM_SERVICES))
-    if system.system_services == SYSTEM_SERVICES_MAC and not system.sleep_check_command:
-        raise ConfigError("[api] sleep_check_command must name a command when "
-                          'system_services = "mac"')
-    if system.sleep_check_timeout_seconds <= 0 or system.system_restart_rows < 1:
-        raise ConfigError("[api] sleep_check_timeout_seconds must be above 0 and "
-                          "system_restart_rows at least 1")
     if built["massive"].profile_unknown_refresh_seconds < 0:
         raise ConfigError("[massive] profile_unknown_refresh_seconds must not be negative")
     chart: ChartConfig = built["chart"]
@@ -1457,6 +1534,17 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if chart.cache_max_age_days < chart.session_lookback_days:
         raise ConfigError("[chart] cache_max_age_days must be at least session_lookback_days (a "
                           "pruned day a 1d or 5d range still reads is read again from Massive)")
+    default_environment = built["run"].environment
+    live: LiveConfig = built["live"]
+    for key in ("store_file", "environment_file"):
+        if not PLAIN_FILE.match(getattr(live, key)):
+            raise ConfigError(f"[live] {key} must be one plain file name in the data folder")
+    for key in ("record_keep_days", "holding_max_age_seconds", "absent_after_request_times",
+                "follow_seconds", "confirm_seconds"):
+        if getattr(live, key) < 1:
+            raise ConfigError(f"[live] {key} must be at least 1")
+    built["run"] = replace(built["run"], environment=environment or environment_in_use(
+        built["run"], live, environments, root_of(path, root)))
     orders, api = built["orders"], built["api"]
     if not 0 < orders.stop_split_tick_share <= 1:
         raise ConfigError("[orders] stop_split_tick_share must be above 0 and at most 1")
@@ -1529,21 +1617,18 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         brokers=brokers,
         root=root_of(path, root),
         digest=hashlib.sha256(raw_bytes).hexdigest(),
+        text=raw_bytes,
+        default_environment=default_environment,
         renamed_keys=tuple(renamed),
     )
 
 
-def check_sizing(sizing: SizingConfig, risk: RiskConfig, model: ModelConfig) -> None:
-    """Size by confidence (backlog R30): refuse ON unless its inputs and bounds are sound. While
-    it is off the bounds are not read. The cap is `[risk] position_notional_cap_usd`, not a copy."""
-    if not sizing.by_confidence:
-        return
-    if not model.enabled:
-        raise ConfigError("[confidence_sizing] by_confidence cannot be on: the model probability "
-                          "is not available ([model] enabled is false)")
-    if not 0 < sizing.min_usd <= sizing.max_usd <= risk.position_notional_cap_usd:
-        raise ConfigError("[confidence_sizing] min_usd and max_usd must satisfy "
-                          "0 < min_usd <= max_usd <= [risk] position_notional_cap_usd")
+def check_sizing(sizing: SizingConfig) -> None:
+    """Size by confidence (backlog R30): refused until the order path sizes by it, never accepted
+    and ignored. Its bounds are `risk.confidence_sizing`'s to check."""
+    if sizing.by_confidence:
+        raise ConfigError("[confidence_sizing] by_confidence cannot be on: the order path does "
+                          "not size by the model's probability yet")
 
 
 def check_offsite_alarm(offsite: OffsiteAlarmConfig) -> None:
@@ -1677,6 +1762,80 @@ class GateResult:
     cause: str
 
 
+@dataclass(frozen=True)
+class ConfigDigests:
+    """Two SHA-256 fingerprints of the values of a configuration (comments do not count), split by
+    who may change them while live trading is on."""
+
+    # Every value no app can change, without the name of the running environment: what an owner
+    # authorization is for.
+    fixed: str
+    # The money limits (settings_schema `money_limit`) in force: what live trading is on with.
+    limits: str
+    limit_values: Mapping[str, str]  # those limits, as the digest reads them
+
+
+def config_digests(config: Config) -> ConfigDigests:
+    """Raises SchemaUnreadable when the settings schema, which says who may change what, is
+    unusable."""
+    try:
+        fixed, limits = _config_values(config.text, config.root / config.api.settings_schema_file)
+        # The values in force, not the text's: a running bot adopts a tightened limit
+        # (runtime/liveprotection.py).
+        values = {key: getattr(config.risk, key.removeprefix(RISK_PREFIX)) for key in limits}
+        return ConfigDigests(fixed, _values_digest(values),
+                             {key: str(value) for key, value in values.items()})
+    except (OSError, ValueError) as exc:
+        raise SchemaUnreadable(f"settings schema unreadable: {type(exc).__name__}") from exc
+
+
+class SchemaUnreadable(ConfigError):
+    """The settings schema cannot be read; `cause` holds no path and no text of the file."""
+
+    @property
+    def cause(self) -> str:
+        return str(self)
+
+
+RISK_PREFIX = "risk."  # every money limit is a [risk] key
+RUN_ENVIRONMENT = "run.environment"  # the record names its environment in a field of its own
+
+
+@lru_cache(maxsize=1)  # the running bot asks at every send, about one text
+def _config_values(text: bytes, schema_file: Path) -> tuple[str, tuple[str, ...]]:
+    """The digest of the values no app can change, and the keys of the money limits."""
+    values = settings_schema.flatten(tomllib.loads(text.decode("utf-8"), parse_float=Decimal))
+    owners = settings_schema.settings_of(settings_schema.load(schema_file),
+                                         settings_schema.PLATFORM)
+    limits = tuple(k for k, s in owners.items() if s.money_limit)
+    if other := [k for k in limits if not k.startswith(RISK_PREFIX)]:
+        raise ValueError(f"money limits outside [risk]: {', '.join(other)}")
+    return _values_digest({k: v for k, v in values.items()
+                           if k not in owners and k != RUN_ENVIRONMENT}), limits
+
+
+def _values_digest(values: Mapping[str, object]) -> str:
+    text = "\n".join(f"{key} = {values[key]!r}" for key in sorted(values))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def authorization_revision(config: Config, env: EnvironmentConfig) -> int:
+    """The revision of the owner authorization in place; 0 when there is none to read. Says
+    nothing of its validity (`trading_gate`)."""
+    try:
+        found = tomllib.loads((config.root / env.authorization_file).read_text("utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return 0
+    revision = found.get("revision")
+    return revision if type(revision) is int else 0
+
+
+# Fields of an owner authorization file, and those that bind it to a committed broker key.
+AUTHORIZATION_FIELDS = frozenset({"environment", "config_digest", "approved_on", "statement",
+                                  "revision"})
+AUTHORIZATION_KEY_FIELDS = frozenset({"owner", "account_digest", "generation"})
+
+
 def _authorization_valid(config: Config, env: EnvironmentConfig,
                          key: Mapping[str, object] | None) -> GateResult:
     """`key`: what the record must say of the broker key; None = keys are not committed here."""
@@ -1689,20 +1848,34 @@ def _authorization_valid(config: Config, env: EnvironmentConfig,
         record = tomllib.loads(path.read_text("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
         return GateResult(False, "owner authorization file is not valid TOML")
-    required = {"environment", "config_digest", "approved_on", "statement"}
+    required = AUTHORIZATION_FIELDS
     if key is not None:  # bound to the committed key: a new key or account voids it
-        required |= {"owner", "account_digest", "generation"}
+        required |= AUTHORIZATION_KEY_FIELDS
     if set(record) != required:
         return GateResult(False, "owner authorization file must have exactly: " + ", ".join(
             sorted(required)))
     if record["environment"] != config.environment_name:
         return GateResult(False, "owner authorization is for another environment")
-    if record["config_digest"] != config.digest:
+    if type(record["revision"]) is not int or record["revision"] < 1:
+        return GateResult(False, "owner authorization has no revision number")
+    try:
+        digest = config_digests(config).fixed
+    except ConfigError as exc:
+        return GateResult(False, f"owner authorization cannot be checked: {exc}")
+    if record["config_digest"] != digest:
         return GateResult(False, "owner authorization does not match the current config digest")
     if key is not None and (type(record["generation"]) is not int  # TOML true == 1
                             or any(record[name] != value for name, value in key.items())):
         return GateResult(False, "owner authorization is for another broker key")
     return GateResult(True, "owner authorization valid")
+
+
+def key_variables(config: Config, environment: str) -> tuple[str, str, str, str, str]:
+    """The NAMES of the variables one environment's broker key is read from: app key, app secret,
+    account, access token, generation."""
+    conn = config.webull_connections[environment]
+    return (conn.app_key_variable, conn.app_secret_variable, conn.account_variable,
+            conn.access_token_variable, config.environments[environment].generation_variable)
 
 
 def credential_variables(config: Config) -> frozenset[str]:
@@ -1716,7 +1889,8 @@ def credential_variables(config: Config) -> frozenset[str]:
                                 config.alerts.apns_team_id_variable,
                                 config.alerts.apns_key_variable) if name}
     for conn in config.webull_connections.values():
-        names |= {conn.app_key_variable, conn.app_secret_variable, conn.account_variable}
+        names |= {conn.app_key_variable, conn.app_secret_variable, conn.account_variable,
+                  conn.access_token_variable}
     return frozenset(names)
 
 
@@ -1729,26 +1903,30 @@ def environ_without(names: frozenset[str]) -> dict[str, str]:
     return env
 
 
-def trading_gate(config: Config, *, protective: bool = False) -> GateResult:
+def trading_gate(config: Config, *, protective: bool = False,
+                 started_now: bool = False) -> GateResult:
     """The single decision whether this process may send trading requests. The broker adapter
     checks it before every send (place, cancel, stop replace).
 
     `protective`: the send can only reduce or protect a position (a sell, a stop move, a
     cancel). The broker key state can close the gate during a session, and a position the bot
     holds then still needs its stop and its exit, so such a send needs only the key this process
-    was started with, not taken out by the owner (`_protective_key`). Everything else that
-    closes the gate closes it for these sends too."""
+    was started with, not taken out by the owner (`protective_key`). Everything else that
+    closes the gate closes it for these sends too.
+
+    `started_now`: the answer for a bot started now, asked by a process that runs no broker key
+    (the API, for GET /readiness): the committed key stands for the one it would run. Never
+    asked before a send."""
     env = config.environment
     if not env.trading_enabled:
         return GateResult(False, f"trading is disabled for environment {config.environment_name!r}")
     key: dict[str, object] | None = None
     if env.credential_state_file:
-        read = credential_state(config, env)
+        read = (committed_key if started_now else credential_state)(config, env)
         if isinstance(read, CredentialState):
-            key = {"owner": read.owner, "account_digest": read.account_digest,
-                   "generation": read.generation}
+            key = read.bound
         else:
-            running = _protective_key(config, env) if protective else None
+            running = protective_key(config, env) if protective else None
             if running is None:
                 return read
             key = {"generation": running}
@@ -1759,7 +1937,9 @@ def trading_gate(config: Config, *, protective: bool = False) -> GateResult:
 
 CREDENTIAL_STATE_FORMAT = 1  # layout version of the credentials worker's state file
 CREDENTIAL_STATE_KEYS = frozenset({"format", "environment", "owner", "generation",
-                                   "issued", "account_digest", "pending"})
+                                   "issued", "account_digest", "key_last4", "account_label",
+                                   "pending", "changing_since"})
+SHOWN_OF_KEY = ("key_last4", "account_label")
 ACCOUNT_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # HMAC-SHA256, hex (broker/enrollment.py)
 
 
@@ -1770,13 +1950,39 @@ class CredentialState:
     owner: str
     generation: int
     account_digest: str
+    key_last4: str  # what may be shown of the key
+    account_label: str  # the account's number, masked
+
+    @property
+    def bound(self) -> dict[str, object]:
+        """What an owner authorization must say of this key (AUTHORIZATION_KEY_FIELDS)."""
+        return {"owner": self.owner, "account_digest": self.account_digest,
+                "generation": self.generation}
 
 
 def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState | GateResult:
     """The committed key, or the closed gate that says why entries cannot use it: the file is
     missing or malformed, a change is pending, no key is connected, or this process runs another
     generation than the committed one (a restart is pending). Never guessed."""
-    path = config.root / config.run.data_dir / env.credential_state_file
+    key = committed_key(config, env)
+    if isinstance(key, GateResult):
+        return key
+    running = os.environ.get(env.generation_variable)
+    if running is None:
+        return GateResult(False, f"broker key generation variable {env.generation_variable} is "
+                                 "not set")
+    if not (running.isascii() and running.isdigit()) or int(running) != key.generation:
+        return GateResult(False, f"restart pending: broker key generation {key.generation} is "
+                                 "committed, this process runs another")
+    return key
+
+
+NO_KEY = "no broker key is connected"  # the one cause that says for certain there is no key
+
+
+def committed_key(config: Config, env: EnvironmentConfig) -> CredentialState | GateResult:
+    """`credential_state` without the question which key this process runs."""
+    path = Path(env.credential_state_file)
     try:
         record = json.loads(path.read_text("utf-8"))
     except FileNotFoundError:
@@ -1798,24 +2004,18 @@ def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState 
     if type(generation) is not int or type(issued) is not int or not 0 <= generation <= issued:
         return GateResult(False, "broker credential state is malformed")
     if generation == 0:
-        return GateResult(False, "no broker key is connected")
+        return GateResult(False, NO_KEY)
     if not isinstance(owner, str) or not owner or not isinstance(digest, str) \
-            or not ACCOUNT_DIGEST.match(digest):
+            or not ACCOUNT_DIGEST.match(digest) \
+            or not all(isinstance(record[shown], str) and record[shown] for shown in SHOWN_OF_KEY):
         return GateResult(False, "broker credential state is malformed")
-    running = os.environ.get(env.generation_variable)
-    if running is None:
-        return GateResult(False, f"broker key generation variable {env.generation_variable} is "
-                                 "not set")
-    if not (running.isascii() and running.isdigit()) or int(running) != generation:
-        return GateResult(False, f"restart pending: broker key generation {generation} is "
-                                 "committed, this process runs another")
-    return CredentialState(owner, generation, digest)
+    return CredentialState(owner, generation, digest, *(record[shown] for shown in SHOWN_OF_KEY))
 
 
 REMOVED_NOW = "remove_now"  # the pending change that ends every use of the key at once
 
 
-def _protective_key(config: Config, env: EnvironmentConfig) -> int | None:
+def protective_key(config: Config, env: EnvironmentConfig) -> int | None:
     """The generation this process runs, if it may still protect positions although the key state
     keeps entries closed; None if not. Only the owner taking the key out ends it: no key
     connected, or its removal at once. A replacement under way, a restart still to come and a
@@ -1825,8 +2025,7 @@ def _protective_key(config: Config, env: EnvironmentConfig) -> int | None:
     if not (running.isascii() and running.isdigit()) or int(running) == 0:
         return None
     try:
-        record = json.loads(
-            (config.root / config.run.data_dir / env.credential_state_file).read_text("utf-8"))
+        record = json.loads(Path(env.credential_state_file).read_text("utf-8"))
     except (OSError, UnicodeDecodeError, ValueError):
         return int(running)
     if isinstance(record, dict) and (record.get("generation") == 0

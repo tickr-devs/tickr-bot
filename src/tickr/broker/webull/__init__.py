@@ -30,21 +30,17 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 from tickr.broker.base import (
     BrokerCapabilities,
 )
 from tickr.broker.budget import RequestBudget, RouteLimit
 from tickr.broker.choice import ChoiceUnreadable, handle_key, read_choice
+from tickr.broker.enrollment import Candidate
 from tickr.broker.webull.adapter import (
-    BLOCKED_PROFILE_STATUSES,
-    ENTRY_PROFILE_STATUSES,
-    SOURCE_PROFILES,
-    SOURCE_TRADE_INSTRUMENT,
     WebullBroker,
-    read_profiles,
-    read_trade_instrument,
-    tradability_state,
 )
 from tickr.broker.webull.events import (
     SdkTradeEventsSource,
@@ -52,7 +48,9 @@ from tickr.broker.webull.events import (
     trade_event_record,
     trade_events_source_from_config,
 )
+from tickr.broker.webull.keycheck import WebullKeyCheck
 from tickr.broker.webull.sdk import (
+    CandidateSession,
     SdkTransport,
     WebullSettings,
     _no_token_hook,
@@ -83,21 +81,19 @@ from tickr.broker.webull.wire import (
     to_decimal,
 )
 from tickr.config import Config, trading_gate
+from tickr.live.environments import open_store
+from tickr.live.fence import LiveFence
 
 # The adapter's public names: callers import them from the package.
 __all__ = [
     "ACCOUNT_FREE_ROUTES",
     "AdapterConfigError",
-    "BLOCKED_PROFILE_STATUSES",
     "BrokerReadFailed",
     "DETAIL_NOT_VISIBLE",
-    "ENTRY_PROFILE_STATUSES",
     "ForeignOrdersUnreadable",
     "GATE_CLOSED",
     "MalformedResponse",
     "Route",
-    "SOURCE_PROFILES",
-    "SOURCE_TRADE_INSTRUMENT",
     "SdkTradeEventsSource",
     "SdkTransport",
     "TradeEventsSettings",
@@ -120,12 +116,9 @@ __all__ = [
     "read_order_detail",
     "read_order_rows",
     "read_positions",
-    "read_profiles",
     "read_replace_ack",
-    "read_trade_instrument",
     "settings_from_config",
     "to_decimal",
-    "tradability_state",
     "trade_event_record",
     "trade_events_source_from_config",
 ]
@@ -153,7 +146,17 @@ def settings_from_config(config: Config) -> WebullSettings:
         app_key_env=env.app_key_variable,
         app_secret_env=env.app_secret_variable,
         account_id_env=env.account_variable,
+        token_env=env.access_token_variable,
+        generation_env=config.environment.generation_variable,
     )
+
+
+def key_check(config: Config, environment: str, candidate: Candidate) -> WebullKeyCheck:
+    """The read-only check of a key entered on the site for `environment`, which need not be the
+    one the bot runs in."""
+    there = replace(config, run=replace(config.run, environment=environment))
+    return WebullKeyCheck(CandidateSession(settings_from_config(there), candidate.app_key,
+                                           candidate.app_secret))
 
 
 def budget_from_config(
@@ -205,7 +208,18 @@ def broker_from_config(config: Config, transport: Transport | None = None,
         follow_account_class=config.connection.follow_account_class,
         account_relist_seconds=float(config.connection.account_relist_seconds),
         handle_key=handle_key,
+        fence=live_fence(config),
     )
+
+
+def live_fence(config: Config) -> LiveFence | None:
+    """The Live switch's fence for an environment that requires owner authorization."""
+    if not config.environment.requires_owner_authorization:
+        return None
+    longest = config.connection.http_connect_timeout_seconds \
+        + config.connection.http_read_timeout_seconds
+    return LiveFence(open_store(config), config, lambda: datetime.now(UTC),
+                     timedelta(seconds=config.live.absent_after_request_times * longest))
 
 
 def bot_handle_key(config: Config) -> bytes:

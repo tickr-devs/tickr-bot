@@ -228,10 +228,10 @@ def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
         if new != floors:
             # The floor first: from this write on, every sign-in below it is refused.
             _write_private(settings.revocation_path, revocation.render(new))
+        left = api.end_live_below(account, version)
         kept, ended = revocation.swept(load_devices(settings), new)
         if ended:
             _write_private(settings.devices_path, devices.render(kept))
-        left = ""
         for name in ended:
             api.challenges.void(name)
             left += drop_push_tokens(settings, name)

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from tickr import cli, config, diagnostics, overrides
-from tickr.store import DATABASE_FILE, Store
+from tickr.store import Store
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = datetime(2026, 11, 20, 15, 0, tzinfo=UTC)
@@ -52,7 +52,7 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         os.utime(logs / name, (stamp, stamp))
     (data / cfg.alerts.feed_file).write_text(
         _alert(NOW - timedelta(days=30)) + _alert(NOW - timedelta(hours=1)) + "garbage\n")
-    Store.open(data / DATABASE_FILE, busy_timeout_seconds=5).close()
+    Store.open(cfg.database, busy_timeout_seconds=5).close()
     return tmp_path
 
 

@@ -25,7 +25,7 @@ import pytest
 
 from tickr.model import features
 from tickr.model.errors import ModelRefused
-from tickr.model.features import full
+from tickr.model.features import full, tick_windows
 
 HISTORY_DAYS = 6  # the table code needs at least 5 earlier days (MINH) for the hist group
 DAY = "2024-03-06"  # a day of the open archive: no date rule of the training is touched
@@ -747,9 +747,12 @@ def test_held_records_are_the_pinned_rows_parsed_once_per_line(setup, monkeypatc
     pinned = list(inputs.research().feat.l1bz.rows(path))
     held = full.HeldRecords(inputs.research().feat.l1bz.rows)
     parsed = []
-    loads = json.loads
-    monkeypatch.setattr(full.json, "loads",
-                        lambda text, **kw: parsed.append(text) or loads(text, **kw))
+    # In the two modules that parse the lines only: `json.loads` itself is the whole process's,
+    # and a thread that another test left running parses its own texts.
+    counting = SimpleNamespace(
+        loads=lambda text, **kw: parsed.append(text) or json.loads(text, **kw))
+    monkeypatch.setattr(full, "json", counting)
+    monkeypatch.setattr(inputs.research().feat.l1bz, "json", counting)
     n = len(pinned)
     read = [{k: v for k, v in r.items() if k in full.READ_FIELDS} for r in pinned]
     assert any(r != p for r, p in zip(read, pinned, strict=True))  # the file has unread fields
@@ -892,3 +895,36 @@ def test_table_rows_then_assemble_rows_are_minute_rows(live, tmp_path):
     with pytest.raises(ModelRefused) as exc:
         ctx.assemble_rows(t, later, state, held, ctx.mark(later) + CUTOFF_LAG)
     assert exc.value.cause == "table_rows_of_another_minute"
+
+
+def test_the_served_groups_refuse_a_minute_or_a_symbol_the_tick_tail_does_not_hold(live):
+    """`assemble_ticks`: the table rows and the tail stand at the minute asked for and the tail
+    holds every row's symbol, else a typed refusal; no table row gives the columns alone."""
+    today, bars, state, _, _ = live
+    ctx = full.live_context(inputs.market_day(today))
+    t = ctx.table_rows(inputs.received_bars(bars), LIVE_MINUTE, state, None,
+                       ctx.mark(LIVE_MINUTE) + CUTOFF_LAG)
+    tail = tick_windows.windows(ctx.code, len(t))
+    no_ticks = pd.DataFrame({c: pd.Series(dtype=object if c == "sym" else float)
+                             for c in tail.columns})
+    tail.add(no_ticks, LIVE_MINUTE, t.sym)
+    names = ["sym", *full.scored_features()]
+    got, later = ctx.assemble_ticks(t, LIVE_MINUTE, tail)
+    assert later.empty and list(later.columns) == names
+    assert (got.has_bar == 1).all() and (got.bar_age == 0).all() and got.q_age.isna().all()
+    assert list(got.columns) == names and list(got.sym) == list(t.sym)
+    for none in (None, t.iloc[:0]):
+        for empty in ctx.assemble_ticks(none, LIVE_MINUTE, tail):
+            assert empty.empty and list(empty.columns) == names
+
+    def cause(rows, minute, tail):
+        with pytest.raises(ModelRefused) as exc:
+            ctx.assemble_ticks(rows, minute, tail)
+        return exc.value.cause
+
+    other = t.assign(m=LIVE_MINUTE - 1)
+    assert cause(other, LIVE_MINUTE, tail) == "table_rows_of_another_minute"
+    assert cause(other, LIVE_MINUTE - 1, tail) == "table_rows_of_another_minute"  # the tail's
+    fewer = tick_windows.windows(ctx.code, len(t))
+    fewer.add(no_ticks, LIVE_MINUTE, t.sym[1:])
+    assert cause(t, LIVE_MINUTE, fewer) == "tick_symbol_not_entered"

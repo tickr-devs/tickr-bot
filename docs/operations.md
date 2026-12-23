@@ -56,14 +56,38 @@ From the apps, `POST /commands/stop-bot` stops the bot the same way and makes th
 but only when the bot is flat: with a position open, an entry working, or a close in progress,
 it is refused and the bot keeps running (send emergency or flatten first, wait for every trade
 to close, then stop-bot). With positions open the apps ask "Close and stop / Leave open":
-mode `close_and_stop` closes them in the bot and stops once flat (refused, bot running, if a
-close fails), mode `leave_open` stops at once and nothing closes them afterwards (docs/api.md,
+mode `close_and_stop` closes them in the bot and stops once flat (refused, bot running with entries paused, if a
+close fails; after the stop, Start alone brings entries back unless you had paused them), mode `leave_open` stops at once and nothing closes them afterwards (docs/api.md,
 stop-bot "Modes"). A
 SIGTERM does not have this check: it leaves an open position under its DAY stop, and nothing
 flattens it while the bot is down. When obeyed, the bot writes `data/<[runtime] stop_marker_file>` and every later start is refused (preflight
-cause `stopped-by-operator`, with an alert) until you run `tickr clear-stop`, or press Start in the app (`POST /commands/start-bot`,
+cause `stopped-by-operator`; no failure alert, but one `operator-hold` reminder a trading day) until you run `tickr clear-stop`, or press Start in the app (`POST /commands/start-bot`,
 which removes the marker and asks the host to start the bot container). See docs/api.md,
 "Commands" and "Start-bot".
+
+## Moving between paper and live
+
+Live trading is turned on and off in the apps ([live-control.md](live-control.md)). The bot moves
+by itself: it opens nothing new, and once nothing of its own is open it writes or deletes `[live]
+environment_file` in the data folder and restarts in the other environment. The watchdog and the
+API follow within seconds. A pause of new entries goes along.
+
+- It does not move: something is still open, or a money limit changed and waits for your
+  confirmation in the app. Home and the Trading mode card say which.
+- Never edit or delete the environment file by hand: the bot's switch, not the file, says whether
+  Live is on, and after its next start the bot moves again to where the switch says.
+
+- **It stays on "Turning off"** because the account Live ran on is gone, or its key was removed or
+  replaced, so no read can show that nothing is open there:
+  1. If its key is still connected, remove it on the site at once. While a key for that account is in
+     place, or its state is unknown or changing, the command below refuses.
+  2. Look at that account in the broker's app, if it still opens, and close what it holds.
+  3. Stop the bot, then `tickr give-up-live <environment>`. It lists the open trades and orders of
+     the bot's records and asks for the environment's name. Then it closes those trades and ends
+     those orders in the records only: it reads nothing at the broker and sends no order.
+     `close-gone` is not needed, and would ask the account of the new key. The trades close as
+     `gone-at-broker-closed-by-operator`, with their money unknown.
+  4. Start the bot: it goes back to paper.
 
 ## Exit codes
 
@@ -105,9 +129,9 @@ Every run prints JSON lines (`"record": "preflight" | "alert" | "bot-exit"`) to 
 7b. No operator stop marker (cause `stopped-by-operator`): a stop-bot command from the apps
    left `<data_dir>/<[runtime] stop_marker_file>`; `tickr clear-stop` removes it.
 7c. The database, when it exists, holds runs of this environment only (cause
-   `database-other-environment`; `database-unreadable` when it cannot be opened). After
-   changing `[run] environment`, move `data/tickr.sqlite3` aside and keep it: the apps then
-   no longer show the other environment's days.
+   `database-other-environment`; `database-unreadable` when it cannot be opened). Each environment
+   has its own file (`[environments.<name>] runs_database_file`), so moving between paper and live
+   needs nothing moved aside; the apps show the days of the environment the bot runs in.
 8. The active strategy builds and `[market_data] history_sessions` covers its history need. A
    failure is reported, but the bot still starts with entries off so it can protect positions.
 9. Broker token usable (only when no earlier check blocks the start and today has a session):
@@ -145,6 +169,37 @@ the shared database the first time its bot opens it, after a verified backup
   `reduce_quantity`, `reduce_cause`, `reduce_state`): one way as well.
 - Migration v11 (2026-11-25) adds `orders.operator_resolved_at` (an order the operator resolved
   with `tickr resolve-order`): one way as well.
+
+## Switching the trained model on
+
+The model is off (`[model] enabled = false`). While it is on it decides in the active strategy's
+place, and the observers do not run. Before the switch:
+
+1. The image has the model libraries (the `model` extra). Without them the model's process ends with
+   `model_libraries_missing` and the bot makes no entries.
+2. Both bundles lie under `<[run] data_dir>/<[model] bundles_dir>/`, named in `[model] bundle` (entry)
+   and `exit_bundle`. Each manifest carries its `decision` rules: the levels, the stop, the exits and
+   the sessions the version was evaluated in (`tickr.model.rules`). The exit bundle names the entry
+   bundle it was evaluated with; another pair refuses (`bundles_not_a_pair`). To change a rule, make
+   a new version. Change versions, and switch the model on, while the bot holds nothing: a trade
+   that another version or a strategy opened, or a manual one, gets no exit from the model, and
+   while it is open the model enters nothing. The owner is told, the apps' status shows
+   `model_version_open` (docs/api.md), `model-version-held` in the journal
+   names the trades; their stops and the flatten stay. New files under the same names need a restart
+   (`bundles_changed`).
+3. `[model] live_wait_after_minute_seconds` is set from a measurement on the live stream, and
+   `live_marker_quote = true`.
+4. For the pre- and post-market the entry bundle names these sessions **and** `model-l1` is in
+   `[strategy] extended_hours_strategies`.
+5. `[model] enabled = true`, then a restart before 03:30 New York: the process must see the day's bars
+   from 04:00. After a later start there is no model that day (`started_after_open`).
+
+`config.load` refuses the switch and names each empty key. A bundle that does not verify, or has no
+rules, leaves the bot without entries: `strategy-not-loaded` in the journal has the cause. A failure
+during the day is journaled as `model-scores-failed` with its cause, alerted and shown in the apps'
+status (`model_no_scores`); open positions stay
+under their stops and the flatten. To switch the model off: `enabled = false` and a restart,
+while the bot holds nothing: the active strategy decides the exits of what is open.
 
 ## Everyday commands
 
@@ -206,6 +261,18 @@ tickr compare-stream-day 2026-11-27 > stream-day-2026-11-27.txt
 Per session it counts symbol-minutes equal in every column, different (which column, by how
 much), only in the stream and only in the file, with the minutes a gap may have touched counted
 apart.
+
+The running bot makes the same captures by itself on its own stream connection
+(`[massive] arrival_log_enabled`): `arrival-<HHMMSS>-bot.jsonl.gz` in the same folder, one per run
+and New York day, bars and drops with the wall-clock receipt. `report-feed-arrival` reads them like the probe's;
+only the probe writes the stream-built day `compare-stream-day` needs.
+Nothing deletes them; the size is estimated at 50 MB a day and has not been measured on a live
+day. A failed write ends the recording for that run and shows as a stream error
+`bar-arrivals-error` in the journal; bars, lists and trading go on.
+
+The bot also keeps the day's stock types under `data/massive/security_types/`: what the lists' read
+of Massive's ticker table returned that day (type, exchange, company ids). Massive's table only
+answers with today's types, so these files are the only record of the types known on a past day.
 
 ## Disk upkeep: `tickr maintain`
 
@@ -302,7 +369,7 @@ which are in `data/alerts.jsonl` and api.log ("every new address refused", a ful
 its own message); and from
 the watchdog `watchdog-not-flat`, `watchdog-cannot-check`, `bot-down-with-open-trade`,
 `watchdog-restarted-bot`, `watchdog-restart-refused`, `watchdog-restart-failed`, `bot-down`,
-`disk-low`. Every alert goes to
+`disk-low`, `operator-hold`. Every alert goes to
 Telegram (`[alerts] bot_token_variable` and `chat_id_variable`, in the server's secrets) and to
 the alerts feed below, unless the owner's routing turned its kind off on a channel (PUT
 /alerts/routing, file `[alerts] routing_file` under `data_dir`; docs/api.md, "Notification
@@ -340,7 +407,9 @@ a failed `feed` channel like any other.
 ### `risk-command-used`
 
 The API raises one of these for every accepted command that raises risk: `entry-stop` with
-`off` (entries allowed again) and `start-bot`. The alert names the paired device (the name
+`off` (entries allowed again), `start-bot`, and a broker key entered, chosen or removed on the
+site (also when its answer was lost and it may have been carried out). The alert names the paired
+device or browser (the name
 `python -m tickr.api devices` lists, or `local` for the local port), the port (local or
 remote) and the time; never a token. If you did not do this, the device's token is stolen or
 the phone is not yours: revoke that device now (`python -m tickr.api revoke --name <device>`),
@@ -462,14 +531,14 @@ known. Every closed trade that held shares therefore makes that New York day's m
 so the daily loss refuses entries for the rest of that day and, with `[risk]
 max_weekly_loss_usd` on, the weekly loss for the rest of that week: run it on the day of the
 reset, before midnight New York time. Operator fences (`stop-rejected`, `exit-refused`,
-`replace-unresolved`, ...) stay: the command prints the fences left, and `tickr clear-fence`
-clears one once you have looked.
+`replace-unresolved`, ...) stay until two reads in a row of the running bot show no unknown sell order
+in the symbol; `tickr clear-fence` clears one earlier.
 
 ### `refused: the database holds runs of environment ...`
 
-One database belongs to one environment (spec section 10). After changing `[run] environment`,
-move `data/tickr.sqlite3` aside (keep it) or point `[run] data_dir` at another folder; the
-bot and the manual commands refuse to start on another environment's records.
+One database belongs to one environment (spec section 10): `[environments.<name>]
+runs_database_file` names a file that another environment wrote. Give each environment its own
+name there; the bot and the manual commands refuse to start on another environment's records.
 
 ## Fill to stop
 
@@ -725,6 +794,15 @@ fixed and the job restarted.
 What to do: read the bot container's log for the cause, fix it (a full disk: free space),
 then start the bot when it is safe: Start in the apps.
 
+### `operator-hold`
+
+A reminder, not a fault: at `[runtime] operator_hold_reminder_local` (New York time) on a day with
+a session, the watchdog says that your stop, your pause of new entries, or the bot's own block
+after refused stops (fence `stops-refused`) is still in force, and since when. One set later that
+day is first reminded of the next day. Nothing clears any of them but you: Start (or
+`tickr clear-stop`) ends the stop, resuming entries ends the pause and the block (check the broker
+first); new days, restarts, deploys and crashes keep them.
+
 ### `disk-low`
 
 Free space on the data disk fell below `[runtime] disk_warn_free_mb` (10 GB), checked at any hour.
@@ -808,8 +886,8 @@ normal exit path. The watchdog itself never places, cancels or replaces anything
   started at once, once a day, recorded in `data/watchdog-entry-restart.json` (`[runtime]
   watchdog_entry_restart_file`), so the flatten restart stays available. The started bot cancels
   every working entry and protects any fill, but it sets the `watchdog-started` fence: no new
-  entry that day until you look and clear it (`tickr clear-fence watchdog-started`). It is set
-  once per record, so a later start the same day after you cleared it is not fenced again.
+  entry until the broker shows no working entry and every position protected. It is set once per
+  record, so a later start the same day is not fenced again.
 - To keep the bot down on purpose with a position open (a manual trade), stop its timer, or
   keep a stop marker left from an earlier stop made while flat, or send `stop-bot` with mode
   `leave_open` (without a mode it is refused while any trade is open). See docs/manual-trade.md.

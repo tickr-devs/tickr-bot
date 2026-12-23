@@ -148,6 +148,30 @@ def _first_fill_seen(engine: Engine, client_order_id: str) -> datetime | None:
     return None
 
 
+def open_positions(engine: Engine) -> dict[str, PositionView]:
+    """What a decision may know of each symbol the bot holds (a filled entry not yet closed)."""
+    views = {}
+    for trade in engine.trades():
+        orders = engine.orders(trade.trade_id)
+        quantity = engine.expected_quantity(orders)
+        entry = next((o for o in orders if o.leg is Leg.ENTRY), None)
+        if quantity > 0 and entry is not None and entry.average_fill_price is not None:
+            views[trade.symbol] = PositionView(
+                entry.average_fill_price, quantity, engine.entry_stop(trade),
+                entry_quantity=entry.filled_quantity,
+                filled_at=_first_fill_seen(engine, entry.client_order_id))
+    return views
+
+
+def loss_budget(engine: Engine, config: Config, now: datetime) -> Decimal | None:
+    """The daily loss room a decision sizes into. None when today's money is unknown or the room
+    is below `[risk] min_daily_room_usd`: the decision then sizes normally and admission refuses
+    with its typed cause (DAILY_MONEY_UNKNOWN or DAILY_CEILING), so the refusal is recorded once,
+    by the platform."""
+    room = daily_loss_room(engine, config, now)
+    return None if room is None or room < config.risk.min_daily_room_usd else room
+
+
 def _chunks(items: Sequence[str], size: int) -> list[Sequence[str]]:
     return [items[i:i + size] for i in range(0, len(items), size)]
 
@@ -176,6 +200,10 @@ class _Kept:
 
 
 class Evaluator:
+    # The status asks whichever evaluator decides (`runtime.model_evaluation` has values here).
+    no_scores: str | None = None  # why a model gives no scores now
+    other_version_open: tuple[str, ...] = ()  # symbols whose open trades stop a model's entries
+
     def __init__(self, engine: Engine, config: Config, source: MarketData, *,
                  strategy: Strategy, desk: EntryDesk, history: HistoryReader,
                  inbox: StreamInbox, calendar: SessionCalendar,
@@ -225,17 +253,7 @@ class Evaluator:
             self.engine.store.append(kind, body, run_id=self.engine.run_id)
 
     def _positions(self) -> dict[str, PositionView]:
-        views = {}
-        for trade in self.engine.trades():
-            orders = self.engine.orders(trade.trade_id)
-            quantity = self.engine.expected_quantity(orders)
-            entry = next((o for o in orders if o.leg is Leg.ENTRY), None)
-            if quantity > 0 and entry is not None and entry.average_fill_price is not None:
-                views[trade.symbol] = PositionView(
-                    entry.average_fill_price, quantity, self.engine.entry_stop(trade),
-                    entry_quantity=entry.filled_quantity,
-                    filled_at=_first_fill_seen(self.engine, entry.client_order_id))
-        return views
+        return open_positions(self.engine)
 
     def _pending_remainder(self) -> Remainder | None:
         """The latest put-aside remainder (protect-first, or the part a remainder's slice left)
@@ -255,14 +273,8 @@ class Evaluator:
                 None if budget is None else Decimal(budget))
 
     def _loss_budget(self, now: datetime) -> Decimal | None:
-        """The strategy sizes into this room. None when today's
-        money is unknown or the room is below `[risk] min_daily_room_usd`: the strategy then
-        sizes normally and admission refuses with its typed cause (DAILY_MONEY_UNKNOWN or
-        DAILY_CEILING), so the refusal is recorded once, by the platform."""
-        room = daily_loss_room(self.engine, self.desk.in_force, now)
-        if room is None or room < self.desk.in_force.risk.min_daily_room_usd:
-            return None
-        return room
+        self.desk.refresh_equity(now)
+        return loss_budget(self.engine, self.desk.in_force, now)
 
     def tick(self, market: CandidateSource) -> None:
         """Once per loop pass; does work only when a new minute has completed, its candidates
@@ -646,8 +658,7 @@ class Evaluator:
                                                      for d in history.sessions)
             bars = (() if history is None else tuple(history.bars)) + tuple(kept.bars)
             last = kept.bars[-1]
-        quote, previous = ((late_quote, None) if late
-                           else self.inbox.latest_and_previous(symbol))
+        quote = late_quote if late else self.inbox.latest(symbol)
         if position is not None and not late:
             # An exit goes out on the strategy's word alone, with no admission to check the
             # quote's age, so a held position is decided only on a quote admission would take
@@ -656,6 +667,8 @@ class Evaluator:
             quote = usable_quote(quote, self.now(),
                                  timedelta(seconds=float(risk.max_quote_age_seconds)),
                                  timedelta(seconds=float(risk.max_clock_skew_seconds)))
+        if not late:
+            self.desk.refresh_equity(self.now())
         context = SymbolContext(symbol, bars, prior, quote, position, self._budget,
                                 session_open, SizingLimits.of(self.desk.in_force.risk),
                                 extended=self._session is not ScreenerSession.REGULAR,
@@ -677,8 +690,7 @@ class Evaluator:
         # time of this decision: the reads above take time, and the tick's own start would make
         # a quote received meanwhile look like the future and an old one look fresh.
         self.desk.on_decision(decision, bar_start=last.start, quote=quote,
-                              now=self.now(), last_bar=last,
-                              previous_quote=previous)
+                              now=self.now())
         # Observers size on the values their recorded settings version names: the started ones.
         self.contexts.append(ObserverFeed(
             replace(context, sizing=SizingLimits.of(self.config.risk)),

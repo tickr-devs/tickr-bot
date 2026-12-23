@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from api.schema_check import errors  # tests/ is on the path: each test package sits in it
@@ -21,8 +22,13 @@ from tickr import config, overrides, settings_version
 from tickr.api import contract as api
 from tickr.api.history import trade_strategy
 from tickr.api.settingsapply import edited
-from tickr.runtime import service
+from tickr.broker.base import Refused
+from tickr.demo.world import cash_account
+from tickr.engine.core import Leg
+from tickr.live import control
+from tickr.runtime import entries, service
 from tickr.runtime.alerts import AlertKind
+from tickr.runtime.live_switch import LiveSwitch
 from tickr.runtime.liveprotection import (
     ADOPTED,
     IGNORED,
@@ -33,16 +39,18 @@ from tickr.runtime.liveprotection import (
     protection_specs,
     stricter,
 )
-from tickr.settings_schema import Loosens
+from tickr.runtime.watch import Watch
+from tickr.settings_schema import RECORDS, Applies, Loosens
 
 from .test_entries import CALENDAR, CFG, NOW, ROOT
-from .test_several_positions import Desk
+from .test_several_positions import Desk, quote
 
 pytestmark = pytest.mark.skipif(not config.trading_gate(CFG).open,
                                 reason="the configured trading gate is closed")
 
 SLOTS = "risk.max_open_positions"
 CEILING = "risk.max_daily_loss_usd"
+STREAK = "risk.stop_out_streak_limit"
 # status-v1 as the reader before derived `decider` keys shipped accepts it (tests/api).
 BEFORE_DECIDER = (Path(__file__).resolve().parents[1] / "api" / "frozen"
                   / "status-v1.before-decider.schema.json")
@@ -57,6 +65,8 @@ class Alerts:
 
 
 class Evaluator:
+    no_scores, other_version_open = None, ()  # no model decides
+
     def __init__(self, desk) -> None:
         self.desk = desk
 
@@ -102,8 +112,9 @@ class Rig:
 def test_live_protection_is_the_at_once_risk_settings():
     keys = {s.key for s in protection_specs()}
     assert SLOTS in keys and CEILING in keys
-    assert "risk.entry_snapshot_interval_seconds" not in keys  # applies when flat
     assert all(k.startswith("risk.") for k in keys)
+    waits = {s.key for s in RECORDS if s.applies is not Applies.AT_ONCE}
+    assert waits and not waits & keys
 
 
 def test_a_tightening_mid_session_takes_effect_on_the_next_entry(tmp_path):
@@ -149,6 +160,17 @@ def test_a_loosening_mid_session_is_ignored_until_the_next_session(tmp_path):
     assert LiveProtection(config.load(rig.path, ROOT), rig.path).risk.max_open_positions == 4
 
 
+def test_an_adopted_limit_changes_the_fingerprint_of_the_limits_only(tmp_path):
+    rig = Rig(tmp_path)
+    before = config.config_digests(rig.protection.config)
+    write(rig.path, (CEILING, "200"))
+    rig.pass_()
+    after = config.config_digests(rig.protection.config)
+    assert (after.fixed == before.fixed, after.limits == before.limits) == (True, False)
+    # The same as of a bot started with that limit.
+    assert after == config.config_digests(config.load(rig.path, ROOT))
+
+
 def test_a_tightening_beside_a_loosening_is_never_half_applied(tmp_path):
     rig = Rig(tmp_path)
     write(rig.path, (SLOTS, "2"), (CEILING, "301"))
@@ -159,6 +181,8 @@ def test_a_tightening_beside_a_loosening_is_never_half_applied(tmp_path):
 
 STREAK = "risk.stop_out_streak_limit"
 WEEKLY = "risk.max_weekly_loss_usd"
+PERCENTS = ("risk.planned_loss_percent", "risk.position_notional_cap_percent",
+            "risk.max_daily_loss_percent")
 
 
 @pytest.mark.parametrize(("old", "new", "tighter"), [
@@ -169,7 +193,7 @@ WEEKLY = "risk.max_weekly_loss_usd"
     (0, 0, False), (3, 3, False)])  # unchanged
 def test_a_limit_where_0_is_off_is_stricter_only_turned_on_or_lowered(old, new, tighter):
     specs = {s.key: s for s in protection_specs()}
-    for key in (STREAK, WEEKLY):
+    for key in (STREAK, WEEKLY, *PERCENTS):
         assert specs[key].loosens is Loosens.RAISE_OR_OFF
         assert stricter(specs[key], D(old), D(new)) is tighter
 
@@ -193,6 +217,110 @@ def test_a_loss_lock_turned_on_or_lowered_is_adopted_and_raised_or_off_is_ignore
     assert rig.desk.desk.limits.stop_out_streak_limit == 2
 
 
+def funded(rig: Rig, equity: str) -> None:
+    rig.desk.broker.funds = cash_account(D(equity))
+
+
+@pytest.mark.parametrize(("key", "usd"), [
+    (PERCENTS[0], "planned_loss_usd"), (PERCENTS[1], "position_notional_cap_usd"),
+    (PERCENTS[2], "max_daily_loss_usd")])
+def test_a_percent_turned_on_or_lowered_sizes_and_admits_the_next_entry(tmp_path, key, usd):
+    rig = Rig(tmp_path)
+    desk = rig.desk.desk
+    funded(rig, "20000")
+    write(rig.path, (key, "0.2"))  # 40 USD
+    rig.pass_()
+    assert rig.rows(ADOPTED)[0]["changes"] == [{"key": key, "before": "0", "after": "0.2"}]
+    assert getattr(desk.limits, key.removeprefix("risk.")) == D("0.2")
+    desk.refresh_equity(NOW)
+    assert getattr(desk.in_force.risk, usd) == D(40)
+    for value in ("0", "0.3"):  # off, then raised: both loosen
+        write(rig.path, (key, value))
+        rig.pass_()
+        assert rig.rows(IGNORED)[-1]["cause"] == "loosens" and rig.in_force()[key] == "0.2"
+    write(rig.path, (key, "0.1"))
+    rig.pass_()
+    assert getattr(desk.in_force.risk, usd) == D(20)
+    # 3.50 USD at risk and 101 USD of notional: refused by the cap alone.
+    assert rig.desk.enter("AAA").admission == (
+        "refused" if usd == "position_notional_cap_usd" else "taken")
+    # 21 USD at risk, over the 20 USD of either loss limit.
+    assert rig.desk.enter("BBB", quantity=D(60)).admission == "refused"
+
+
+def ceiling_alerts(rig: Rig, monkeypatch, loss: str) -> list[str]:
+    """What a watch wired by the service alerts with today's net loss at `loss`."""
+    monkeypatch.setattr("tickr.runtime.watch.realized_loss_today", lambda engine, now: D(loss))
+    rig.service.watch.check()
+    return [text for kind, text in rig.alerts.sent if kind is AlertKind.DAILY_CEILING_REACHED]
+
+
+def watched(tmp_path) -> Rig:
+    rig = Rig(tmp_path)
+    watch = Watch(rig.desk.engine, rig.cfg, SimpleNamespace(completed=list), lambda: NOW)
+    watch.alert = rig.alerts.alert  # the text, before any channel
+    rig.service = service.Service(
+        rig.desk.engine, now=lambda: NOW, calendar=CALENDAR,
+        strategy=service.strategy_id(rig.cfg), paths=rig.service.paths,
+        evaluator=Evaluator(rig.desk.desk), watch=watch, protection=rig.protection)
+    return rig
+
+
+def test_the_ceiling_alert_follows_a_ceiling_tightened_while_running(tmp_path, monkeypatch):
+    rig = watched(tmp_path)
+    assert ceiling_alerts(rig, monkeypatch, "200") == []
+    write(rig.path, (CEILING, "200"))
+    rig.pass_()
+    (text,) = ceiling_alerts(rig, monkeypatch, "200")
+    assert "reached the 200 USD ceiling" in text
+
+
+def test_the_ceiling_alert_follows_the_percent_once_the_equity_is_known(tmp_path, monkeypatch):
+    rig = watched(tmp_path)
+    funded(rig, "5000")
+    write(rig.path, (PERCENTS[2], "1"))
+    rig.pass_()
+    assert ceiling_alerts(rig, monkeypatch, "299") == []  # no equity read: the 300 USD ceiling
+    rig.desk.desk.refresh_equity(NOW)
+    (text,) = ceiling_alerts(rig, monkeypatch, "50")
+    assert "reached the 50.00 USD ceiling" in text
+
+
+def test_a_working_entry_is_guarded_by_the_ceiling_it_was_admitted_under(tmp_path, monkeypatch):
+    """The equity falling between two reads cancels nothing; a realized loss that puts the open
+    reservations over that ceiling does. Before any entry the guard uses the USD ceiling."""
+    rig = Rig(tmp_path)
+    seen: list[D] = []
+    guard = entries.guard_entries
+
+    def spy(engine, config, *rest) -> None:
+        seen.append(config.risk.max_daily_loss_usd)
+        guard(engine, config, *rest)
+
+    monkeypatch.setattr(entries, "guard_entries", spy)
+    rig.service.market = SimpleNamespace(inbox=SimpleNamespace(latest=quote))
+    funded(rig, "5000")
+    write(rig.path, (PERCENTS[2], "0.2"))  # 10 USD
+    rig.pass_()
+    rig.service._guard_entries()
+    assert rig.desk.enter("AAA").admission == "taken"  # reserves 3.50 of the 10
+    funded(rig, "1500")  # 3 USD now: under the reservation
+    later = NOW + timedelta(seconds=float(CFG.risk.buying_power_max_age_seconds))
+    rig.desk.desk.refresh_equity(later)
+    assert rig.desk.desk.in_force.risk.max_daily_loss_usd == D(3)
+    rig.service._guard_entries()
+    assert seen == [D(300), D(10)] and entry_kept(rig)
+    monkeypatch.setattr(entries, "realized_loss_today", lambda engine, now: D(7))
+    rig.service._guard_entries()
+    assert not entry_kept(rig)
+
+
+def entry_kept(rig: Rig) -> bool:
+    (entry,) = [o for o in rig.desk.engine.orders(rig.desk.trade_of("AAA").trade_id)
+                if o.leg is Leg.ENTRY]
+    return entry.cancel_state is None
+
+
 def test_an_invalid_file_is_ignored_with_an_alert_and_a_later_valid_one_is_adopted(tmp_path):
     rig = Rig(tmp_path)
     good = rig.path.read_text("utf-8")
@@ -210,22 +338,28 @@ def test_an_invalid_file_is_ignored_with_an_alert_and_a_later_valid_one_is_adopt
     assert rig.in_force()[SLOTS] == "2"
 
 
+def outside(rig: Rig, key: str) -> str:
+    """Take a [risk] key out of live protection, as a key that waits for the next start is."""
+    rig.protection.specs = tuple(s for s in rig.protection.specs if s.key != key)
+    return key
+
+
 def test_a_change_outside_live_protection_is_ignored_whole(tmp_path):
     rig = Rig(tmp_path)
-    write(rig.path, (SLOTS, "2"), ("risk.entry_snapshot_interval_seconds", "7"))
+    write(rig.path, (SLOTS, "2"), (outside(rig, STREAK), "3"),
+          ("orders.fees_unknown_alert_seconds", "601"))
     rig.pass_()
     (row,) = rig.rows(IGNORED)
     assert row["cause"] == "other_keys"
-    assert "risk.entry_snapshot_interval_seconds" in row["detail"]
+    assert STREAK in row["detail"] and "[orders]" in row["detail"]
     assert rig.in_force()[SLOTS] == "3"
 
 
 def test_a_tightening_after_a_change_that_waits_for_a_restart_is_adopted(tmp_path):
-    """The settings API answers restart_needed only for the when-flat change; the tightening
+    """The settings API answers restart_needed only for the first change; the tightening
     applied after it in the same run must then take effect without a restart."""
     rig = Rig(tmp_path)
-    snapshot = "risk.entry_snapshot_interval_seconds"
-    write(rig.path, (snapshot, "7"))
+    write(rig.path, (outside(rig, STREAK), "3"))
     rig.pass_()
     assert [r["cause"] for r in rig.rows(IGNORED)] == ["other_keys"]
     write(rig.path, (SLOTS, "1"))
@@ -234,8 +368,8 @@ def test_a_tightening_after_a_change_that_waits_for_a_restart_is_adopted(tmp_pat
     assert row["changes"] == [{"key": SLOTS, "before": "3", "after": "1"}]
     assert len(rig.rows(IGNORED)) == 1 and len(rig.alerts.sent) == 1
     # The waiting change is still not in force: it applies at the next start.
-    assert rig.protection.config.risk.entry_snapshot_interval_seconds == \
-        rig.cfg.risk.entry_snapshot_interval_seconds
+    assert rig.protection.config.risk.stop_out_streak_limit == \
+        rig.cfg.risk.stop_out_streak_limit
     assert rig.desk.enter("AAA").admission == "taken"
     assert rig.desk.enter("BBB").refusal_cause.startswith("POSITION_LIMIT_REACHED")
 
@@ -328,6 +462,29 @@ def test_the_loop_adopts_a_tightening_each_pass(tmp_path):
     raw = json.loads((tmp_path / "status.json").read_text("utf-8"))
     assert "protection_in_force" not in raw
     assert errors(json.loads(BEFORE_DECIDER.read_text("utf-8")), raw) == []
+
+
+def test_the_live_fence_starts_before_recovery_and_follows_an_adopted_limit(tmp_path,
+                                                                           monkeypatch):
+    rig = Rig(tmp_path)
+    rig.service.watch = None
+    write(rig.path, (SLOTS, "2"))
+    seen = []
+
+    def no_key():
+        raise Refused("authority_unknown")
+    fence = SimpleNamespace(config=rig.cfg, begin=lambda: seen.append("begin"), authority=no_key)
+    rig.service.live = LiveSwitch(rig.desk.engine, control.Store(tmp_path / "live.sqlite3"), fence,
+                                  lambda: NOW)
+    recover = rig.desk.engine.recover
+    monkeypatch.setattr(rig.desk.engine, "recover", lambda: (seen.append("recover"), recover()))
+    passes = iter([False, True])
+    rig.service.run(should_stop=lambda: next(passes, True), sleep=lambda _: None,
+                    monotonic=lambda: 0.0)
+    assert seen == ["begin", "recover"]
+    assert config.config_digests(fence.config).limits \
+        == config.config_digests(rig.protection.config).limits \
+        != config.config_digests(rig.cfg).limits
 
 
 def test_the_run_facts_are_written_at_start_and_on_adoption_only(tmp_path, monkeypatch):
