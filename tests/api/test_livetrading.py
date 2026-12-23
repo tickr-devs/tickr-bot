@@ -14,11 +14,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from live.test_authorize import NOW, commit, repo  # noqa: F401 - the fixture
 
-from tickr.api import contract, livetrading, revoke
+from tickr.api import attest, contract, livetrading, revoke
 from tickr.api.server import settings_from_config
 from tickr.live import authorize
 from tickr.live.control import Cause, State, Store, StoreUnusable
 
+from .fake_apple import FakeApple
 from .live_call import over_live
 from .test_contract import FIXTURES
 from .test_remote import REMOTE, remote, with_remote_hosts
@@ -27,26 +28,32 @@ from .test_session import NAME, alerts, serve  # noqa: F401 - fixtures
 from .test_signin import GRANTS, RULES, _key
 
 LIMIT = "max_daily_loss_usd"
+APP = "2C66ZTA2N4.bot.tickr.ios"
 
 
 class Phone:
     """A device signed in with a step-up key of its own."""
 
-    def __init__(self, server, with_key=True):
+    def __init__(self, server, with_key=True, apple=None):
         self.server = server
         self._private = ec.generate_private_key(ec.SECP256R1())
         point = self._private.public_key().public_bytes(
             serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-        body = {"grant": GRANTS["tokens"]["valid"], "name": NAME}
+        body = {"name": NAME}
         if with_key:
             body["step_up_key"] = base64.b64encode(point).decode()
-        self.sign_in(body)
+        self.body, self._apple = body, apple
+        self.sign_in("valid")
 
-    def sign_in(self, body):
-        self.body = body
+    def sign_in(self, grant):
+        body = self.body | {"grant": GRANTS["tokens"][grant]}
+        if self._apple is not None:
+            body["step_up_attestation"] = self._apple.attest(
+                attest.client_data(body["step_up_key"], body["grant"]), APP)
         response, payload = remote(self.server, "POST", "/session", body=body)
         assert response.status == 200, payload
-        self.token = doc(payload)["access_token"]
+        self.session = doc(payload)
+        self.token = self.session["access_token"]
 
     def post(self, path, **body):
         response, payload = over_live(self.server, "POST", path, self.token, body=body)
@@ -93,6 +100,13 @@ def server(repo, serve):  # noqa: F811
     return serve(settings)
 
 
+@pytest.fixture
+def apple(server, monkeypatch):
+    made = FakeApple(server.clock())
+    monkeypatch.setattr(attest, "APPLE_ROOT", made.root)
+    return made
+
+
 def _own(repo, **values):  # noqa: F811
     """The owner's settings as the apps change them."""
     path = repo.root / repo.run.data_dir / repo.api.settings_overrides_file
@@ -100,8 +114,8 @@ def _own(repo, **values):  # noqa: F811
     path.write_text(f"[platform]\n{lines}", "utf-8")
 
 
-def test_live_is_turned_on_by_the_signed_text_and_off_without_one(server, repo, alerts):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_live_is_turned_on_by_the_signed_text_and_off_without_one(server, repo, apple, alerts):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     assert phone.row(name) == (True, "off", False, False)
     assert phone.row(repo.default_environment)[1] is None
     status, intent = phone.intent(name)
@@ -116,16 +130,16 @@ def test_live_is_turned_on_by_the_signed_text_and_off_without_one(server, repo, 
     assert status == 200 and _row(broker, name) == (True, "turning_off", False, False)
 
 
-def test_until_the_bot_moved_it_is_starting(server, repo):  # noqa: F811
+def test_until_the_bot_moved_it_is_starting(server, repo, apple):  # noqa: F811
     server.live_trading._running = repo.default_environment
-    phone = Phone(server)
+    phone = Phone(server, apple=apple)
     assert _row(phone.turn_on(repo.environment_name)[1], repo.environment_name)[1:3] == (
         "starting", False)
 
 
 @pytest.mark.parametrize("seen", [False, True])  # by the bot
-def test_a_changed_limit_waits_for_a_confirmation_of_the_new_one(server, repo, seen):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_a_changed_limit_waits_for_a_confirmation_of_the_new_one(server, repo, apple, seen):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     phone.turn_on(name)
     _own(repo, max_daily_loss_usd=4000)
     assert phone.row(name) == (True, "limits_changed", True, True)
@@ -139,8 +153,8 @@ def test_a_changed_limit_waits_for_a_confirmation_of_the_new_one(server, repo, s
     assert _row(phone.confirm(intent)[1], name) == (True, "on", True, False)
 
 
-def test_a_limit_of_the_next_day_is_confirmed_ahead(server, repo, monkeypatch):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_a_limit_of_the_next_day_is_confirmed_ahead(server, repo, apple, monkeypatch):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     phone.turn_on(name)
     text = repo.text.replace(f"{LIMIT} = {repo.risk.max_daily_loss_usd}".encode(),
                              f"{LIMIT} = 7000".encode())
@@ -155,8 +169,8 @@ def test_a_limit_of_the_next_day_is_confirmed_ahead(server, repo, monkeypatch): 
     assert phone.intent(name)[1]["cause"] == livetrading.TEXTS[Cause.NOT_OFF]
 
 
-def test_todays_changed_limit_is_named_also_while_another_waits(server, repo, monkeypatch):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_todays_changed_limit_is_named_also_while_another_waits(server, repo, apple, monkeypatch):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     phone.turn_on(name)
     _own(repo, max_daily_loss_usd=4000)
     monkeypatch.setattr(livetrading, "next_day_text", lambda paths: repo.text)
@@ -167,8 +181,8 @@ def test_todays_changed_limit_is_named_also_while_another_waits(server, repo, mo
 
 
 @pytest.mark.parametrize("broken", [False, True])
-def test_next_day_limits_that_cannot_be_told_are_not_signed_around(server, repo, broken):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_next_day_limits_that_cannot_be_told_are_not_signed_around(server, repo, apple, broken):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     _, intent = phone.intent(name)
     history = json.loads((FIXTURES / "settings-history-v1.json").read_text("utf-8"))
     history["versions"][-1]["state"] = "writing"
@@ -183,8 +197,8 @@ def test_next_day_limits_that_cannot_be_told_are_not_signed_around(server, repo,
     assert over_live(server, "GET", "/broker", phone.token)[0].status == 503
 
 
-def test_a_confirmation_that_is_not_the_asked_one_changes_nothing(server, repo):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_a_confirmation_that_is_not_the_asked_one_changes_nothing(server, repo, apple):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     _, first = phone.intent(name)
     _, second = phone.intent(name)
     unsigned = {"environment": name, "intent_id": second["intent_id"],
@@ -199,8 +213,8 @@ def test_a_confirmation_that_is_not_the_asked_one_changes_nothing(server, repo):
     assert _row(phone.confirm(second)[1], name)[1] == "on"  # the open one stayed open
 
 
-def test_a_confirmation_counts_only_for_the_configured_seconds(server, repo):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_a_confirmation_counts_only_for_the_configured_seconds(server, repo, apple):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     lifetime = timedelta(seconds=repo.live.confirm_seconds)
     _, intent = phone.intent(name)
     server.clock.now += lifetime
@@ -212,18 +226,18 @@ def test_a_confirmation_counts_only_for_the_configured_seconds(server, repo):  #
     assert phone.confirm(intent)[0] == 200
 
 
-def test_a_new_sign_in_cannot_confirm_what_the_ended_one_asked(server, repo):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_a_new_sign_in_cannot_confirm_what_the_ended_one_asked(server, repo, apple):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     _, intent = phone.intent(name)
     assert remote(server, "DELETE", "/session", token=phone.token)[0].status == 204
-    phone.sign_in(phone.body | {"grant": GRANTS["tokens"]["valid_mac_list_audience"]})
+    phone.sign_in("valid_mac_list_audience")
     status, refused = phone.confirm(intent)
     assert (status, _code(refused)) == (409, "confirmation_stale")
     assert phone.row(name)[1] == "off"
 
 
-def test_a_sign_in_older_than_a_security_change_turns_nothing_on(server, repo):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_a_sign_in_older_than_a_security_change_turns_nothing_on(server, repo, apple):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     _, intent = phone.intent(name)
     server.live_trading.raise_floor("1", 99)
     status, refused = phone.intent(name)
@@ -232,8 +246,8 @@ def test_a_sign_in_older_than_a_security_change_turns_nothing_on(server, repo): 
     assert phone.row(name)[1] == "off"
 
 
-def test_what_an_earlier_key_opened_ends_before_live_is_turned_on_again(server, repo):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_what_an_earlier_key_opened_ends_before_live_is_turned_on_again(server, repo, apple):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     phone.turn_on(name)
     commit(repo, account_digest="cd" * 32)
     authorize.write(authorize.draft(repo, name, NOW))
@@ -242,8 +256,8 @@ def test_what_an_earlier_key_opened_ends_before_live_is_turned_on_again(server, 
     assert (status, _code(refused)) == (409, "live_still_ending")
 
 
-def test_what_changes_between_the_question_and_the_answer_refuses_it(server, repo):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_what_changes_between_the_question_and_the_answer_refuses_it(server, repo, apple):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     _, intent = phone.intent(name)
     _own(repo, max_daily_loss_usd=4000)
     status, refused = phone.confirm(intent)
@@ -251,8 +265,8 @@ def test_what_changes_between_the_question_and_the_answer_refuses_it(server, rep
     assert phone.row(name)[1] == "off"
 
 
-def test_without_a_valid_authorization_or_key_it_cannot_be_turned_on(server, repo):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_without_a_valid_authorization_or_key_it_cannot_be_turned_on(server, repo, apple):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     commit(repo, account_digest="cd" * 32)  # not the authorized account
     assert phone.row(name)[0] is False
     status, refused = phone.intent(name)
@@ -266,15 +280,36 @@ def test_without_a_valid_authorization_or_key_it_cannot_be_turned_on(server, rep
     assert phone.intent(name)[1]["cause_codes"][0]["code"] == "not_owner"
 
 
-def test_a_device_without_a_step_up_key_may_only_turn_it_off(server, repo):  # noqa: F811
+def test_a_device_without_a_step_up_key_may_only_turn_it_off(server, repo, apple):  # noqa: F811
     phone, name = Phone(server, with_key=False), repo.environment_name
     status, refused = phone.intent(name)
     assert (status, refused["error"]) == (403, "biometric_required")
+    assert (phone.session["step_up_key"], phone.session["step_up_attested"]) == (False, False)
     assert phone.post(livetrading.OFF_ROUTE, environment=name)[0] == 200
 
 
-def test_a_security_change_of_the_account_ends_live(server, repo):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_a_key_apple_did_not_confirm_may_only_turn_it_off(server, repo, monkeypatch, apple, capsys):  # noqa: F811
+    name = repo.environment_name
+    stranger = FakeApple(server.clock())
+    phone = Phone(server, apple=stranger)
+    assert (phone.session["step_up_key"], phone.session["step_up_attested"]) == (True, False)
+    assert "proof of a step-up key refused: its certificates are not Apple's" in (
+        capsys.readouterr().err)
+    status, refused = phone.intent(name)
+    assert (status, refused["cause_codes"][0]["code"]) == (403, "step_up_unattested")
+    assert phone.post(livetrading.OFF_ROUTE, environment=name)[0] == 200
+
+
+def test_apples_word_belongs_to_the_sign_in_and_survives_a_refresh(server, apple):
+    phone = Phone(server, apple=apple)
+    assert phone.session["step_up_attested"] is True
+    response, payload = remote(server, "POST", "/session/refresh",
+                               body={"refresh_token": phone.session["refresh_token"]})
+    assert response.status == 200 and doc(payload)["step_up_attested"] is True
+
+
+def test_a_security_change_of_the_account_ends_live(server, repo, apple):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     phone.turn_on(name)
     version = server.live_trading._store.switch(name).security_version
     revoke.apply(server, "1", version + 1)
@@ -290,8 +325,8 @@ def test_a_revoke_that_could_not_end_live_is_tried_again(server, monkeypatch, fa
         revoke.apply(server, "1", 9)
 
 
-def test_a_wrong_body_or_an_unreadable_switch_changes_nothing(server, repo, monkeypatch):  # noqa: F811
-    phone, name = Phone(server), repo.environment_name
+def test_a_wrong_body_or_an_unreadable_switch_changes_nothing(server, repo, apple, monkeypatch):  # noqa: F811
+    phone, name = Phone(server, apple=apple), repo.environment_name
     for path, body in ((livetrading.INTENT_ROUTE, {}),
                        (livetrading.INTENT_ROUTE, {"environment": repo.default_environment}),
                        (livetrading.OFF_ROUTE, {"environment": name, "more": "x"}),
@@ -306,11 +341,11 @@ def test_a_wrong_body_or_an_unreadable_switch_changes_nothing(server, repo, monk
     assert (status, refused["cause_codes"][0]["code"]) == (503, "live_switch_unreadable")
 
 
-def test_a_store_that_cannot_be_opened_refuses_only_what_needs_it(server, repo):  # noqa: F811
+def test_a_store_that_cannot_be_opened_refuses_only_what_needs_it(server, repo, apple):  # noqa: F811
     path = repo.root / repo.run.data_dir / repo.live.store_file
     Store(path)
     path.chmod(0o640)
-    phone, name = Phone(server), repo.environment_name
+    phone, name = Phone(server, apple=apple), repo.environment_name
     for refused in (phone.intent(name), phone.post(livetrading.OFF_ROUTE, environment=name)):
         assert (refused[0], refused[1]["cause_codes"][0]["code"]) == (503, "live_switch_unreadable")
     assert over_live(server, "GET", "/broker", phone.token)[0].status == 503

@@ -84,6 +84,7 @@ def refresh(devices: tuple[Device, ...], presented: str, now: datetime, lifetime
     # token pair: a refresh keeps them.
     fresh = replace(device, sha256=digest(issued.access_token),
                     session=replace(renewed, step_up_key=session.step_up_key,
+                                    step_up_attested=session.step_up_attested,
                                     account=session.account, client=session.client,
                                     security_version=session.security_version,
                                     about=session.about))

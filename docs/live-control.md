@@ -143,7 +143,7 @@ the authority.
 
 ## Not yet done
 
-- The step-up key is trusted from the signed-in app: nothing proves yet that it lives in the
-  Secure Enclave (App Attest, `docs/backlog.md` M8).
+- The apps do not send Apple's proof of their step-up key yet, so with `[api]
+  step_up_attested_only` no device can turn Live on (`docs/backlog.md` M8).
 - **A stuck wind-down.** If the armed account is gone, no flat read is possible; the owner sees
   it and has a path to act.

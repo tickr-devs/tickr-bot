@@ -4,5 +4,6 @@
   "refresh_token": "0123456789abcdef0123456789abcdef.example-refresh-not-a-secret_0123",
   "refresh_expires_in": 2592000,
   "api_version": 1,
-  "step_up_key": false
+  "step_up_key": false,
+  "step_up_attested": false
 }

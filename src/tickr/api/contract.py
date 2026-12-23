@@ -979,6 +979,9 @@ class SessionV1:
     # one this device cannot turn live trading on. Added after v1 shipped; false from an older
     # API, which registers none.
     step_up_key: bool = _added_later(False)
+    # Whether Apple attested that key (`step_up_attestation` of the sign-in): without it the
+    # device cannot turn live trading on while `[api] step_up_attested_only` is set.
+    step_up_attested: bool = _added_later(False)
 
 
 @dataclass(frozen=True)

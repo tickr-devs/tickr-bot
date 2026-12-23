@@ -339,6 +339,11 @@ class ApiConfig:
     step_up_challenge_seconds: int
     step_up_challenge_bytes: int
     step_up_max_open_challenges: int
+    step_up_ios_app_ids: tuple[str, ...]
+    step_up_mac_app_ids: tuple[str, ...]
+    step_up_attest_environments: tuple[str, ...]
+    step_up_attested_only: bool
+    signin_max_request_bytes: int
     app_min_build_macos: int
     demo_port: int
     status_file: str
