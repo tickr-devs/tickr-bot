@@ -296,7 +296,8 @@ def test_live_model_counts_must_be_at_least_one(tmp_path, key, value):
         "approve_seconds", "choose_seconds", "handle_bytes", "shown_digits",
         "report_max_age_seconds", "reader_uid")),
     ("loop_seconds", "-5"), ("report_max_age_seconds", "5"),
-    *((key, '"run/keys"') for key in ("socket_dir", "store_dir", "handover_dir", "report_dir")),
+    *((key, '"run/keys"') for key in (
+        "socket_dir", "store_dir", "state_dir", "handover_dir", "report_dir")),
     ("data_key_variable", '""'), ("digest_key_variable", '"TICKR_KEYS_DATA_KEY"')])
 def test_values_the_credentials_worker_could_not_work_with_are_refused(tmp_path, key, value):
     head, keys = BOT.read_text("utf-8").split("[broker_keys]\n", 1)

@@ -47,7 +47,7 @@ from tickr.broker.keysocket import KeyServer, KeySocketRules
 from tickr.broker.keystate import KeyState, KeyStateRefused
 from tickr.broker.keystore import KEY_BYTES, KeyStoreRefused, SealedKeyStore
 from tickr.broker.keyworker import KeyWorker
-from tickr.config import Config, ConfigError, load
+from tickr.config import Config, ConfigError, key_variables, load
 from tickr.localsocket import LocalSocketError
 
 # What a command ends with in one line; each carries a plain cause and no secret.
@@ -162,7 +162,7 @@ def build(config: Config, validators: Callable[[str, Candidate], Validator],
 def _desk(config: Config, name: str, opener: Opener, data_key: bytes, digest_key: bytes,
           grant_key: signin.PublicKey, validators: Callable[[str, Candidate], Validator],
           log: Callable[[str], None]) -> tuple[KeyDesk, KeyServer]:
-    keys, env, link = config.broker_keys, config.environments[name], config.webull_connections[name]
+    keys, env = config.broker_keys, config.environments[name]
     state = KeyState(config.root / config.run.data_dir / env.credential_state_file, name)
     store = SealedKeyStore(Path(keys.store_dir) / name, name, data_key)
     book = AttemptBook(
@@ -174,9 +174,8 @@ def _desk(config: Config, name: str, opener: Opener, data_key: bytes, digest_key
                   frozenset(config.api.remote_signin_accounts), frozenset({name}),
                   keys.grant_max_lifetime_seconds, keys.read_grant_max_lifetime_seconds,
                   config.api.remote_signin_clock_skew_seconds)
-    handover = Handover(Path(keys.handover_dir), name, Names(
-        link.app_key_variable, link.app_secret_variable, link.account_variable,
-        link.access_token_variable, env.generation_variable), keys.reader_uid)
+    handover = Handover(Path(keys.handover_dir), name, Names(*key_variables(config, name)),
+                        keys.reader_uid)
     shelf = Shelf(store, handover)
     worker = KeyWorker(name, opener=opener, grant_key=grant_key, rules=rules, book=book,
                        state=state, store=shelf)

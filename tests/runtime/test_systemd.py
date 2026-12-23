@@ -450,7 +450,10 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
         '    : > "$out/ports.env"\n'
         '    printf "TICKR_BOT_EXIT_TIMEOUT=1\\nTICKR_TOKEN_DIR=%s\\nTICKR_OTHER_TOKEN_DIR=%s\\n'
         'TICKR_IMAGE=%s\\n" "${ACTIVE_TOKEN_DIR-token-a}" "${OTHER_TOKEN_DIR-token-b}" \\\n'
-        '      "${RENDER_IMAGE:-$image}" > "$out/limits.env" ;;\n'
+        '      "${RENDER_IMAGE:-$image}" > "$out/limits.env"\n'
+        '    [ -z "${KEY_FILE:-}" ] || printf "TICKR_KEY_FILES=%s\\nTICKR_KEY_NAMES=A,B\\n" '
+        '"$KEY_FILE" >> "$out/limits.env"\n'
+        '    [ -z "${KEY_FILE:-}" ] || echo "TICKR_KEYS_STATE=/k/state" >> "$out/limits.env" ;;\n'
         f'  *" require-flat") exit {0 if flat else 1} ;;\n'
         '  *" migrate-database")\n'
         '    [ -z "${MIGRATE_FAILS:-}" ] || exit 1\n'
@@ -864,6 +867,13 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
                         "TICKR_DATA_HOST=/srv/tickr/data\n"
                         f"TICKR_AUTH_SYNC_HOST={cfg.api.auth_sync_host_dir}\n"
                         "TICKR_AUTH_SYNC_MOUNT=/run/tickr-auth-sync\n"
+                        "TICKR_KEYS_STATE=/srv/tickr-keys/state\n"
+                        "TICKR_KEYS_SOCKET=/run/tickr-keys/socket\n"
+                        "TICKR_KEYS_HANDOVER=/run/tickr-keys/handover\n"
+                        "TICKR_KEYS_REPORT=/run/tickr-keys/report\n"
+                        "TICKR_KEYS_OFF=true\n"
+                        "TICKR_KEY_FILES=\n"
+                        "TICKR_KEY_NAMES=\n"
                         f"TICKR_IMAGE={IMAGE}\n")
     compose = (ROOT / "ops" / "docker" / "compose.yaml").read_text("utf-8")
     # compose reads the rendered value and holds no number of its own.
@@ -1002,10 +1012,10 @@ def test_the_compose_project_name_is_tickr_and_data_is_the_host_folder():
     assert re.findall(r"(?m)^name: (.*)$", compose) == ["tickr"]
     # No Docker named volume: the host units see the containers' data folder.
     assert not re.search(r"(?m)^volumes:", compose)
-    # Four volume lists hold it (x-tickr, x-with-env, api, chart-feed): a merged list is
+    # Five volume lists hold it (x-tickr, x-with-env, x-with-key, api, chart-feed): a merged list is
     # replaced, never extended.
-    assert compose.count("source: ${TICKR_DATA_HOST:?") == 4
-    assert compose.count("target: /app/data\n") == 4
+    assert compose.count("source: ${TICKR_DATA_HOST:?") == 5
+    assert compose.count("target: /app/data\n") == 5
 
 
 COMPOSE_BOT = """name: tickr
@@ -1241,7 +1251,13 @@ COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_NIGHTLY_ENV_VARIABLES": "M",
                   "TICKR_DATA_HOST": "/srv/tickr/data",
                   "TICKR_AUTH_SYNC_HOST": "/srv/tickr/auth/sync",
-                  "TICKR_AUTH_SYNC_MOUNT": "/run/tickr-auth-sync"}
+                  "TICKR_AUTH_SYNC_MOUNT": "/run/tickr-auth-sync",
+                  "TICKR_KEYS_STATE": "/srv/tickr-keys/state",
+                  "TICKR_KEYS_SOCKET": "/run/tickr-keys/socket",
+                  "TICKR_KEYS_HANDOVER": "/run/tickr-keys/handover",
+                  "TICKR_KEYS_REPORT": "/run/tickr-keys/report",
+                  "TICKR_KEYS_OFF": "false",
+                  "TICKR_KEY_FILES": "", "TICKR_KEY_NAMES": ""}
 
 
 def _compose_config(*args: str, **values: str) -> subprocess.CompletedProcess:

@@ -708,6 +708,7 @@ class BrokerKeysConfig:
     socket_backlog: int
     max_request_bytes: int
     store_dir: str
+    state_dir: str
     handover_dir: str
     report_dir: str
     loop_seconds: int
@@ -1041,7 +1042,7 @@ def check_broker_keys(keys: BrokerKeysConfig) -> None:
         raise ConfigError("[broker_keys] report_max_age_seconds must be above loop_seconds")
     if keys.reader_uid < 1:
         raise ConfigError("[broker_keys] reader_uid must be an account other than root")
-    for name in ("socket_dir", "store_dir", "handover_dir", "report_dir"):
+    for name in ("socket_dir", "store_dir", "state_dir", "handover_dir", "report_dir"):
         if not Path(getattr(keys, name)).is_absolute():
             raise ConfigError(f"[broker_keys] {name} must be an absolute path")
     variables = (keys.private_key_variable, keys.data_key_variable, keys.digest_key_variable)
@@ -1699,6 +1700,14 @@ def _authorization_valid(config: Config, env: EnvironmentConfig,
                             or any(record[name] != value for name, value in key.items())):
         return GateResult(False, "owner authorization is for another broker key")
     return GateResult(True, "owner authorization valid")
+
+
+def key_variables(config: Config, environment: str) -> tuple[str, str, str, str, str]:
+    """The NAMES of the variables one environment's broker key is read from: app key, app secret,
+    account, access token, generation."""
+    conn = config.webull_connections[environment]
+    return (conn.app_key_variable, conn.app_secret_variable, conn.account_variable,
+            conn.access_token_variable, config.environments[environment].generation_variable)
 
 
 def credential_variables(config: Config) -> frozenset[str]:

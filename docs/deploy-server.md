@@ -265,7 +265,9 @@ It writes:
   `TICKR_DATA_HOST`, `TICKR_AUTH_SYNC_HOST` and `TICKR_AUTH_SYNC_MOUNT` (tickr-auth's snapshot
   socket folder, `[api] auth_sync_host_dir`, mounted read-only into the API at the folder of
   `[api] auth_sync_socket`; the host folder is tickr-infra's, 2750 tickr-auth with this account's
-  group, and must exist before the API starts) and `TICKR_IMAGE` (below).
+  group, and must exist before the API starts), the credentials worker's folders and key file
+  (`TICKR_KEYS_*`, `TICKR_KEY_FILES`, `TICKR_KEY_NAMES`, `[broker_keys]`, docs/broker-keys.md "On the server") and
+  `TICKR_IMAGE` (below).
 - `ports.env`: `TICKR_API_PORT` and `TICKR_API_REMOTE_PORT` from `[api] port` and `remote_port`.
   Install it at `/srv/tickr/etc/ports.env`.
 

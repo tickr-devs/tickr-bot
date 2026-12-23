@@ -38,6 +38,7 @@ Dockerfile
 ops/docker/*
 ops/systemd/*
 ops/auth/*
+ops/keys/*
 # The invariants of the code above, and the tests of the Production barrier, the config refusals
 # and the command line.
 tests/test_invariants.py

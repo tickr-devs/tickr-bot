@@ -68,7 +68,7 @@ key at the broker.
 
 ## The stored keys
 
-`broker/keystore.py` keeps one file per generation in a folder on the data disk that only the
+`broker/keystore.py` keeps one file per generation in a folder on the server's disk that only the
 worker's account can enter. A file holds the key pair,
 its account id and the approved access token (null where the broker checks none). Each file is
 sealed with AES-256-GCM for its environment and
@@ -147,8 +147,29 @@ the owner authorization file, that file must name the generation the bot runs.
 A worker that stops halfway leaves `pending` set, so entries stay closed until the change is
 settled.
 
+## On the server
+
+`ops/keys/compose.yaml` runs the worker from the bot's release image as a compose project of its
+own (`tickr-keys`), under the account `tickr-keys`, with a read-only root and no capabilities.
+Stopped, it leaves the bot trading on its key; only a change waits. `ops/keys/smoke.sh` starts it
+that way in CI. The folders have the same path on the host and in every container:
+
+| Folder | Owner, group, mode | Seen by |
+|---|---|---|
+| `/srv/tickr-keys/store` | `tickr-keys`, 0700 | the worker |
+| `/srv/tickr-keys/state` | `tickr-keys`, 0755 | the worker writes; API, bot, watchdog, start checks read |
+| `/run/tickr-keys/socket` | `tickr-keys`, the bot's group, 2750 | the worker writes; API reads |
+| `/run/tickr-keys/handover` | `tickr-keys`, the bot's group, 2750 | the worker writes; bot, watchdog, start checks read |
+| `/run/tickr-keys/report` | the bot's account, 0755 | the bot writes; the worker and the watchdog read |
+
+The API runs under the bot's account, so what it may not see is what its container does not mount.
+The account, the folders, the secret and the refusal of instance metadata are tickr-infra's.
+`render-systemd` writes the folders into `limits.env`. While no environment names a
+`credential_state_file`, a missing folder stops nothing; once one does, a container refuses to
+start without them.
+
 ## Not yet done
 
-The worker's account, container and secrets on the server, the API's relay on the page's live socket, pending changes in
-`GET /broker`, and the page itself. Before any of it is
-switched on, the whole path gets a security review of its own.
+The server's side in tickr-infra, the API's relay on the page's live socket, pending changes in
+`GET /broker`, and the page itself. Before any of it is switched on, the whole path gets a security
+review of its own.

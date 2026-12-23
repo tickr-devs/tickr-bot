@@ -211,8 +211,20 @@ if ! grep -qxF "TICKR_IMAGE=$image" "$scratch/limits.env"; then
   exit 1
 fi
 
-# require-flat in the release image, with the mounts and network of the jobs (compose.yaml).
-if ! "$docker" run --rm --pull never --network host -e TICKR_ENV_FILE=/run/tickr/env \
+# require-flat in the release image, with the mounts and network of the jobs (compose.yaml). Once
+# broker keys are entered on the site the key comes from the credentials worker's handover, as for
+# the bot; docker refuses a missing folder.
+key_files=$(sed -n 's/^TICKR_KEY_FILES=//p' "$scratch/limits.env")
+set --
+if [ -n "$key_files" ]; then
+  key_folder=$(dirname "${key_files%%,*}")  # all in one folder
+  key_names=$(sed -n 's/^TICKR_KEY_NAMES=//p' "$scratch/limits.env")
+  key_state=$(sed -n 's/^TICKR_KEYS_STATE=//p' "$scratch/limits.env")
+  set -- -e "TICKR_KEY_FILES=$key_files" -e "TICKR_KEY_NAMES=$key_names" \
+    --mount "type=bind,source=$key_folder,target=$key_folder,readonly" \
+    --mount "type=bind,source=$key_state,target=$key_state,readonly"
+fi
+if ! "$docker" run --rm --pull never --network host -e TICKR_ENV_FILE=/run/tickr/env "$@" \
     --mount "type=bind,source=$config,target=/app/config/bot.toml,readonly" \
     --mount "type=bind,source=$env_file,target=/run/tickr/env,readonly" \
     --mount "type=bind,source=$data,target=/app/data" \

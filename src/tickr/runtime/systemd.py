@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from tickr.config import PLAIN_FOLDER, Config, ConfigError
+from tickr.config import PLAIN_FOLDER, Config, ConfigError, key_variables
 from tickr.runtime import jobtimes, restartrequest
 
 SERVICE_SUFFIX = ".service.template"
@@ -125,6 +125,39 @@ def _auth_sync_mount(config: Config) -> dict[str, str]:
             raise ConfigError(f"[api] {key} must be an absolute path below /, without ..")
     return {"TICKR_AUTH_SYNC_HOST": _safe("auth_sync_host_dir", str(host)),
             "TICKR_AUTH_SYNC_MOUNT": _safe("auth_sync_socket", str(mount))}
+
+
+def _key_mounts(config: Config) -> dict[str, str]:
+    """The credentials worker's folders ([broker_keys]), at the same path on the host and in the
+    containers, whether they may be missing (no environment takes its key from the site), and
+    for the entrypoint the key file of every environment that does, with the variables only those
+    files may set (the bot may start in any of them, see runtime/live_switch.py). Every key state
+    must lie in the one mounted folder."""
+    keys = config.broker_keys
+    entered = [name for name, env in config.environments.items() if env.credential_state_file]
+    for state in (config.environments[name].credential_state_file for name in entered):
+        if Path(state).parent != Path(keys.state_dir):
+            raise ConfigError("[environments.*] credential_state_file must be a file directly in "
+                              "[broker_keys] state_dir, the folder the containers mount")
+    folders = {"STATE": keys.state_dir, "SOCKET": keys.socket_dir,
+               "HANDOVER": keys.handover_dir, "REPORT": keys.report_dir}
+    if len(set(folders.values())) != len(folders):
+        raise ConfigError("[broker_keys] the folders must differ: each container gets its own")
+    for name, folder in folders.items():
+        path = Path(folder)
+        if not path.is_absolute() or path == Path(path.anchor) or ".." in path.parts:
+            raise ConfigError(f"[broker_keys] {name.lower()}_dir must be an absolute path below "
+                              "/, without ..")
+    variables = [v for name in config.environments for v in key_variables(config, name)]
+    if entered and len(set(variables)) != len(variables):
+        raise ConfigError("two environments read their broker key from one variable: the key of "
+                          "one would reach the other")
+    return {**{f"TICKR_KEYS_{name}": _safe(f"{name.lower()}_dir", folder)
+               for name, folder in folders.items()},
+            "TICKR_KEYS_OFF": "false" if entered else "true",
+            "TICKR_KEY_FILES": ",".join(f"{keys.handover_dir}/{name}.env" for name in entered),
+            "TICKR_KEY_NAMES": ",".join(_safe("broker key variable", v) for name in entered
+                                        for v in key_variables(config, name))}
 
 
 def _safe(name: str, value: str) -> str:
@@ -270,6 +303,7 @@ def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]
                 jobtimes.nightly_credential_variables(config)),
             "TICKR_DATA_HOST": _safe("data", data_host),
             **_auth_sync_mount(config),
+            **_key_mounts(config),
             "TICKR_IMAGE": check_image(image)}
 
 
