@@ -26,6 +26,14 @@ def write(config: Config, command_id: str, at: datetime) -> None:
         {"command_id": command_id, "stopped_at": contract.format_time(at)}) + "\n")
 
 
+def since(config: Config) -> datetime | None:
+    """When the operator stopped the bot; None without a marker or when it does not say."""
+    try:
+        return contract.parse_time(json.loads(path(config).read_text("utf-8"))["stopped_at"])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
 def describe(config: Config) -> str | None:
     """None when no marker exists; otherwise one line saying what stopped the bot. An unreadable
     marker still counts as present: its existence is what blocks the start."""

@@ -59,6 +59,9 @@ continuously: its timer starts it at `watchdog_start_local`):
 - free space on the data disk below `[runtime] disk_warn_free_mb` alerts `disk-low` once, and
   once more below `min_free_disk_mb` (where preflight refuses to start the bot); back above the
   warning level re-arms it.
+- once a day with a session, from `[runtime] operator_hold_reminder_local` (New York time), while
+  the operator's stop marker or entry-stop fence set before that time is in force: one
+  `operator-hold` reminder. It only reads both; neither is ever cleared here.
 - every alert the API raises (`RELAYED_KINDS`: a device signed in or out, sign-ins refused by
   tickr-auth's authority, an address blocked after failed sign-ins, a command that raises risk, a
   credential the API must not hold) is relayed to Telegram and push: the API holds no credential
@@ -94,12 +97,19 @@ from tickr.api import authlimit, contract
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import NEW_YORK, CalendarCause, CalendarRefused, MarketDay, SessionCalendar
 from tickr.config import Config
-from tickr.engine.core import HANDED_WATCH_ENDED, WINDOW_HANDED_OVER, Leg, SendState, TradeState
+from tickr.engine.core import (
+    HANDED_WATCH_ENDED,
+    WINDOW_HANDED_OVER,
+    Fence,
+    Leg,
+    SendState,
+    TradeState,
+)
 from tickr.lock import recorded_holder
 from tickr.risk.timers import TradingWindow, WindowKind, trading_windows, window_at
-from tickr.runtime import stopmarker
+from tickr.runtime import jobtimes, stopmarker
 from tickr.runtime.alerts import Alerter, AlertKind, AlertOutcome, feed_path
-from tickr.store import Store
+from tickr.store import DATABASE_FILE, Store
 from tickr.types import OrderDetail, OrderState, Position
 
 START = "watchdog-start"
@@ -112,6 +122,8 @@ JOURNAL_FAILED = "watchdog-journal-failed"
 CHANNEL_REFUSED = "watchdog-alert-channel-refused"
 DISK = "watchdog-disk"
 STATE_FAILED = "watchdog-state-failed"
+HOLD_UNREADABLE = "watchdog-hold-unreadable"  # the entry-stop fence could not be read
+HOLD_REMINDED = "hold_reminded"  # state-file field: the New York day last reminded of a hold
 UNCLEAN_END = "watchdog-unclean-end"  # the previous run ended without a stop signal
 STOPPED = "watchdog-stopped"  # this run ended on a stop signal
 RUN_MARKER_FAILED = "watchdog-run-marker-failed"
@@ -228,6 +240,20 @@ def open_trades(database: Path) -> int:
     finally:
         store.close()
     return int(rows[0]["n"])
+
+
+def entries_stopped_at(database: Path) -> datetime | None:
+    """When the operator's entry-stop was set, read-only; None when it is off or the database was
+    never created."""
+    if not database.exists():
+        return None
+    store = Store.open_readonly(database)
+    try:
+        rows = store.query("SELECT set_at_epoch FROM fences WHERE name = ?",
+                           (Fence.ENTRY_STOP.value,))
+    finally:
+        store.close()
+    return datetime.fromtimestamp(rows[0]["set_at_epoch"], UTC) if rows else None
 
 
 def open_trade_windows(database: Path) -> list[tuple[WindowKind, bool]]:
@@ -411,6 +437,11 @@ def _ny(instant: datetime) -> str:
     return instant.astimezone(NEW_YORK).strftime("%H:%M:%S ET")
 
 
+def _since(at: datetime | None) -> str:
+    """" since Tue Dec 22 15:10 ET", or nothing when the time is unknown."""
+    return "" if at is None else at.astimezone(NEW_YORK).strftime(" since %a %b %d %H:%M ET")
+
+
 def _cause(exc: Exception) -> str:
     # Adapter errors carry names and causes only; anything else is reported by type alone.
     return f"{type(exc).__name__}: {exc}" if isinstance(exc, BrokerError) else type(exc).__name__
@@ -437,6 +468,7 @@ class Sentinel:
         self._state_path = data_dir / config.runtime.watchdog_state_file
         self._state = self._load_state()
         self._candidate: str | None = None  # a bot finding seen once, alerted if seen again
+        self._hold_checked: str | None = None  # the New York day whose hold check is done
         self.alerted = False
 
     # --- the alert state that survives a relaunch -----------------------------------------
@@ -482,6 +514,7 @@ class Sentinel:
     def check(self, now: datetime) -> None:
         self.bot(now)
         self.disk(now)
+        self.operator_hold(now)
         self.relay()
 
     # --- the API's relayed alerts (RELAYED_KINDS), to Telegram ------------------------------
@@ -604,6 +637,43 @@ class Sentinel:
             return
         self.journal.write(BOT_DOWN, {"at": now.isoformat(), "finding": key})
         self.alert_once("bot_down", key, AlertKind.BOT_DOWN, text)
+
+    # --- the operator's stop and entry-stop ------------------------------------------------
+
+    def operator_hold(self, now: datetime) -> None:
+        """The day's one reminder of a stop or entry-stop the operator set before the reminder
+        time. An unreadable database is journaled and tried again at the next check."""
+        local = now.astimezone(NEW_YORK)
+        day = local.date().isoformat()
+        at = jobtimes.hold_reminder(self.config.runtime)
+        due = datetime.combine(local.date(), time(at.hour, at.minute), tzinfo=NEW_YORK)
+        if now < due or day in (self._hold_checked, self._state.get(HOLD_REMINDED)):
+            return
+        try:
+            market_day(self.config, now)
+        except CalendarRefused as refused:
+            if refused.cause in CLOSED_CAUSES:
+                self._hold_checked = day
+                return  # no session: nothing would trade anyway
+        try:
+            paused = entries_stopped_at(self._data_dir / DATABASE_FILE)
+        except sqlite3.Error as exc:
+            self.journal.write(HOLD_UNREADABLE, {"at": now.isoformat(),
+                                                 "error": type(exc).__name__})
+            return
+        self._hold_checked = day
+        parts = []
+        if stopmarker.describe(self.config) is not None:
+            stopped = stopmarker.since(self.config)
+            if stopped is None or stopped < due:
+                parts.append(f"the bot is stopped{_since(stopped)} by your command and stays "
+                             "stopped until you press Start")
+        if paused is not None and paused < due:
+            parts.append(f"new entries are paused{_since(paused)} by your command and stay "
+                         "paused until you resume them")
+        if parts:
+            self.alert_once(HOLD_REMINDED, day, AlertKind.OPERATOR_HOLD,
+                            "Reminder: " + "; ".join(parts))
 
     # --- the disk --------------------------------------------------------------------------
 

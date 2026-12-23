@@ -272,6 +272,7 @@ risk). **Today** means look before the next session. **Info** means no action is
 | `bot-down-with-open-trade` | Now | The bot is not running during the session while a trade is open. See [operations.md](operations.md#bot-down-with-open-trade). |
 | `bot-down` | Today | The bot is not running (or is hung) without a clean stop. See [operations.md](operations.md#bot-down). |
 | `disk-low` | Today | The data disk is nearly full. See [operations.md](operations.md#disk-low). |
+| `operator-hold` | Info | Your stop of the bot, or your pause of new entries, is still in force. Press Start or resume entries when you want to trade again. See [operations.md](operations.md#operator-hold). |
 | `watchdog-restarted-bot` | Info | Near the close the watchdog started the bot so it would flatten. See [operations.md](operations.md#one-restart-a-day-watchdog-restarted-bot). |
 | `watchdog-restart-refused` | Today | The watchdog wanted to restart the bot but may not (stop marker, unreadable record, unknown day). Start it by hand if you want it to flatten. See [Watchdog](operations.md#watchdog). |
 | `watchdog-restart-failed` | Now | The restart failed or the account is still not flat. The loudest alert: act by hand now in the Webull app. See [Watchdog](operations.md#watchdog). |

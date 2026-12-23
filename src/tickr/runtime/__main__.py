@@ -229,7 +229,9 @@ def _preflight(config_path: Path, failure: AlertKind, job: PreflightJob) -> Pref
                            token_probe=TOKEN_PROBE(config_path))
     _emit("preflight", result.journal_body())
     _record(result, job, started)
-    if result.cause is not None:
+    # A bot the operator stopped is no failure: the watchdog reminds of it once a day
+    # (operator-hold) instead of two failure alerts every morning.
+    if result.cause is not None and not result.only_operator_stop:
         # A refused strategy alone does not stop the bot job: say "preflight failed", not
         # "bot did not start".
         kind = failure if result.blocks_start else AlertKind.PREFLIGHT_FAILED

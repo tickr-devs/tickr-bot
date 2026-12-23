@@ -4495,6 +4495,14 @@ class InboxItem:
     path: Path
     command: CommandV1 | None
     refusal: str | None
+    # Why a command of `HELD_KINDS` would have been refused as too old; None when it is in time.
+    late: str | None = None
+
+
+# Commands that only hold trading back. They never expire: one sent while the bot was down or
+# restarting still takes effect when the bot next reads its inbox, so a pause or a stop is never
+# lost. Everything else is refused past its age, `entry-stop` off included.
+HELD_KINDS = frozenset({CommandKind.ENTRY_STOP_ON, CommandKind.STOP_BOT})
 
 
 def read_commands(inbox: Path | str, now: datetime, max_age_seconds: Decimal) -> list[InboxItem]:
@@ -4503,6 +4511,7 @@ def read_commands(inbox: Path | str, now: datetime, max_age_seconds: Decimal) ->
     The bot's contract for each item: journal it (command_id, kind, outcome or refusal) in one
     transaction, act on it if it has a command, then `retire_command`. After a crash a retired-less
     file is read again: a command_id already in the journal must be retired without acting.
+    A command of `HELD_KINDS` past its age is still returned, with `late` saying so.
     """
     inbox = Path(inbox)
     if not inbox.is_dir():
@@ -4525,8 +4534,11 @@ def read_commands(inbox: Path | str, now: datetime, max_age_seconds: Decimal) ->
         elif age < 0:
             refused.append(InboxItem(path, None, f"requested {-age} s in the future"))
         elif age > max_age_seconds:
-            refused.append(InboxItem(
-                path, None, f"expired: requested {age} s ago (limit {max_age_seconds} s)"))
+            expired = f"expired: requested {age} s ago (limit {max_age_seconds} s)"
+            if command.kind in HELD_KINDS:
+                valid.append(InboxItem(path, command, None, late=expired))
+            else:
+                refused.append(InboxItem(path, None, expired))
         else:
             valid.append(InboxItem(path, command, None))
     valid.sort(key=lambda item: (item.command.requested_at, item.command.command_id))

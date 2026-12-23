@@ -1212,8 +1212,9 @@ class ApiServer(ThreadingHTTPServer):
             state = self.status_response()
             warning = None
             if state.status is None or state.stale:
-                warning = ("the bot does not look alive (" + state.summary + "); the command "
-                           "runs only if the bot reads it before it expires")
+                then = ("takes effect when the bot runs again" if kind in contract.HELD_KINDS
+                        else "runs only if the bot reads it before it expires")
+                warning = f"the bot does not look alive ({state.summary}); the command {then}"
             accepted = CommandAcceptedV1(command=command, warning=warning)
             if key is not None:
                 self._remember(key, now, request, contract.dumps(accepted))

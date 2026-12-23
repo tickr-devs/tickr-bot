@@ -208,14 +208,72 @@ def test_journaled_command_is_retired_without_acting_again(tmp_path):
     assert len(bot.store.journal(service.COMMAND)) == 1
 
 
+LATE = -int(CFG.api.command_max_age_seconds) - 1  # offset of a command past its age
+
+
 def test_expired_command_is_refused_never_executed(tmp_path):
     bot = Bot(tmp_path)
-    bot.command(api.CommandKind.ENTRY_STOP_ON,
-                offset_seconds=-int(CFG.api.command_max_age_seconds) - 1)
+    bot.command(api.CommandKind.ENTRY_STOP_ON)
     bot.service.process_commands()
-    assert str(Fence.ENTRY_STOP) not in bot.engine.fences()
+    bot.command(api.CommandKind.ENTRY_STOP_OFF, offset_seconds=LATE)
+    bot.service.process_commands()
+    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
     (refused,) = bot.store.journal(service.COMMAND_FILE_REFUSED)
     assert "expired" in refused.body["cause"]
+
+
+def test_an_entry_stop_sent_while_the_bot_was_down_is_never_lost(tmp_path):
+    bot = Bot(tmp_path)
+    bot.command(api.CommandKind.ENTRY_STOP_ON, offset_seconds=LATE)
+    bot.service.process_commands()
+    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
+    (rec,) = bot.service.status().recent_commands
+    assert rec.outcome is api.CommandOutcome.DONE
+
+
+@pytest.mark.parametrize("mode", [None, *api.StopMode])
+def test_a_late_stop_bot_is_obeyed_only_when_nothing_is_open(tmp_path, mode):
+    bot = Bot(tmp_path)
+    tmp_config(bot, tmp_path)
+    trade = opened(bot)
+
+    def late_stop() -> api.CommandV1:
+        cmd = api.new_command(api.CommandKind.STOP_BOT, bot.now + timedelta(seconds=LATE),
+                              "test", mode=mode)
+        api.write_command(bot.paths.inbox, cmd)
+        bot.service.process_commands()
+        return cmd
+
+    refused = late_stop()
+    assert bot.service.stopped_by is None and bot.engine.trade(trade).exit_requested is None
+    (rec,) = bot.service.status().recent_commands
+    assert (rec.command_id, rec.outcome) == (refused.command_id, api.CommandOutcome.REFUSED)
+    assert rec.cause.startswith("expired: ")
+    bot.command(api.CommandKind.FLATTEN)
+    assert bot.run(10) and not bot.engine.trades()
+    obeyed = late_stop()
+    assert bot.service.stopped_by == obeyed.command_id
+    assert stopmarker.describe(bot.service.config) is not None
+
+
+def test_an_entry_stop_read_after_a_stop_bot_is_still_recorded(tmp_path):
+    bot = Bot(tmp_path)
+    tmp_config(bot, tmp_path)
+    bot.command(api.CommandKind.STOP_BOT, offset_seconds=-2)
+    bot.command(api.CommandKind.ENTRY_STOP_ON, offset_seconds=-1)
+    bot.service.process_commands()
+    assert bot.service.stopped_by is not None
+    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
+
+
+def test_no_fence_clear_but_the_operators_removes_the_entry_stop(tmp_path):
+    bot = Bot(tmp_path)
+    bot.command(api.CommandKind.ENTRY_STOP_ON)
+    bot.service.process_commands()
+    assert not bot.engine.clear_operator_fence(str(Fence.ENTRY_STOP))
+    bot.now += timedelta(days=3)
+    assert bot.run(2)  # a later day's run, startup reconcile included
+    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
 
 
 def opened(bot: Bot, fill: bool = True) -> str:
@@ -998,15 +1056,14 @@ def test_commands_after_an_obeyed_stop_bot_are_refused_in_the_same_pass(tmp_path
     bot = Bot(tmp_path, broker=FakeBroker())
     tmp_config(bot, tmp_path)
     stop = bot.command(api.CommandKind.STOP_BOT, offset_seconds=-1)
-    entry_stop = bot.command(api.CommandKind.ENTRY_STOP_ON)
+    later = bot.command(api.CommandKind.ENTRY_STOP_OFF)
     bot.service.process_commands()
     assert bot.service.stopped_by == stop.command_id
-    assert str(Fence.ENTRY_STOP) not in bot.engine.fences()
     records = {r.command_id: r for r in bot.service.status().recent_commands}
     assert (records[stop.command_id].outcome, records[stop.command_id].cause) == (
         api.CommandOutcome.DONE, None)
-    assert records[entry_stop.command_id].outcome is api.CommandOutcome.REFUSED
-    assert records[entry_stop.command_id].cause == (
+    assert records[later.command_id].outcome is api.CommandOutcome.REFUSED
+    assert records[later.command_id].cause == (
         f"read after stop-bot {stop.command_id}: the bot is stopping")
     assert list(bot.paths.inbox.iterdir()) == []
 

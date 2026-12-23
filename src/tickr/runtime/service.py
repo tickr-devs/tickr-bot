@@ -327,7 +327,11 @@ class Service:
         retire) is not acted on again, except a cancel-own-orders whose effect was not yet
         recorded: cancelling entries is idempotent, so it is finished instead of lost.
         Commands read after an obeyed stop-bot are refused, never acted on: the bot is
-        stopping and nothing it asked for would be finished."""
+        stopping and nothing it asked for would be finished. Only an entry-stop on is still
+        recorded then: it is one row, and the next start must find it. A late stop-bot (sent
+        while the bot was down, `api.HELD_KINDS`) is obeyed only when nothing is open: its choice
+        about open trades was made for the positions of that time, so it never sells or
+        leaves later ones."""
         store = self.engine.store
         items = api.read_commands(self.paths.inbox, self.now(),
                                   self.config.api.command_max_age_seconds)
@@ -345,10 +349,15 @@ class Service:
                         == api.CommandOutcome.DONE
                         and not store.journal(COMMAND_EFFECT, command.command_id)):
                     self._cancel_entries(command)
-            elif self.stopped_by is not None:
+            elif (self.stopped_by is not None
+                    and command.kind is not api.CommandKind.ENTRY_STOP_ON):
                 with store.transaction():
                     self._record(command, api.CommandOutcome.REFUSED,
                                  f"read after stop-bot {self.stopped_by}: the bot is stopping")
+            elif (item.late is not None and command.kind is api.CommandKind.STOP_BOT
+                    and self.engine.trades()):
+                with store.transaction():
+                    self._record(command, api.CommandOutcome.REFUSED, item.late)
             else:
                 self._act(command)
             api.retire_command(item, self.paths.processed)

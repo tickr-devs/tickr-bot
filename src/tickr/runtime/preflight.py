@@ -165,6 +165,13 @@ class PreflightResult:
         return any(not c.passed and c.cause is not PreflightCause.STRATEGY_REFUSED
                    for c in self.checks)
 
+    @property
+    def only_operator_stop(self) -> bool:
+        """True when the operator's stop marker is all that keeps the bot from starting: the
+        operator's own choice, not a failure."""
+        return [c.cause for c in self.checks if not c.passed] == [
+            PreflightCause.STOPPED_BY_OPERATOR]
+
     def journal_body(self) -> dict[str, object]:
         """Also names the config it used (resolved path and full digest) and the data folder
         it checked (resolved)."""

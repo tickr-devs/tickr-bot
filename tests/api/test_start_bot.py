@@ -112,6 +112,17 @@ def test_start_clears_the_operator_stop_marker_first(api, settings):
     assert seen == [False] and not marker.exists()
 
 
+def test_start_withdraws_a_waiting_stop_and_keeps_a_waiting_entry_stop(api, settings):
+    server, clock = api
+    stop, pause = (contract.new_command(kind, clock.now, "test") for kind in (
+        contract.CommandKind.STOP_BOT, contract.CommandKind.ENTRY_STOP_ON))
+    for command in (stop, pause):
+        contract.write_command(settings.inbox, command)
+    resp, _ = _start(server, Runner())
+    assert resp.status == 202
+    assert contract.pending_commands(settings.inbox) == [pause]
+
+
 @pytest.mark.parametrize("state", [BotState.STARTING, BotState.RUNNING, BotState.STOPPING])
 def test_refused_while_a_fresh_status_says_the_bot_is_alive(api, settings, state):
     server, _ = api

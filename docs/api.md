@@ -2526,6 +2526,11 @@ of the active strategy that day is `WATCH`).
 `status.recent_commands` (matched by `command_id`) with `outcome` `done` or `refused` and a cause.
 `warning` is non-null when the bot does not look alive at the time of the request (the command
 is still queued; the bot refuses it if it reads it later than `[api] command_max_age_seconds`).
+Two commands only hold trading back and never expire (`contract.HELD_KINDS`): `entry-stop` on
+and `stop-bot`. Sent while the bot is down or restarting, they take effect when it next reads its
+inbox (the warning says so). A late `stop-bot` is refused as expired when a trade is open by then:
+its mode was chosen for the positions of its own time. `entry-stop` off, and everything else, is
+never executed late.
 The server never relies on anything the client checked (Face ID on the phone is client-side
 only): the remote port needs the paired token for every request, and the bot applies its own
 preconditions to every command.
@@ -2660,9 +2665,11 @@ preconditions to every command.
   Nothing restarts the bot job today, but its
   calendar start (`[runtime] bot_start_local` on `launch_weekdays`) would start it the next
   trading day. The marker stops that: while it exists preflight fails with cause
-  `stopped-by-operator` (the bot job alerts `bot-did-not-start`, the morning preflight job
-  `preflight-failed`), `tickr run` refuses (exit 3) and `tickr status` says so. To trade
-  again: `tickr clear-stop`, then wait for the next scheduled start, or press Start in the apps. `tickr resume` and `tickr exit`
+  `stopped-by-operator`, `tickr run` refuses (exit 3) and `tickr status` says so. To trade
+  again: `tickr clear-stop` or Start; nothing else removes it, whatever the day or the number of
+  restarts, and the same holds for entry-stop and its `off`. A start refused only by the marker
+  raises no failure alert; the watchdog's `operator-hold` reminds of a stop or an entry-stop once
+  a trading day. After `tickr clear-stop`, wait for the next scheduled start, or press Start in the apps. `tickr resume` and `tickr exit`
   still work while the marker exists.
 - **emergency**: the apps' "Close all" (the positions header, backlog V4). Three steps in this
   order, each the existing handler and each journaled as a
@@ -2713,7 +2720,9 @@ API process, and nothing talks to the broker.
   command then fails (`503`, cause with the exit code, the exception or the timeout
   `[api] start_bot_timeout_seconds`), the marker stays removed and the cause says so: the next
   scheduled start runs. A marker that cannot be removed is `503` with that cause, and nothing
-  runs. Removing it is written to the API log with the time.
+  runs. Removing it is written to the API log with the time. A `stop-bot` still waiting in the
+  inbox is withdrawn with it, or the started bot would obey it; a waiting `entry-stop` on stays:
+  Start never resumes entries.
 - Starts run one at a time across both listeners, under their own lock, so a slow start
   command never holds back a queued command such as emergency or flatten.
 - `503 unavailable` without running anything when `start_bot_command` is empty (the demo,
