@@ -80,7 +80,7 @@ def broker(*responses, follow=True, limits=None):
     transport = AccountScript(*responses)
     budget = RequestBudget(RouteLimit(30, 60, 60), limits, clock=lambda: clock[0])
     b = WebullBroker(transport, budget, 3, CAPABILITIES, PREFIXES,
-                     lambda: GateResult(True, "test: open"), clock=lambda: clock[0],
+                     lambda _protective: GateResult(True, "test: open"), clock=lambda: clock[0],
                      history_max_pages=3, history_fill_max_pages=3, cash_activities_max_pages=3,
                      follow_account_class=follow, account_relist_seconds=60.0)
     return b, transport, clock
@@ -224,8 +224,8 @@ class Recorded:
 
 def test_a_recorded_transport_has_no_account_to_choose():
     b = WebullBroker(Recorded(), RequestBudget(RouteLimit(30, 60, 60)), 3, CAPABILITIES,
-                     PREFIXES, lambda: GateResult(True, "test: open"), history_max_pages=3,
-                     history_fill_max_pages=3, cash_activities_max_pages=3,
+                     PREFIXES, lambda _protective: GateResult(True, "test: open"),
+                     history_max_pages=3, history_fill_max_pages=3, cash_activities_max_pages=3,
                      account_relist_seconds=60.0)
     assert b.traded_account() is None
     with pytest.raises(AdapterConfigError):
