@@ -217,6 +217,29 @@ def test_a_bad_proof_leaves_the_grant_unspent(on, serve, phone):  # noqa: F811
     assert bound_sign_in(server, phone)["refresh_bound"] is True
 
 
+def test_a_sign_in_takes_its_proof_once(on, serve, phone):  # noqa: F811
+    server = serve(on)
+    body = {"grant": GRANTS["tokens"]["valid"], "name": NAME}
+    proof = phone.proof(nonce_of(server, phone, "/session", body), "/session")
+    assert post(server, "/session", body, proof)[0].status == 200
+    before = listed(on)
+    other = {"grant": GRANTS["tokens"]["valid_mac_list_audience"], "name": "Mac"}
+    resp, payload = post(server, "/session", other, proof)
+    assert resp.status == 400 and doc(payload)["error"] == "invalid_dpop_proof"
+    assert listed(on) == before
+    bound_sign_in(server, phone, "Mac", "valid_mac_list_audience")  # the grant was not spent
+
+
+@pytest.mark.parametrize("bad", [None, True, 1, "", "BAAA"])
+def test_a_device_file_with_a_bad_refresh_key_is_refused_never_guessed(
+        on, serve, phone, bad):  # noqa: F811
+    bound_sign_in(serve(on), phone)
+    raw = json.loads(on.devices_path.read_text("utf-8"))
+    raw["devices"][0]["session"]["refresh_key"] = bad
+    with pytest.raises(devices.DeviceFileError):
+        devices.parse(json.dumps(raw))
+
+
 def test_an_app_without_a_proof_keeps_rotation(on, serve):  # noqa: F811
     server = serve(on)
     first = doc(sign_in(server)[1])
@@ -372,6 +395,10 @@ def test_a_blocked_address_renews_a_bound_token_only_with_its_key(on, serve, pho
     assert refresh(server, "nodot")[0].status == 429
     assert doc(bound_refresh(server, phone, token)[1])["refresh_token"] == token
     assert refresh(server, "nodot")[0].status == 429  # the renewal freed no guess
+    invented = token.split(".")[0] + ".x"
+    assert refresh(server, invented)[0].status == 429  # a guess at a known family
+    assert post(server, REFRESH, {"refresh_token": invented},
+                phone.proof(None))[0].status == 429
     assert refresh(server, token)[0].status == 400
     assert "without the key of the device" in alerts.shown[-1][1]
     assert bound_refresh(server, phone, token)[0].status == 200

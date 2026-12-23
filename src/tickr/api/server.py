@@ -2571,15 +2571,14 @@ class Handler(BaseHTTPRequestHandler):
             refused = self._admit(PAIR_ROUTE_KIND)
             if refused is None:
                 self._last_error = None
-                issued = account = client = left = key = None
+                issued = account = client = left = key = dpop_proof = None
                 try:
                     # The proof is checked before the grant, which is taken once: an app told
                     # to sign a nonce sends the same grant again.
                     bound = settings.bound_sessions.enabled
                     known, dpop_proof = self._proof(SESSION_ROUTE) if bound else (True, None)
-                    refresh_key = None if dpop_proof is None else dpop_proof.key
                     result = self._sign_in_locked(body["grant"], body["name"], sent_key,
-                                                  refresh_key=refresh_key) if known else None
+                                                  proof=dpop_proof) if known else None
                     if result is not None:
                         issued, account, client, left, _, family, key = result
                 finally:  # every 401 here is a grant that failed; a 503 tested none
@@ -2591,12 +2590,12 @@ class Handler(BaseHTTPRequestHandler):
             # gets ahead of the alert, nor finds a previous holder's push tokens under its name.
             about = "" if key is None else (", step-up key registered" + (
                 " and confirmed by Apple" if key.attested else ""))
-            if refresh_key is not None:
+            if dpop_proof is not None:
                 about += ", bound to its device"
             self._device_session_alert(f"device {body['name']!r} signed in with tickr.bot "
                                        f"(account {account!r}, app {client!r}{about}){left}",
                                        family)
-            self._json(200, self._session_answer(issued, key, refresh_key is not None))
+            self._json(200, self._session_answer(issued, key, dpop_proof is not None))
 
     def _proof(self, route: str) -> tuple[bool, dpop.Proof | None]:
         """The request's DPoP proof, None without one; (False, None) once answered 400. A
@@ -2611,6 +2610,13 @@ class Handler(BaseHTTPRequestHandler):
         except dpop.BadProof as exc:
             self._error("invalid_dpop_proof", exc.cause)
         return False, None
+
+    def _take(self, proof: dpop.Proof) -> bool:
+        """Use `proof` up; False once answered 400 because it was used before."""
+        if self.server.proofs.take(proof, self.server.clock()):
+            return True
+        self._error("invalid_dpop_proof", "this proof was used already")
+        return False
 
     def _unproven_alert(self, device: devices.Device) -> None:
         """A bound refresh token came without its device's key: one alert per sign-in in
@@ -2660,13 +2666,14 @@ class Handler(BaseHTTPRequestHandler):
         return stepup.DeviceKey(base64.b64encode(point).decode("ascii"), attested)
 
     def _sign_in_locked(self, grant: str, name: str, sent_key: SentKey | None,
-                        web: websession.WebRules | None = None, refresh_key: str | None = None
+                        web: websession.WebRules | None = None,
+                        proof: dpop.Proof | None = None
                         ) -> tuple[Any, str, str, str, str, str | None,
                                    stepup.DeviceKey | None] | None:
         """`_sign_in` (or, with `web`, `_web_sign_in`) under the pairing locks: the new token
         pair (for the site: the cookie secret), the grant's account and app,
         `drop_push_tokens`' clause for the name, the device name and the new sign-in's family
-        (`Session.family`); or None once refused."""
+        (`Session.family`); or None once refused. `proof` names the key to bind the sign-in to."""
         settings = self.server.settings
         rules = settings.signin_rules if web is None else web.signin
         if rules is None or settings.signin_key is None:
@@ -2700,6 +2707,8 @@ class Handler(BaseHTTPRequestHandler):
             self._error("unauthorized", "the grant was signed before a security change on the "
                         "account; sign in again")
             return None
+        if proof is not None and not self._take(proof):  # leaves the grant unused too
+            return None
         key = self._device_key(sent_key, grant, now)
         used[digest] = checked.expires_at
         # The grant is spent before the token exists: a crash between the two loses a grant
@@ -2713,7 +2722,8 @@ class Handler(BaseHTTPRequestHandler):
         issued: Any
         if web is None:
             device, issued = sessions.sign_in(name, now, settings.session_lifetimes,
-                                              settings.token_bytes, refresh_key)
+                                              settings.token_bytes,
+                                              None if proof is None else proof.key)
         else:
             device, issued = websession.new_device(now, web, settings.token_bytes)
             name = device.name
@@ -2874,9 +2884,9 @@ class Handler(BaseHTTPRequestHandler):
                         answer = self._refresh_locked(body["refresh_token"], proof)
                 finally:  # every 401 here is a refresh token that failed; a 503 tested none
                     self._settle(PAIR_ROUTE_KIND, self._last_error == "unauthorized")
-            elif self._names_sign_in(body["refresh_token"]):
-                # A sign-in's token is no guess (its family is random): it gets the same answer from
-                # a blocked address, so a used one signs the device out there too.
+            elif self._no_guess(body["refresh_token"]):
+                # The same answer from a blocked address as from any other, so a used token signs
+                # the device out there too.
                 refused = None
                 known, proof = self._proof(REFRESH_ROUTE)
                 if known:
@@ -2887,19 +2897,22 @@ class Handler(BaseHTTPRequestHandler):
         if answer is not None:
             self._json(200, answer)
 
-    def _names_sign_in(self, presented: str) -> bool:
-        """Whether the refresh token `presented` names a sign-in of the device list; False when
-        the list cannot be read. The caller holds the pairing locks."""
+    def _no_guess(self, presented: str) -> bool:
+        """Whether a blocked address may present this refresh token: one that names a sign-in
+        (its family is random, and a wrong secret ends the sign-in, so there is no second try), or
+        a bound sign-in's current one (there a wrong secret ends nothing, so it is a guess). False
+        when the device list cannot be read. The caller holds the pairing locks."""
         try:
-            sessions.signed_in(load_devices(self.server.settings), presented)
+            _, session = sessions.signed_in(load_devices(self.server.settings), presented)
         except (OSError, devices.DeviceFileError, sessions.RefreshRefused):
             return False
-        return True
+        return session.refresh_key is None or sessions.is_current(session, presented)
 
     def _refresh_locked(self, presented: str, proof: dpop.Proof | None) -> SessionV1 | None:
         """`_refresh` under the pairing locks: the answer with the new pair, or None once
-        refused (a refusal signs out the device it names, if any).
-        A token of no device signs nothing out and raises no alert."""
+        refused. A used token or an ended sign-in signs its device out with an alert; a bound token
+        without its key is refused with an alert and ends nothing; a token of no device, or never
+        issued, does neither."""
         settings = self.server.settings
         try:
             paired = load_devices(settings)
@@ -2952,14 +2965,13 @@ class Handler(BaseHTTPRequestHandler):
         # Before anything is written: a refusal here leaves the presented refresh token live.
         session = device.session
         bound = session is not None and session.refresh_key is not None
-        if bound and proof is not None and not self.server.proofs.take(proof,
-                                                                       self.server.clock()):
-            self._error("invalid_dpop_proof", "this proof was used already")
+        if bound and proof is not None and not self._take(proof):
             return None
         if self._authority_refused(session, None if session is None else session.account,
                                    None if session is None else session.security_version):
             return None
-        # One write retires the presented token and records the new one, before the answer.
+        # One write, before the answer: it records the new pair and so retires the presented token
+        # (a bound one stays, with a later end).
         _write_private(settings.devices_path, devices.render(renewed))
         name = device.name
         # The old access token is gone: its sockets close now, never at a failing re-check.

@@ -14,7 +14,8 @@ sign-in's own end (`expires_at`); after it the device signs in again.
 A refresh token bound to a key of its device (`Session.refresh_key`, api/dpop.py) is not
 replaced: each refresh proves the key instead, and gives a new access token and a later
 `refresh_expires_at`. No token is ever retired, so a lost answer costs the device nothing. The
-right token without a proof by its key means a copy exists: revoked and alerted the same way.
+right token without a proof by its key means a copy exists, but it buys nothing: it is refused
+and reported (`RefreshRefused.unproven`), and the sign-in stays.
 
 Only digests are stored (api/devices.py); the tokens leave this module once, in `Issued`, for
 the one answer that carries them. Callers hold the pairing locks around the read-modify-write.
@@ -85,7 +86,7 @@ def refresh(devices: tuple[Device, ...], presented: str, now: datetime, lifetime
     a bound token stays the same in both. `proven` is the key the request proved, if any.
     Raises RefreshRefused; when it names a revoked device, the caller removes it."""
     device, session = signed_in(devices, presented)
-    held = hmac.compare_digest(digest(presented), session.refresh_sha256)
+    held = is_current(session, presented)
     if not held and session.refresh_key is not None:
         # A bound sign-in has had one refresh token only, so this one was never issued: it
         # shows no copy, and anyone who knows the family could otherwise end the sign-in.
@@ -124,6 +125,11 @@ def signed_in(devices: tuple[Device, ...], presented: str) -> tuple[Device, Sess
         if device.session is not None and device.session.family == family:
             return device, device.session
     raise RefreshRefused("this refresh token belongs to no signed-in device; sign in again")
+
+
+def is_current(session: Session, presented: str) -> bool:
+    """Whether `presented` is the sign-in's current refresh token."""
+    return hmac.compare_digest(digest(presented), session.refresh_sha256)
 
 
 def access_expired(device: Device, now: datetime) -> bool:

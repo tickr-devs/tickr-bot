@@ -307,7 +307,7 @@ credential and counts nothing. An address over a budget gets `429 auth_rate_limi
 is not looked at then, so neither the answer nor its timing says anything about it. A device's own
 token still is: a request with a paired device's bearer token, a live site cookie or a refresh token
 that names a signed-in device is answered from a blocked address as from any other (a used refresh
-token signs the device out), because a mobile carrier puts many phones behind one address and a
+token signs the device out; a bound sign-in's only when it is the current one), because a mobile carrier puts many phones behind one address and a
 stranger's failures must not lock the owner's device out. These are
 random secrets (`remote_token_bytes`) that no number of guesses finds; a wrong one gets the `429`.
 A success resets no count, so an attacker behind the owner's address gains nothing from the
@@ -532,7 +532,8 @@ Errors are `error-v1` `{"error": code, "cause": text, "api_version": 1, "cause_c
 `unauthorized` 401 (remote request without the paired token),
 `biometric_required` 403 (a settings change that loosens protection without `biometric_confirmed`),
 `length_required` 411, `payload_too_large` 413, `unsupported_media_type` 415, `bad_request` 400,
-`too_many_pending` 429,
+`invalid_dpop_proof` 400 and `use_dpop_nonce` 400 with `DPoP-Nonce` (`POST /session` and
+`/session/refresh`, see "Bound sign-ins" under "Remote access"), `too_many_pending` 429,
 `auth_rate_limited` 429 with `Retry-After` (remote port: too many failed authentications from this address, see
 "Failed authentication limit"),
 `sign_out_rate_limited` 429 with `Retry-After` (too many `DELETE /devices` calls from this sign-in, see "The device list" under "Remote access"),
