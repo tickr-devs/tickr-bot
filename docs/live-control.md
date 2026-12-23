@@ -10,8 +10,8 @@ and the owner authorization file stay the only barrier (CLAUDE.md rule 5).
 | State | Meaning |
 |---|---|
 | `off` | Nothing is sent for the environment. |
-| `on` | Entries, stops and closes are admitted. The switch records the authority it was armed under: owner, account digest, generation, config revision, authorization revision and the session's security version. |
-| `winding_down` | Opening sends are refused. Only reducing sends on the bot's own holdings are admitted, until every admitted send has a known outcome and the armed account is read flat by a read taken after the last admission and resolution. Then `finish_off` turns the switch `off`. |
+| `on` | Entries, stops and closes are admitted. The switch records the authority it was armed under: owner, account digest, generation, money limits (their digest), authorization revision and the session's security version. |
+| `winding_down` | Opening sends are refused. Only reducing sends on the bot's own holdings are admitted, until every admitted send has a known outcome and the armed account is read flat by a read taken after the last admission and resolution. Then `finish_off` turns the switch `off`. The owner may also confirm again before that, under the same account and key, which turns it back `on`. |
 
 Off is never a blind stop: positions keep their broker stops and are closed by the engine's
 normal exit rules, on the account they were opened on.
@@ -20,7 +20,8 @@ normal exit rules, on the account they were opened on.
 
 1. `issue` creates an intent for one session: it binds the environment, the authority, the
    switch revision it expects, the owner, the session family and its security version. A newer
-   intent voids older open ones. Issuing needs the switch `off`, no pending authority change, the
+   intent voids older open ones. Issuing needs the switch `off`, or
+   `winding_down` on the same owner, account and key, no pending authority change, the
    session's account to be the owner, and a security version at or above that account's floor.
 2. The client confirms the exact bytes of `Intent.message()` (ASCII lines, prefix
    `tickr-live-on/v2`). A native app signs them with its step-up key (ECDSA P-256 over one
@@ -42,7 +43,7 @@ cancel the owner's pending confirmation.
 | Off from any client | Voids open intents (also while already off, so a confirmation on its way lands on a closed intent, after a restart too). `on` becomes `winding_down`. |
 | Logout or session change | Voids that session's intents. An active switch stays as it is. |
 | Raised security floor | Voids intents below it; a switch armed below it goes `winding_down`. Older or repeated floor notices change nothing. |
-| Staged or changed authority | Blocks issuing and committing; a switch armed under another authority goes `winding_down` at the next admission, committed even when that send is refused. Restoring identical content does not turn Live back on. |
+| Staged or changed authority | Blocks issuing and committing; a switch armed under another authority or other money limits (`settings_schema` `money_limit`) goes `winding_down` at the next admission, committed even when that send is refused. Restoring identical content does not turn Live back on. |
 
 ## The admission fence
 
