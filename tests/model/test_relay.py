@@ -22,6 +22,7 @@ from test_shared_stream import (
 )
 
 from tickr.model import relay, ticks
+from tickr.model.errors import ModelRefused
 from tickr.model.massive import DayBars
 from tickr.model.relay import FrameRelay, RelayedStream
 
@@ -227,8 +228,9 @@ def test_a_slow_model_is_cut_off_and_the_bot_reads_on(make):  # noqa: F811
     assert link.failed == relay.FEED_BEHIND and not link._items
     assert link.max_waiting <= 3 * len(raw)
     assert len(sink.rows) == 30
+    until(lambda: stream.tap is None)  # while the send is still blocked
+    assert not held.is_set() and link._thread.is_alive()
     held.set()
-    until(lambda: stream.tap is None)
 
 
 def test_a_broken_pipe_fails_the_relay_and_detaches_it(make):  # noqa: F811
@@ -243,6 +245,111 @@ def test_a_broken_pipe_fails_the_relay_and_detaches_it(make):  # noqa: F811
     link.start()
     run(stream, stop, server)
     assert link.failed == relay.PIPE_CLOSED and stream.connected() is False
+
+
+def test_a_stop_detaches_while_the_send_is_blocked(make):  # noqa: F811
+    stream, *_ = bot_stream(make, [])
+    held = threading.Event()
+    link = FrameRelay(FAST, stream, lambda item: held.wait(10))
+    link.start()
+    link.tell(("held", []))
+    until(lambda: not link._items)
+    link.stop(0)
+    assert stream.tap is None and link._thread.is_alive()
+    held.set()
+
+
+def test_a_message_that_cannot_be_sent_fails_the_relay(make):  # noqa: F811
+    stream, *_ = bot_stream(make, [])
+
+    def unpicklable(item):
+        raise TypeError("cannot pickle")
+
+    link = FrameRelay(FAST, stream, unpicklable)
+    link.start()
+    until(lambda: link.failed and stream.tap is None)
+    assert link.failed == relay.SEND_FAILED
+    link.tell(("held", []))
+    assert not link._items
+
+
+def test_a_mark_never_passes_a_frame_that_is_stamped_and_not_queued(make):  # noqa: F811
+    server = Server([[AUTH]])
+    stream, stop, _, _, _ = bot_stream(make, [server])
+    link, other, _, sent = pair(stream)
+    put = stream.router.put
+    slow = json.dumps([{**bar(), "sym": "SLOW"}])
+
+    def held(item, recv_ns, recv_mono):
+        if item[1] == slow:
+            time.sleep(50 * float(FAST.model.relay_mark_seconds))  # many marks are due
+        put(item, recv_ns, recv_mono)
+
+    stream.router.put = held
+    server.idle = [lambda: server.incoming.append(slow), lambda: handed(link, sent)]
+    link.start()
+    run(stream, stop, server)
+    link.stop(5)
+    at = next(i for i, m in enumerate(sent) if m[0] == relay.FRAME and m[1] == slow)
+    marks = [m[1] for m in sent[:at] if m[0] == relay.MARK]
+    assert marks and max(marks) < sent[at][2]
+
+
+def test_a_symbol_the_bot_left_before_the_model_came_is_live_only_from_then(make):  # noqa: F811
+    """The bot followed AAPL with its trades and left; what was missed until the model asks for it
+    is no part of what the model holds as delivered."""
+    server = Server([[AUTH]])
+    stream, stop, _, _, _ = bot_stream(make, [server])
+    stream.add("AAPL")
+    stream.set_trades({"AAPL"})
+    link, other, store, sent = pair(stream)
+
+    def leave():
+        assert not store.subscribed and not other._live
+        stream.remove("AAPL")
+        stream.add("AAPL")
+        other.add("AAPL")
+
+    server.idle = [lambda: handed(link, sent), leave, lambda: handed(link, sent)]
+    link.start()
+    run(stream, stop, server)
+    link.stop(5)
+    acks = {m[1]: m[2] for m in sent if m[0] == relay.ACKED}
+    assert len([m for m in sent if m[0] == relay.ACKED]) == 3  # the bars, and AAPL's two once
+    assert store.subscribed == {"AAPL": max(acks["T.AAPL"], acks["Q.AAPL"])}
+
+
+def test_a_stream_that_ends_for_the_run_fails_the_relay_and_marks_nothing_more(make):  # noqa: F811
+    server = Server([[AUTH]])
+    stream, stop, _, _, _ = bot_stream(make, [server])
+    link, other, _, sent = pair(stream)
+
+    def unreadable():
+        handed(link, sent)
+        assert other.bars_refusal(other.mark_ns) is None
+        server.incoming.append("not json")
+
+    server.idle = [unreadable, lambda: until(lambda: stream.router.failed)]
+    link.start()
+    with pytest.raises(ModelRefused, match="stream_message_unreadable"):
+        run(stream, stop, server)
+    assert link.failed == "stream_message_unreadable" and stream.routed_until() is None
+    until(lambda: stream.tap is None)
+    link._thread.join(5)
+    assert not link._thread.is_alive()
+    # what the bot received after its last good frame is never called complete
+    assert other.bars_refusal(stream.clock()) == "stream_backlog"
+
+
+def test_a_tap_is_refused_beside_the_whole_market(make):  # noqa: F811
+    stream, _, _, _, made = make([], cfg=dataclasses.replace(CFG0, massive=dataclasses.replace(
+        CFG0.massive, tick_subscription="market")))
+    link, *_ = pair(stream)
+    link.start()
+    with pytest.raises(ModelRefused, match="tick_subscription"):
+        link.follow(["AAPL"])
+    assert not stream.tapped and not stream.requests and not made
+    link.stop(5)
 
 
 def test_a_tap_attached_to_a_running_stream_is_told_what_is_already_live(make):  # noqa: F811

@@ -190,10 +190,14 @@ class StreamTap(Protocol):
         """A frame of the live connection, after its events went to the lanes."""
 
     def acked(self, param: str, at_ns: int, mono_ns: int) -> None:
-        """`param` is delivered on this connection, by the frames handed after this call."""
+        """`param` (the bars, or one the tap follows) is delivered on this connection, by the
+        frames handed after this call."""
 
     def dropped(self, down_ns: int, mono_ns: int, cause: str) -> None:
         """The connection ended: every parameter is gone until it is acknowledged again."""
+
+    def ended(self, cause: str) -> None:
+        """The stream ended for the run (an unreadable frame): nothing more comes."""
 
 
 QUOTES = "quotes"
@@ -363,6 +367,7 @@ class SharedStream:
         self.trades: set[str] | None = None if all_trades else set()
         self.tap: StreamTap | None = None
         self.tapped: set[str] = set()  # the symbols the tap follows
+        self._stamp = threading.Lock()  # a frame's receipt stamp and its place in the router
         self.acks: dict[str, list[Ack]] = {}  # param -> one entry per connection it was sent on
         # (connection, sent wall ns, params, "subscribe" or "resend")
         self.requests: list[tuple[int, int, tuple[str, ...], str]] = []
@@ -576,7 +581,9 @@ class SharedStream:
                 self.counts["unexpected_ack"] += 1
                 return
             entry.acked_ns, entry.acked_mono, entry.offset_ns = recv_ns, recv_mono, self.offset()
-            if self.tap is not None:
+            if self.tap is not None and (param == BARS_PARAM
+                                         or param.split(".", 1)[1] in self.tapped):
+                # not the bot's own symbols: one of those may leave without a word to the tap
                 self.tap.acked(param, recv_ns, recv_mono)
             if param == BARS_PARAM:
                 if BARS_PARAM in self._open:
@@ -653,6 +660,11 @@ class SharedStream:
             self.ticks.down([k for k in keys if k not in self._open], down, cause, down_mono)
             for key in [BARS_PARAM, *keys]:
                 self._open.setdefault(key, (down, cause))
+
+    def _end_tap(self, exc: ModelRefused) -> None:
+        with self._lock:
+            if self.tap is not None:
+                self.tap.ended(exc.cause)
 
     def take_backfill(self) -> list[tuple[str, str, int, int]]:
         """The closed gaps not taken yet, (channel, key, down_ns, up_ns): channel `AM` (key `*`,
@@ -736,6 +748,14 @@ class SharedStream:
         self._refused_in_row += 1
         return float(max(pause, self.m.stream_release_pause_seconds))
 
+    def routed_until(self) -> int | None:
+        """The latest receipt up to which every frame was routed (and handed to the tap); None
+        once the router failed: nothing more is. The stamp lock keeps a frame that is stamped
+        and not queued yet from being passed over."""
+        with self._stamp:
+            until = self.router.handled_until(self.clock())
+        return None if self.router.failed is not None else until
+
     def silent_seconds(self) -> float | None:
         """Seconds since the current connection's newest message of any kind (or its opening),
         None while no connection is open."""
@@ -783,9 +803,10 @@ class SharedStream:
                     except TimeoutError:
                         self._check_acks(ws, conn)
                         continue
-                    recv_ns, recv_mono = self.clock(), self.mono()
+                    with self._stamp:
+                        recv_ns, recv_mono = self.clock(), self.mono()
+                        self.router.put((conn, raw, recv_mono), recv_ns, recv_mono)
                     self.last_message_ns = recv_ns
-                    self.router.put((conn, raw, recv_mono), recv_ns, recv_mono)
                     self._check_acks(ws, conn)
             finally:
                 with self._lock:
@@ -807,7 +828,8 @@ class SharedStream:
                 tried = self._conn  # a connection of this try is numbered above it
                 try:
                     self.session(stop)
-                except ModelRefused:
+                except ModelRefused as exc:
+                    self._end_tap(exc)
                     raise
                 except AckTimeout:
                     cause = ACK_TIMEOUT
@@ -821,6 +843,7 @@ class SharedStream:
                                 "ended; the end is judged as a drop", float(
                                     self.m.stream_reconnect_seconds), self._conn)
                 if self.router.failed is not None:
+                    self._end_tap(self.router.failed)
                     raise self.router.failed
                 ours = self._conn > tried
                 refused = ours and self.refused is not None and self.refused[0] == self._conn
