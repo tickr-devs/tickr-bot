@@ -287,17 +287,18 @@ class LiveFeatures:
             raise ModelRefused("minute_order", f"{minute} after {self.closed}")
         received = self.clock() // NS_PER_MICROSECOND * NS_PER_MICROSECOND
         cutoff = EPOCH + datetime.timedelta(microseconds=received // NS_PER_MICROSECOND)
-        held = sorted(set(held)) if self.inputs is None else []
+        held = sorted(set(held))
+        extra = held if self.inputs is None else []  # the training folders have no held rows
         seconds: dict[str, float] = {}
         t0 = time.perf_counter()
         if isinstance(self.bars, StreamTape):  # the bot's tape: no frame of the day
-            table = self.table.rows_tape(self.bars, minute, cutoff, held=held)
+            table = self.table.rows_tape(self.bars, minute, cutoff, held=extra)
         else:
             bars = self.bars.frame()
             bars = bars[bars.window_start < self._end(minute)]
             table = (None if bars.empty  # no bar yet today: no row (an empty frame has no types)
                      else self.table.rows(bars.assign(**{full.RECEIPT_COLUMN: received}),
-                                          minute, cutoff, held=held))
+                                          minute, cutoff, held=extra))
         cohort = [] if table is None else list(table.sym)
         after = self.table.held
         later = [] if after is None else list(after.sym)

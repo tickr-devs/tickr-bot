@@ -47,8 +47,9 @@ differ), the market part consumes the whole day again from 04:00 (`rebuilds`), s
 always those of the bars handed in.
 THE HELD ROWS (`held` of a close): a symbol the caller holds that has no candidate row at the
 minute but had one earlier today gets the training's later row (`tickr.model.features.held`) from
-the table code that makes them, run on that symbol's own day like part 2, its market columns from
-part 1. They stay apart from the cohort (`DayTable.held`): no other row's value knows them.
+the table code that makes them, run in chunks on those symbols' own days like part 2, its market
+columns from part 1 and never a candidate, whatever the lists of its small chunk say. They
+stay apart from the cohort (`DayTable.held`): no other row's value knows them.
 Minute index m counts from 04:00 New York, as in the training.
 """
 
@@ -522,8 +523,10 @@ class DayTable:
             return minute, fetch(want), chunk_state(self.state, every), self.types, want
 
         if len(later):
-            self.held = self._marketed(
-                [chunk_rows(self.context, *job(mk.tick[later]), held_rows=True)], minute, later)
+            parts = [chunk_rows(self.context, *job(mk.tick[later[k:k + size]]), held_rows=True)
+                     for k in range(0, len(later), size)]
+            # who is a candidate is the market part's to say: a chunk lists all of its tickers
+            self.held = self._marketed(parts, minute, later).assign(cand=np.int8(0))
         if not len(ci):
             return None
         jobs = []
