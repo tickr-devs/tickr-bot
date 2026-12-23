@@ -1529,8 +1529,7 @@ reads nothing for it.
   `cause` the loader's ModelRefused code, e.g. `bundle_file_sha256`) are reserved for when the
   bot records its loads; until then an enabled model is `state` null with `cause`
   `model_load_not_recorded`, because the API process never loads a bundle itself. Config load
-  refuses `enabled = true` while a bundle, a level, the stop fraction or the measured wait is
-  empty or `live_marker_quote` is false. The model's live data feed is not
+  refuses `enabled = true` while a bundle or the measured wait is empty or `live_marker_quote` is false. The model's live data feed is not
   part of this block yet: it comes as its own key once the feed is wired (R24).
 
 No part of this document is per user: a later bot or account identity is one more key.
