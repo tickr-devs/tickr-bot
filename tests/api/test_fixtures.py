@@ -280,11 +280,19 @@ def _broker() -> dict[str, object]:
 def _closing(step: contract.CloseStep, sold: str,
              since: datetime | None) -> contract.StatusResponseV1:
     """The sample status as served while the close of its position is at `step`; a close that
-    works has no stop left (the exit path cancelled it before the sale)."""
+    works has no stop left (the exit path cancelled it before the sale), and its fence blocks
+    entries until it ends."""
     stop = (POSITION.stop if since is not None
             else contract.Stop(contract.StopState.MISSING, None, None))
     position = replace(POSITION, stop=stop)
     st = status(position=position, positions=(position,))
+    if step is contract.CloseStep.SELLING:
+        left = POSITION.quantity - Decimal(sold)
+        cause = f"a close sells {left} of {left}; no stop while it works"
+        params = {"selling": str(left), "expected": str(left)}
+        st = replace(st, fences=(*st.fences, contract.Fence(
+            "closing:t1", T0, cause, "close_selling", params)), entry_block=contract.EntryBlock(
+                "closing", f"closing:t1: {cause}", params={"fence": "close_selling", **params}))
     return replace(_response(st, Decimal("2.000"), False), status=contract.served_status(
         st, run_facts(st.run_id or "", st.written_at),
         (contract.PositionCloseV1(POSITION.symbol, step, Decimal(sold), since),)))
