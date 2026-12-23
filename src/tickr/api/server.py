@@ -296,7 +296,7 @@ class ApiSettings:
     universe: DiscoverySettings  # the universe filter GET /flow applies to captured passes
     journal_rows: int  # GET /journal: latest journal rows served
     devices_enabled: bool  # [api] devices_enabled: GET and DELETE /devices answer
-    sign_out_limit: int  # DELETE /devices calls per account per window (api/devicelist.py)
+    sign_out_limit: int  # DELETE /devices calls per sign-in per window (api/devicelist.py)
     sign_out_window_seconds: int
     advisor_dir: Path  # [advisor] proposals_dir: one folder per AI advisor run, GET /advisor
     advisor_runs: int  # GET /advisor: newest runs served
@@ -654,7 +654,7 @@ class ApiServer(ThreadingHTTPServer):
         # The last revoke alert per account (api/revoke.py): a retry that changes nothing is
         # not alerted again.
         self.revoke_alerted: dict[str, str] = {}
-        # DELETE /devices calls per account (api/devicelist.py), one budget for both listeners.
+        # DELETE /devices calls per calling sign-in (api/devicelist.py), shared by both listeners.
         self.sign_outs = shared.sign_outs if shared is not None else devicelist.SignOutBudget(
             settings.sign_out_limit, settings.sign_out_window_seconds)
         # The remote port's failed-authentication budgets per client address (api/authlimit.py).
@@ -2980,7 +2980,7 @@ class Handler(BaseHTTPRequestHandler):
         """DELETE /devices?id=<row id>: sign that device of the caller's account out; DELETE
         /devices?others=1: every one of them but the caller. 204, or 404 for an id the account
         does not have; the caller's own row is refused (DELETE /session signs it out); 429
-        sign_out_rate_limited once the account spent its budget (devicelist.SignOutBudget, every
+        sign_out_rate_limited once this sign-in spent its budget (devicelist.SignOutBudget, every
         well-formed call counts). Each ended device goes exactly as at DELETE /session, in one
         registry write."""
         if self._devices_off():
@@ -3002,10 +3002,12 @@ class Handler(BaseHTTPRequestHandler):
             if found is None:
                 return
             paired, mine = found
-            wait = self.server.sign_outs.take(mine.account)
+            # Per calling sign-in, so one sign-in (a stolen one too) spends only its own calls
+            # and the account's other devices can still sign it out.
+            wait = self.server.sign_outs.take(self.device_family)
             if wait is not None:
                 self._error("sign_out_rate_limited", "too many device sign-outs from this "
-                            f"account recently; retry after {wait} s", {"Retry-After": str(wait)})
+                            f"sign-in recently; retry after {wait} s", {"Retry-After": str(wait)})
                 return
             ended = devicelist.names(mine, wanted, self.device_name)
             if ended is None:

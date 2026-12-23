@@ -11,8 +11,9 @@ of the sign-in's refresh family, so the list never shows a device name, a token 
 family itself; DELETE /devices names a row by that id. No address and no place is kept or shown
 here.
 
-Signing devices out has its own budget per account (`SignOutBudget`): a stolen sign-in cannot
-churn the account's other devices out faster than the owner can sign back in and notice.
+Signing devices out has its own budget per calling sign-in (`SignOutBudget`): one sign-in, a
+stolen one too, cannot send DELETE /devices without bound, and spending its budget never blocks
+the account's other devices from signing it out.
 """
 
 from __future__ import annotations
@@ -94,15 +95,14 @@ def row_id(session: devices.Session) -> str:
 
 @dataclass(frozen=True)
 class Mine:
-    """The caller's account and its sign-ins: (device name, session) in registry order."""
+    """The caller's own sign-ins: (device name, session) in registry order."""
 
-    account: str
     rows: tuple[tuple[str, devices.Session], ...]
 
 
 def of_account(paired: tuple[devices.Device, ...], account: str) -> Mine:
-    return Mine(account, tuple((d.name, d.session) for d in paired
-                               if d.session is not None and d.session.account == account))
+    return Mine(tuple((d.name, d.session) for d in paired
+                      if d.session is not None and d.session.account == account))
 
 
 def document(paired: tuple[devices.Device, ...], mine: Mine, caller: str) -> DevicesV1:
@@ -138,11 +138,11 @@ def names(mine: Mine, wanted: str | None, caller: str) -> tuple[str, ...] | None
 
 
 class SignOutBudget:
-    """At most `limit` DELETE /devices calls per account in any `window_seconds`, in memory and
-    shared by both listeners. `take` counts a call before it acts, whatever its answer (204, 404
-    or 409), so probing ids spends the budget too; an account over it is refused until its oldest
-    counted call leaves the window. Memory: one entry per account that called within the window,
-    and only accounts with a signed-in device can call."""
+    """At most `limit` DELETE /devices calls per sign-in (its refresh family) in any
+    `window_seconds`, in memory and shared by both listeners. `take` counts a call before it acts,
+    whatever its answer (204, 404 or 409), so probing ids spends the budget too; a sign-in over it
+    is refused until its oldest counted call leaves the window. Memory: one entry per sign-in that
+    called within the window."""
 
     def __init__(self, limit: int, window_seconds: int,
                  clock: Callable[[], float] = time.monotonic) -> None:
@@ -152,14 +152,14 @@ class SignOutBudget:
         self._lock = threading.Lock()
         self._calls: dict[str, deque[float]] = {}
 
-    def take(self, account: str) -> int | None:
-        """Count one call of `account`: None when it may go ahead, else the whole seconds (at
+    def take(self, caller: str) -> int | None:
+        """Count one call of `caller`: None when it may go ahead, else the whole seconds (at
         least one) until it may."""
         with self._lock:
             now = self._clock()
             for other in [a for a, calls in self._calls.items() if calls[-1] <= now - self._window]:
-                del self._calls[other]  # every call of that account has left the window
-            calls = self._calls.setdefault(account, deque())
+                del self._calls[other]  # every call of that sign-in has left the window
+            calls = self._calls.setdefault(caller, deque())
             while calls and calls[0] <= now - self._window:
                 calls.popleft()
             if len(calls) >= self._limit:
