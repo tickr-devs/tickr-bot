@@ -50,6 +50,10 @@ class Scores:
     def __init__(self):
         self.minutes = []
         self.failed = None
+        self.held = frozenset()
+
+    def hold(self, symbols):
+        self.held = symbols
 
     def take(self):
         return self.minutes.pop(0) if self.minutes else None
@@ -96,7 +100,7 @@ class Rig:
                                       self.now))
         self.scores.minutes.append(ScoredMinute(bar_start, {
             s: Score(s, table, {"enthit": ent, "entup": 1.0, "exdn": exdn})
-            for s, (ent, exdn) in scores.items()}))
+            for s, (ent, exdn) in scores.items()}, 1.5))
 
     def tick(self):
         self.evaluator.tick(self.market)
@@ -140,17 +144,19 @@ def test_the_best_crossing_goes_first_and_the_rest_wait_for_its_protection(tmp_p
     rig.fill(rig.engine.trades()[1])
     rig.tick()
     (row,) = rig.store.journal(MODEL_MINUTE)
-    assert row.body["symbols"] == {"ENTER": 2, "ent": 1}
+    assert row.body["symbols"] == {"ENTER": 2, "ent": 1} and row.body["seconds"] == 1.5
 
 
 def test_a_held_position_exits_on_the_exit_head_before_any_entry(tmp_path):
     rig = Rig(tmp_path)
     rig.minute(AAA=(0.3, 0.0))
     rig.tick()
+    assert rig.scores.held == frozenset()
     rig.fill(rig.engine.trades()[0])
     rig.now += M1
     rig.minute(BAR + M1, AAA=(0.9, 0.19), BBB=(0.1, 0.0))
     rig.tick()
+    assert rig.scores.held == {"AAA"}  # exits are scored for what is held
     assert rig.engine.trades()[0].exit_requested is None
     assert rig.records()[-1].decision.verdict is Verdict.HOLD
     rig.now += M1
@@ -265,6 +271,11 @@ def test_one_symbols_error_and_a_failed_source_are_journaled_and_the_loop_goes_o
     assert [r.body["symbol"] for r in rig.store.journal(STRATEGY_ERROR)] == ["BAD"]
     assert [t.symbol for t in rig.engine.trades()] == ["AAA"]
     assert [r.body for r in rig.store.journal(SCORES_FAILED)] == [{"cause": "live_state_lost"}]
+    rig.scores.failed = None  # the next day works, then fails with a cause of its own
+    rig.tick()
+    rig.scores.failed = "live_state_lost"
+    rig.tick()
+    assert len(rig.store.journal(SCORES_FAILED)) == 2
 
 
 def test_the_lists_go_on_once_a_minute(tmp_path):

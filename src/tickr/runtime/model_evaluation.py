@@ -25,7 +25,7 @@ waits). Each pass, while the loop may run strategy work (runtime/protection.py):
   so a symbol never enters a second time in one day because the bot started again.
 - An exception in one symbol's decision is journaled (`strategy-error`) and the next goes on; a
   source that failed is journaled once with its cause (`model-scores-failed`) and gives no more
-  scores: no entries, and positions stay under their stops and the flatten.
+  scores that day: no entries, and positions stay under their stops and the flatten.
 
 The loop's lists and the discovery go on as they do beside a strategy (they feed the apps), and
 decide nothing here. Observers get no contexts: they read bars the model path does not build."""
@@ -73,16 +73,21 @@ class ScoredMinute:
 
     bar_start: datetime
     scores: Mapping[str, Score]
+    seconds: float | None = None  # how long they took to compute
 
 
 class ScoreSource(Protocol):
-    """Where the scores come from. `failed` is why it will give no more, None while it works."""
+    """Where the scores come from. `failed` is why it gives no more today, None while it works."""
 
     @property
     def failed(self) -> str | None: ...
 
     def take(self) -> ScoredMinute | None:
         """The oldest scored minute not taken yet, or None. Never waits."""
+        ...
+
+    def hold(self, symbols: frozenset[str]) -> None:
+        """The open positions: exits are scored for these symbols only. Never waits."""
         ...
 
 
@@ -92,6 +97,7 @@ class _Minute:
 
     bar_start: datetime
     left: collections.deque[Score]
+    seconds: float | None = None
     counts: collections.Counter[str] = field(default_factory=collections.Counter)
 
 
@@ -118,7 +124,7 @@ class ModelEvaluator:
         self._day: str | None = None  # New York date of `_decider`
         self._minute: _Minute | None = None
         self._discovered: datetime | None = None
-        self._failed = False
+        self._failed: str | None = None  # the source's last cause journaled
 
     def _journal(self, kind: str, body: dict[str, object], key: str | None = None) -> None:
         with self.engine.store.transaction():
@@ -130,9 +136,11 @@ class ModelEvaluator:
         now = self.now()
         self.evaluated_at = now
         self._lists(market, now)
-        if self.scores.failed is not None and not self._failed:
-            self._failed = True
-            self._journal(SCORES_FAILED, {"cause": self.scores.failed})
+        self.scores.hold(frozenset(open_positions(self.engine)))
+        failed = self.scores.failed
+        if failed is not None and failed != self._failed:
+            self._journal(SCORES_FAILED, {"cause": failed})
+        self._failed = failed
         while True:
             if self._minute is None:
                 scored = self.scores.take()
@@ -178,7 +186,7 @@ class ModelEvaluator:
         rank = self._decider.entry_score
         rest = sorted((s for s in scored.scores.values() if s.symbol not in held),
                       key=lambda s: (-(rank(s) or Decimal(0)), s.symbol))
-        return _Minute(scored.bar_start, collections.deque([*first, *rest]))
+        return _Minute(scored.bar_start, collections.deque([*first, *rest]), scored.seconds)
 
     def _table_minute(self, bar_start: datetime) -> int:
         """The minute as the model counts it, from 04:00 New York."""
@@ -210,6 +218,7 @@ class ModelEvaluator:
         if late:
             self._late(minute, late, left)
         self._journal(MODEL_MINUTE, {"bar_start": minute.bar_start.isoformat(),
+                                     "seconds": minute.seconds,
                                      "symbols": dict(sorted(minute.counts.items()))})
         return True
 

@@ -1233,6 +1233,17 @@ tick_enter_symbols = 100
 # takes the bot's memory. Bytes: 67108864 = 64 MiB. A chosen bound, not measured on the live feed; read by config.load
 # and tickr.model.relay.
 relay_max_waiting_bytes = 67108864
+# How long before 04:00 New York the model's process of the day starts: it reads 20 sessions of minute bars first, and
+# its bars must be live at 04:00 (a later start refuses the day). Minutes, at least 1; a chosen margin, not measured on
+# the server; read by config.load and tickr.runtime.model_process.
+process_lead_minutes = 30
+# How far the model's process steps back for the bot when both want the processor (its Unix nice value, 0 = equal, 19 =
+# last); it also tells the kernel to end it before any other process when the memory runs out; read by config.load and
+# tickr.model.serve.
+process_nice = 10
+# Folder of the day's converted ticks, relative to [run] data_dir, emptied when the model's process starts; read by
+# tickr.model.serve.
+live_tick_dir = "model_ticks"
 # How often the bot tells the model's process up to which receipt it has everything (a minute is closed only after
 # such a mark), in seconds. More = later scores, less = more messages between the processes; read by config.load and
 # tickr.model.relay.

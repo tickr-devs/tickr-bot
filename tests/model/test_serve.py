@@ -1,0 +1,166 @@
+"""The model's process: which minutes it closes, and the day it builds (tickr.model.serve). Its
+rows are compared with the training in test_live.py, the process itself runs in
+tests/runtime/test_model_process.py."""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+
+from tickr import config
+from tickr.calendar import SessionCalendar
+from tickr.model import massive, serve
+from tickr.model.errors import ModelRefused
+from tickr.model.live import MinuteResult, Refusal
+
+ROOT = Path(__file__).resolve().parents[2]
+BASE = config.load(ROOT / "config" / "bot.toml")
+CALENDAR = SessionCalendar.load((ROOT / BASE.session.calendar_file).parent)
+MINUTE = 60 * 10**9
+TODAY = datetime.date(2026, 11, 17)
+
+
+def with_model(cfg=BASE, **changes):
+    return dataclasses.replace(cfg, model=dataclasses.replace(cfg.model, **changes))
+
+
+CFG = with_model(live_wait_after_minute_seconds="2")
+
+
+class Live:
+    """`LiveFeatures` as the closes use it: minutes end at whole multiples of a minute."""
+
+    def __init__(self, rows=(), refused=None):
+        self.closed = -1
+        self.rows, self.refused = list(rows), refused or {}
+        self.asked = []
+
+    def _end(self, minute):
+        return (minute + 1) * MINUTE
+
+    def close(self, minute, wanted=()):
+        self.closed = minute
+        self.asked.append((minute, list(wanted)))
+        return MinuteResult(minute, pd.DataFrame({"sym": self.rows}), self.refused, {})
+
+
+class Stream:
+    """The bot's marks, one a wait."""
+
+    def __init__(self, marks):
+        self.marks, self.mark_ns, self.failed = list(marks), 0, None
+
+    def wait_mark(self, at_ns, timeout_seconds):
+        mark = self.marks.pop(0)
+        if isinstance(mark, ModelRefused):
+            self.failed = mark
+        else:
+            self.mark_ns = mark
+
+
+def heads(name):
+    return SimpleNamespace(score=lambda rows: {name: [0.5] * len(rows)})
+
+
+def closes(live, stream, end_minute=4, held=frozenset()):
+    sent = []
+    day = serve.DayScores(CFG, live, stream, heads("in"), heads("out"), end_minute, lambda: held)
+    try:
+        day.run(lambda start, scores, seconds: sent.append((start // MINUTE, scores)))
+    except ModelRefused as exc:
+        sent.append(exc.cause)
+    return sent
+
+
+def test_a_minute_closes_once_its_wait_passed_and_a_late_one_is_not_scored():
+    """The marks reach minute 0's wait, then minutes 1 and 2 at once: 2 is closed and scored, 1
+    only converted with it; the day ends with its last minute."""
+    wait = 2 * 10**9
+    live = Live(["A"])
+    sent = closes(live, Stream([MINUTE + wait - 1, MINUTE + wait, 3 * MINUTE + wait, 9 * MINUTE]))
+    assert [m for m, _ in sent] == [0, 2, 3] == [m for m, _ in live.asked]
+    assert sent[0][1]["A"].p == {"in": 0.5}
+
+
+def test_a_refused_symbol_has_its_cause_and_a_failed_stream_ends_the_day():
+    live = Live([], {"B": Refusal("tick_gap", "x")})
+    sent = closes(live, Stream([2 * MINUTE, ModelRefused("stream_consumer_failed")]),
+                  held=frozenset({"C"}))
+    assert sent[0][1]["B"].refused == "tick_gap" and not sent[0][1]["B"].p
+    assert sent[1:] == ["stream_consumer_failed"] and live.asked == [(0, ["C"])]
+
+
+def test_without_a_measured_wait_there_is_no_day():
+    with pytest.raises(ModelRefused, match="feature_wait_unmeasured"):
+        serve.DayScores(BASE, Live(), Stream([]), heads("in"), heads("out"), 4, frozenset)
+
+
+# --- the earlier sessions -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def published(monkeypatch, tmp_path):
+    """Massive's day files: each published but those in `missing`; reads give the day's name."""
+    missing = {}
+
+    def fetch(self, day):
+        if day in missing:
+            raise ModelRefused(missing[day], day)
+        file = tmp_path / day
+        file.write_bytes(b"")
+        return file
+
+    monkeypatch.setattr(massive.History, "fetch", fetch)
+    monkeypatch.setattr(massive, "read_day_file", lambda body, day: f"file {day}")
+    return missing
+
+
+def recorded(monkeypatch, gaps=(), unreadable=0):
+    frame = pd.DataFrame({c: [1] for c in (*massive.FILE_COLUMNS, "corrections")})
+    monkeypatch.setattr(serve.streamday, "build", lambda captures, day: SimpleNamespace(
+        rows=frame, gaps=list(gaps), unreadable=unreadable, captures=captures, day=day))
+
+
+def test_yesterday_comes_from_the_bot_s_record_when_its_file_is_not_published(published,
+                                                                             monkeypatch):
+    recorded(monkeypatch)
+    published["2026-11-16"] = "history_file_missing"
+    days = list(serve.earlier_days(BASE, CALENDAR, TODAY))
+    assert len(days) == 20 and [d for d, _ in days] == sorted(d for d, _ in days)
+    assert days[-2] == ("2026-11-13", "file 2026-11-13")
+    assert days[-1][0] == "2026-11-16"
+    assert list(days[-1][1].columns) == list(massive.FILE_COLUMNS)
+
+
+@pytest.mark.parametrize(("day", "cause", "gaps", "unreadable", "want"), [
+    ("2026-11-16", "history_file_missing", [(1, 2, "closed")], 0, "previous_day_gaps"),
+    ("2026-11-16", "history_file_missing", [], 1, "previous_day_gaps"),
+    ("2026-11-16", "http_status", [], 0, "http_status"),
+    ("2026-11-13", "history_file_missing", [], 0, "history_file_missing")])
+def test_a_day_that_is_not_whole_refuses(published, monkeypatch, day, cause, gaps, unreadable,
+                                         want):
+    recorded(monkeypatch, gaps, unreadable)
+    published[day] = cause
+    with pytest.raises(ModelRefused) as exc:
+        list(serve.earlier_days(BASE, CALENDAR, TODAY))
+    assert exc.value.cause == want
+
+
+def test_two_bundles_of_two_session_policies_refuse(monkeypatch):
+    monkeypatch.setattr(serve, "load_configured", lambda cfg, key="bundle": SimpleNamespace(
+        bundle=SimpleNamespace(session_policy=key)))
+    with pytest.raises(ModelRefused, match="session_policies_differ"):
+        serve.build(CFG, CALENDAR, CALENDAR.day(TODAY), None, None, None, frozenset)
+
+
+def test_the_tick_folder_is_emptied(tmp_path):
+    cfg = dataclasses.replace(BASE, root=tmp_path)
+    folder = tmp_path / cfg.run.data_dir / cfg.model.live_tick_dir
+    (folder / "2026-11-16").mkdir(parents=True)
+    assert serve._tick_dir(cfg) == folder and not folder.exists()
+    assert (tmp_path / cfg.run.data_dir).exists()

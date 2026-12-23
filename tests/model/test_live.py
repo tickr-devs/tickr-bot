@@ -26,7 +26,7 @@ import pytest
 import test_parity as tp
 
 from tickr import config
-from tickr.model import features, live, massive, parity
+from tickr.model import features, live, massive, parity, relay, serve
 from tickr.model import ticks as feed
 from tickr.model.errors import ModelRefused
 from tickr.model.features import full, ticks
@@ -751,3 +751,60 @@ def test_the_tape_refuses_every_row_while_its_stream_is_not_whole(world, harness
     h.bar_stream.cause, h.bar_stream.since = None, h.now
     got = h.close(_minute("09:47"))
     assert got.rows.empty and set(got.refused.values()) == {live.Refusal("bar_gap", "bars_gap")}
+
+
+# --- the model's process, its day fed through the relay's messages -----------------------------
+
+
+class Heads:
+    """A bundle's place: it keeps the rows it was asked to score."""
+
+    def __init__(self, name):
+        self.name, self.asked = name, []
+
+    def score(self, rows):
+        self.asked.append(rows)
+        return {self.name: rows.c.to_numpy()}
+
+
+def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, harness):
+    """What crosses from the bot (frames as text, acknowledgments, marks) gives the training's
+    rows: the same day as above, applied by RelayedStream and closed by DayScores at each mark.
+    The exit heads are asked for the held symbols alone."""
+    cfg = with_model(live_marker_quote=True, live_wait_after_minute_seconds="0.5")
+    h = harness(cfg=cfg, tape=True, ticks_only=True)
+    h.shut()  # only its store, backfill and REST stand-in serve here
+    stream = relay.RelayedStream(h.feed, h.store, lambda symbols: [
+        stream.handle(("acked", f"{c}.{s}", h.now, h.now)) for s in symbols for c in "TQ"])
+    lf = h.live
+    lf.stream, lf.bars = stream, live.StreamTape(h.feed, stream)
+    lf.clock = lambda: stream.mark_ns
+    held = frozenset({tp.SYMBOLS[0], "NEVER"})
+    entry, exits = Heads("enthit"), Heads("exdn")
+    day = serve.DayScores(cfg, lf, stream, entry, exits, _minute("15:31"), lambda: held)
+    stream.handle(("acked", "AM.*", h.now, h.now))
+    lf.closed = _minute(LATE_START) - 1
+    h.sock.push = lambda batch: stream.handle(("frame", json.dumps(batch), h.now))
+    h.stream.symbols = stream.symbols
+    h.thread = SimpleNamespace(is_alive=lambda: True)
+    got = {}
+    for m in range(_minute(LATE_START), _minute("15:30") + 1):
+        h.feed_to(m)
+        stream.handle(("mark", lf._end(m) + 499 * MS))
+        assert day.due() is None  # the wait has not passed
+        h.now = lf._end(m) + 500 * MS
+        stream.handle(("mark", h.now))
+        assert day.due() == m
+        got[m] = day.score(m)
+    want = world.table[world.table.m == m].sort_values("sym", ignore_index=True)
+    names = ["sym", *full.served_features()]
+    rows = entry.asked[-1].sort_values("sym", ignore_index=True)
+    pd.testing.assert_frame_equal(rows, want[names], check_exact=True)
+    assert list(exits.asked[-1].sym) == [tp.SYMBOLS[0]]
+    last = got[m]
+    assert last["NEVER"].refused == "not_in_cohort" and not last["NEVER"].p
+    assert set(last) == {*want.sym, "NEVER"}
+    mine, other = last[tp.SYMBOLS[0]], last[want.sym[want.sym != tp.SYMBOLS[0]].iloc[0]]
+    assert set(mine.p) == {"enthit", "exdn"} and set(other.p) == {"enthit"}
+    assert mine.minute == m and mine.refused is None
+    h.thread = SimpleNamespace(is_alive=lambda: False)

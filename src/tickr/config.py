@@ -26,6 +26,7 @@ from tickr import overrides
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
 PERCENT_WHOLE = 100  # unit factor: a whole in percent
+MAX_NICE = 19  # the last place of a Unix process priority
 # One folder name: no separator, no "..", never absolute (keeps a cache inside [run] data_dir).
 PLAIN_FOLDER = re.compile(r"^[A-Za-z0-9_-]+$")
 PLAIN_FILE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$")  # one file name, no folder
@@ -516,6 +517,9 @@ class ModelConfig:
     live_table_workers: int
     tick_enter_symbols: int
     relay_max_waiting_bytes: int
+    process_lead_minutes: int
+    process_nice: int
+    live_tick_dir: str
     relay_mark_seconds: Decimal
     entry_heads: tuple[str, ...]
     exit_head: str
@@ -1239,6 +1243,11 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[model] live_table_workers must be at least 1")
     if model.tick_enter_symbols < 1:
         raise ConfigError("[model] tick_enter_symbols must be at least 1")
+    if not PLAIN_FOLDER.match(model.live_tick_dir):  # its content is deleted at each start
+        raise ConfigError("[model] live_tick_dir must be one plain folder name")
+    if model.process_lead_minutes < 1 or not 0 <= model.process_nice <= MAX_NICE:
+        raise ConfigError("[model] process_lead_minutes must be at least 1 and process_nice "
+                          f"between 0 and {MAX_NICE}")
     if model.relay_max_waiting_bytes < 1 or model.relay_mark_seconds <= 0:
         raise ConfigError("[model] relay_max_waiting_bytes must be at least 1 and "
                           "relay_mark_seconds above 0")
