@@ -868,8 +868,10 @@ of the trade's orders was never confirmed or an order's Detail cannot be read, f
 lingers at `cancelling_stop`) or
 `held` (asked outside the regular session: no closing order goes and the stop stays, fence
 `market-closed`). A stuck step wins over a working order. `sold_quantity` is what the close's
-own orders filled so far, without an earlier partial sale (scale-out); the position's `quantity` is what is left of it (bought less sold),
-so the whole close is their sum. `since` is when the stuck step's fence was set, `null` for
+own orders filled so far: a partial sale (scale-out) that ended before the close was asked is
+left out, one still working then is taken over by the close and counts. The position's `quantity`
+is what is left of it (bought less sold), so the whole close is their sum. `since` is when the
+stuck step's fence was set, `null` for
 `cancelling_stop` and `selling`. While the close works the position's `stop` may read `missing`:
 the close released it on purpose. A close that filled completely removes the position; its trade
 is then in `trades_today`.

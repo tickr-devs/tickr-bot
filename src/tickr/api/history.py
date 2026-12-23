@@ -476,7 +476,7 @@ def close_of(trade: TradeRow, orders: Sequence[OrderRow],
     then a closing order working, then a close asked whose stop is still being cancelled (the
     exit path sends the close only once the stop is gone); None while no close is asked or
     stuck. `fences` maps each fence name to when it was set; `scale_outs` names the exit orders
-    that were partial sales of the trade: neither a close nor part of what a close sold."""
+    that were partial sales of the trade and no part of its close (`_scale_outs`)."""
     exits = [o for o in orders if o.leg is Leg.EXIT and o.client_order_id not in scale_outs]
     sold = sum((o.filled_quantity for o in exits), Decimal(0))
     for fence, step in ((Fence.EXIT_REFUSED, api.CloseStep.REFUSED),
@@ -498,6 +498,21 @@ def close_of(trade: TradeRow, orders: Sequence[OrderRow],
     if trade.exit_requested is not None:
         return api.PositionCloseV1(trade.symbol, api.CloseStep.CANCELLING_STOP, sold, None)
     return None
+
+
+def _scale_outs(store: Store, trade: TradeRow) -> set[str]:
+    """The partial sales of `trade` that are no part of its close: one that ended before a close
+    was asked (its `reduce-done` row says what it sold), or works while none is. A sale still
+    working when a close is asked is taken over by it (`Engine._exit_step`) and counts."""
+    if trade.reduce_state is None:
+        return set()
+    working = trade.reduce_state is ReduceState.SENT and trade.exit_requested is None
+    ended = any("sold" in r.body
+                for r in store.journal(f"reduce-{ReduceState.DONE}", trade.trade_id))
+    if not working and not ended:
+        return set()
+    return {r.body["client_order_id"]
+            for r in store.journal(f"reduce-{ReduceState.SENT}", trade.trade_id)}
 
 
 class History:
@@ -556,11 +571,7 @@ class History:
             for trade in trades:
                 orders = [order_from_row(r) for r in store.query(
                     "SELECT * FROM orders WHERE trade_id = ? ORDER BY rowid", (trade.trade_id,))]
-                # Only a trade that asked for a partial sale has rows of one to look for.
-                scale_outs = () if trade.reduce_state is None else {
-                    r.body["client_order_id"]
-                    for r in store.journal(f"reduce-{ReduceState.SENT}", trade.trade_id)}
-                close = close_of(trade, orders, fences, scale_outs)
+                close = close_of(trade, orders, fences, _scale_outs(store, trade))
                 if close is not None:
                     found.append(close)
             return tuple(found)
