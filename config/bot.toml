@@ -120,26 +120,6 @@ max_weekly_loss_usd = 0
 # streak; a losing exit that was not a stop fill leaves it as it is. Blocks new entries only, never exits or
 # protection. 0 = off, as shipped: the owner has not decided the number yet; read by safety and the status.
 stop_out_streak_limit = 0
-# Tradability check before an entry (backlog T8): true = for an entry every other check admitted, the bot asks the
-# broker whether the symbol may be opened now and refuses the entry when it is halted (INSTRUMENT_HALTED), close only
-# (INSTRUMENT_CLOSE_ONLY), denied (INSTRUMENT_DENIED) or not tradable (INSTRUMENT_NOT_TRADABLE), and when the answer is
-# missing, unknown or unreadable (TRADABILITY_UNKNOWN); exits are never checked. The broker adapter reads its broker's
-# own words into those states (broker/webull/adapter.py: two reads per admitted entry, counted in the request budget check,
-# TRADABILITY_BUDGET_UNAVAILABLE when they do not fit). false = off. Off until `tickr probe-tradability`
-# (docs/manual-trade.md) has checked the adapter's status lists against what the broker shows; read by safety and
-# runtime.entries.
-tradability_check_enabled = false
-# Price collar on an entry (backlog T10): an entry whose final limit price is further than this ratio from the close
-# of the last completed M1 bar, |limit - close| / close, is refused (PRICE_COLLAR_BREACH). 0 = off. Shipped off: no
-# measured number yet; the owner picks one from `python -m tickr.research collar` over captured days (docs/research.md).
-# While either side is on, an entry needs both references, the bar and the previous quote (PRICE_COLLAR_UNKNOWN
-# otherwise), and the refusal records both distances. Blocks entries only, never an exit or a stop; read by safety.
-entry_collar_bar_ratio = 0
-# Price collar, the quote side: refused when the final limit price is further than this ratio from the ask of the
-# stream quote before the current one, |limit - previous ask| / previous ask; that quote may be no older than
-# max_quote_age_seconds (PRICE_COLLAR_UNKNOWN otherwise). 0 = off, shipped off like the bar side (no measured number
-# yet); read by safety.
-entry_collar_quote_ratio = 0
 
 [session]
 # Market time zone for all session times; read by the calendar and the scheduler.
