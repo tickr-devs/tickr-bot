@@ -12,7 +12,7 @@ from tickr.api.contract import parse_time
 
 from .live_call import over_live
 from .test_devicelist import MAC, PHONE, sign_in
-from .test_remote import remote
+from .test_remote import NOW, paired, remote
 from .test_server import doc
 from .test_session import alerts, serve, settings  # noqa: F401 - pytest fixtures
 
@@ -52,9 +52,14 @@ def test_bad_requests_and_an_unreadable_file_are_refused(settings, serve):  # no
     assert settings.onboarding_path.read_text("utf-8") == "{not json"  # never rewritten
 
 
-def test_a_caller_without_an_account_has_no_marks(settings, serve):  # noqa: F811
-    server = serve(settings)
-    assert remote(server, "GET", ONBOARDING)[0].status in (401, 409)
+def test_a_caller_without_a_tickr_bot_account_has_no_marks(settings, serve):  # noqa: F811
+    server = serve(settings, now=NOW)
+    assert remote(server, "GET", ONBOARDING)[0].status == 401  # no token: refused first
+    token = paired(server, settings)  # a paired device: no tickr.bot account
+    for method, path, body in (("GET", ONBOARDING, None), ("POST", SEEN, {})):
+        resp, payload = over_live(server, method, path, token, body=body)
+        assert resp.status == 409, payload
+    assert not settings.onboarding_path.exists()
 
 
 def test_each_account_reads_only_its_own_mark(tmp_path):
@@ -66,6 +71,9 @@ def test_each_account_reads_only_its_own_mark(tmp_path):
     path = tmp_path / "onboarding.json"
     path.write_text(onboarding.render(marks), "utf-8")
     assert onboarding.load(path) == marks
+    path.write_bytes(b"\xff")
+    with pytest.raises(onboarding.OnboardingFileError):
+        onboarding.load(path)
     for bad in ('{"tour_seen_at": {"dana": 1}}', '{"tour_seen_at": {"dana": "yesterday"}}',
                 '{"other": {}}', "[]"):
         path.write_text(bad, "utf-8")

@@ -32,6 +32,8 @@ def load(path: Path) -> dict[str, datetime]:
         text = path.read_text("utf-8")
     except FileNotFoundError:
         return {}
+    except UnicodeDecodeError as exc:
+        raise OnboardingFileError("not UTF-8") from exc
     try:
         data = json.loads(text)
     except ValueError as exc:

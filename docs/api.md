@@ -394,8 +394,9 @@ opens the socket with its session cookie, which the browser sends by itself; no 
 bearer token. It may read and watch only `[api] web_read_routes`, and its writes are `POST
 /web/session/active` (204), sent when the owner opens the page, comes back to it or signs in,
 never on its own: it moves the session's idle end; and, while `/devices` is among its reads,
-`DELETE /devices` (signing the account's other devices out only gives access up). Every other
-request is a 404 reply. A browser
+`DELETE /devices` (signing the account's other devices out only gives access up); and, while
+`/account/onboarding` is among its reads, `POST /account/onboarding/tour-seen` (a display mark,
+no access). Every other request is a 404 reply. A browser
 does not tell its page why an upgrade was refused, so a refused session, an unavailable check and
 a spent failure budget accept the upgrade and close it at once: 4401 (sign in), 4503 and 4429 (try
 later). The page's sockets count against the same caps as the apps', but never keep an app out: with

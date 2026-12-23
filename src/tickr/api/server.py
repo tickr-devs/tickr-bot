@@ -205,6 +205,10 @@ SESSION_ROUTE = "/session"
 # GET: the account's signed-in devices (devices-v1, api/devicelist.py); DELETE ?id=<row id>
 # signs one out, DELETE ?others=1 every one but the caller. Off unless [api] devices_enabled.
 DEVICES_ROUTE = "/devices"
+# GET: the caller's account's onboarding marks (onboarding-v1, api/onboarding.py); POST
+# .../tour-seen sets the tour's once. A caller without a tickr.bot account gets 409.
+ONBOARDING_ROUTE = "/account/onboarding"
+TOUR_SEEN_ROUTE = "/account/onboarding/tour-seen"
 # On the remote port only: POST with a signed-in device's refresh token buys a new token pair.
 REFRESH_ROUTE = "/session/refresh"
 # POST on the remote port: a one-use live-on challenge for a signed-in device with a step-up key.
@@ -214,10 +218,6 @@ BODY_CREDENTIAL_ROUTES = (PAIR_ROUTE, SESSION_ROUTE, REFRESH_ROUTE)
 # Read-only GET routes a browser session may be given on its live socket (`[api] web_read_routes`
 # names a subset).
 # Commands, Live, settings, push and step-up routes are never here: a cookie cannot reach them.
-# GET: the caller's account's onboarding marks (onboarding-v1, api/onboarding.py); POST
-# .../tour-seen sets the tour's once. A caller without a tickr.bot account gets 409.
-ONBOARDING_ROUTE = "/account/onboarding"
-TOUR_SEEN_ROUTE = "/account/onboarding/tour-seen"
 WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/events", "/alerts",
                 DEVICES_ROUTE, ONBOARDING_ROUTE)
 # Fewest random bytes in a token or pairing code: 128 bits, the usual floor for a bearer secret.
