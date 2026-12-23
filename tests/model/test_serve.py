@@ -160,12 +160,14 @@ def test_two_bundles_of_two_session_policies_refuse(monkeypatch):
         serve.build(CFG, CALENDAR, CALENDAR.day(TODAY), None, None, None, frozenset)
 
 
-def test_the_tick_folder_is_emptied(tmp_path):
-    cfg = dataclasses.replace(BASE, root=tmp_path)
-    folder = tmp_path / cfg.run.data_dir / cfg.model.live_tick_dir
+def test_only_the_models_own_tick_folder_is_emptied(tmp_path):
+    cfg = with_model(dataclasses.replace(BASE, root=tmp_path), live_tick_dir="models")
+    shared = tmp_path / cfg.run.data_dir / "models"  # a name that another folder has
+    (shared / "l1-2026-12-01a").mkdir(parents=True)
+    folder = shared / serve.TICK_FOLDER
     (folder / "2026-11-16").mkdir(parents=True)
     assert serve._tick_dir(cfg) == folder and not folder.exists()
-    assert (tmp_path / cfg.run.data_dir).exists()
+    assert (shared / "l1-2026-12-01a").is_dir()
 
 
 def test_a_held_symbol_that_is_no_candidate_gets_the_exit_heads_alone():
