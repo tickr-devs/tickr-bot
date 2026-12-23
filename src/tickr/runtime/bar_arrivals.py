@@ -5,14 +5,14 @@ bars slot (`model.stream.GapBarSink`): every `AM` message with the wall-clock in
 received, and every connection drop. The account's data plan allows one stream connection, so
 `tickr probe-feed-arrival` cannot run beside the bot; this records on the bot's own connection.
 The file is in that probe's capture format (`tickr.model.arrival`), one per run and New York day
-under `[massive] arrival_dir`, so `tickr report-feed-arrival` and `tickr compare-stream-day` read it
-as they read the probe's.
+under `[massive] arrival_dir`, so `tickr report-feed-arrival` reads it as it reads the probe's.
 
 A training row may only use a bar the live bot had in hand at the decision; this is the record
 that says when that was. Nothing reads it while the bot runs and no decision depends on it.
 
 The stream's bar lane only appends to a list; a thread of its own writes the list to the file
-every `[massive] arrival_flush_seconds`. A failure (a full disk, a file that cannot be opened) is
+and flushes it every `[massive] arrival_flush_seconds`, so a killed bot loses at most the bars of
+that long. A failure (a full disk, a file that cannot be opened) is
 handed to `on_error` once and ends the recording for the run: it never reaches the lane, the
 bars, the lists or the loop. Every record carries the wall clock as both of the format's clocks,
 because the shared stream gives its receipts and drops on the wall clock."""
@@ -108,6 +108,8 @@ class BarArrivals:
             try:
                 for at_ns, kind, fields in records:
                     self._open(at_ns).write(kind, {"w": at_ns, **fields}, mono=at_ns)
+                if records and self._capture is not None:
+                    self._capture.flush()
             except Exception as exc:  # noqa: BLE001 - the recording fails alone (module text)
                 self._fail(exc)
 
