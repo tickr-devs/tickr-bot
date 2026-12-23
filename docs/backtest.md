@@ -19,8 +19,9 @@ python -m tickr.backtest run --out data/backtest --results out/backtest \
 `fetch-all` = `fetch-universe`, `fetch-daily`, `select`, `fetch-minutes` (each also runs alone).
 Every fetch step is resumable: finished files are skipped, so rerun the same command after an
 interruption. All reads go to Massive REST (`backtest/massive.py`), never to the broker. A read
-that gets no answer, an HTTP 429 or a 5xx is sent again after `read_failure_wait_seconds`,
-up to `read_failures_in_a_row` failures of the same read (reads only); then the step refuses and
+that gets no answer or a 5xx is sent again after `read_failure_wait_seconds`, one refused with
+HTTP 429 after a minute ("Request limit" under Nightly, the same for every fetch step), up to
+`read_failures_in_a_row` failures of the same read (reads only); then the step refuses and
 a rerun resumes. The first response of each kind and every failed one are kept in `<out>/raw/`.
 
 1. **Universe** (`universe.jsonl`): Massive's active tickers (`/v3/reference/tickers`, paged by
@@ -90,8 +91,13 @@ gap is caught up without a hand-run fetch. A step adds only what its sessions br
    before it) that the symbol's minute file holds no bar for, merged into that file.
 4. Pool days older than the window are dropped, with the minute bars no pool day needs any more.
 
-A step is built in `staging/` (minute and daily files hard-linked from `current/`, every file
-it changes written under a new name, so `current/` is never modified), then swapped in.
+What a step reads goes to `step/` first. A night that ends early (the vendor's request limit, no
+answer, its time) leaves it there with `step.json`, which names the step's sessions, and the next
+night goes on with that step and reads only the rest. It is removed when the disk is short or the
+data itself was refused.
+
+A step is then built in `staging/` (minute and daily files hard-linked from `current/`, every
+file it changes written under a new name, so `current/` is never modified), then swapped in.
 `raw/` stays outside. Without `current/` it starts from `--seed` (a `fetch-all` folder) or,
 without that folder, by itself: today's universe and the newest `nightly_start_sessions`
 sessions, added in the same steps. The folder then grows to the window night by night.
@@ -100,12 +106,21 @@ A folder further behind than the window skips the sessions the window would drop
 Refused, with the cause in `nightly.json`: during the bot's trading day (pre-market open to
 extended close), and when `nightly_start_sessions` or `nightly_min_free_disk_mb` does not fit
 `[api] lab_replay_sessions` or `[runtime] min_free_disk_mb` of `bot.toml`. Checked before every read: the free disk (`nightly_min_free_disk_mb`; the
-unfinished step's space is given back) and the time (the next session's pre-market open minus
+unfinished step's space is given back, its reads included) and the time (the next session's pre-market open minus
 `nightly_stop_minutes_before_open`, so the job never shares the CPU with the trading day). A
 night that runs out of time after a finished step is no failure: `nightly.json` then says the
 day its data ends. GET /jobs shows the last outcome. The universe is the one the folder started
 with: a new listing enters the pool only after `current/` is removed or replaced by a new
 `fetch-all`.
+
+Request limit: Massive answers HTTP 429 when a key without a paid stocks plan sends more than 5
+requests a minute (paid plans have no limit). Every fetch step then waits a minute, sends the
+refused read again and, for the rest of the run, waits after each read as long as its requests take
+at `limited_reads_per_minute`; without a 429 it never pauses. A read of more requests than the limit
+(the daily bars of many sessions) runs into it, waits the minute out and goes on: a repeat that got
+further than its first request starts the count of failures over. Minute bars are read one symbol per read, so a repeat costs one request. At 5 a
+minute a step of about 1,000 symbols takes over three hours, so the first nights of a new folder
+may add one step each.
 
 ## How a pool day is replayed
 

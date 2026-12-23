@@ -7,7 +7,8 @@ under a generation of its own and names that generation in the key state. The ch
 pending, with entries closed, until a restarted bot has shown that it runs the new key. A
 removal goes the same way, to no key at all; only then are stored keys deleted.
 
-Not wired: no process runs this.
+`broker/keyprocess.py` runs it for an environment that names a `credential_state_file`; none
+does yet.
 """
 
 from __future__ import annotations
@@ -138,18 +139,25 @@ class KeyWorker:
             if grant.mode is RemoveMode.NOW:
                 self._state.clear()
 
-    def advance_removal(self, flat: Callable[[], bool]) -> None:
+    def advance_removal(self, flat: Callable[[int], bool]) -> None:
         """Take the key out of the key state once its removal is due; the worker's own loop calls
-        this. `flat` asks the broker and is called only after entries have closed: True means no
-        position, no working order and no order whose outcome is unknown. A removal at once that
+        this. `flat` is given the change's number and called only after entries have closed: True
+        means that the broker, read after this change began, showed no position and no working
+        order, and that no order's outcome is unknown. A removal at once that
         a crash interrupted is finished without asking."""
         with self._lock:
             record = self._state.read()
             if record.generation == 0:
                 return
             if record.pending == BrokerChangeKind.REMOVE_NOW or (
-                    record.pending == BrokerChangeKind.REMOVE_WHEN_FLAT and flat()):
+                    record.pending == BrokerChangeKind.REMOVE_WHEN_FLAT and flat(record.issued)):
                 self._state.clear()
+
+    def show(self, committed: Callable[[int], None]) -> None:
+        """Call `committed` with the committed generation (0: none) while no request is changing
+        it, so what it does is never overtaken by an account choice halfway."""
+        with self._lock:
+            committed(self._state.read().generation)
 
     def adopted(self, generation: int) -> bool:
         """End the pending change once a bot runs on `generation` (0: it runs without a key) and
