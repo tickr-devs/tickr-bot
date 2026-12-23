@@ -15,8 +15,9 @@ Nothing here refuses a send: the trading gate reads the key state itself. A repo
 that cannot be written leaves the change pending, with entries closed; it is journaled once per
 stretch of failures and tried again on the next pass.
 
-The watchdog holds the key too, and only ever reads with it: it ends when the key handed over is
-another one than its own (`key_moved`), and Docker starts it again with that one.
+The watchdog holds the key too, and only ever reads with it. It follows the bot
+(`Sentinel.broker_key`): it ends when the key handed over is another one than its own (`key_moved`)
+and nothing is held on its own, and Docker starts it again with that one.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tickr.broker import keyhandover, keyreport
@@ -66,6 +67,14 @@ def key_moved(config: Config) -> bool:
     a start would not get further."""
     return bool(config.environment.credential_state_file) \
         and handed_generation(config) not in (None, running_generation(config))
+
+
+def bot_generation(config: Config, now: datetime) -> int | None:
+    """The generation of the key the bot reported last, however long ago: a bot that is down left
+    its positions on that key's account. None: no report since the server started."""
+    report = keyreport.read(Path(config.broker_keys.report_dir), config.environment_name, now,
+                            timedelta.max)
+    return None if report is None else report.generation
 
 
 def no_key(config: Config) -> bool:

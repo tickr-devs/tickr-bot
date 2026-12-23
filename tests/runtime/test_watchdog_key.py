@@ -5,16 +5,20 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 
 from tickr import config as config_module
+from tickr.broker import keyreport
 from tickr.broker.enrollment import Candidate
 from tickr.broker.keyhandover import Handover, Names
 from tickr.broker.keystate import KeyState
 from tickr.broker.keystore import StoredKey
 from tickr.runtime import __main__ as runtime_main
 from tickr.runtime import key_change, watchdog
+from tickr.store import Store
 
 from .test_watchdog import (
     FIRST,
@@ -36,10 +40,13 @@ def cfg(config_path, tmp_path, monkeypatch):
     shipped = config_module.load(config_path)
     folder = tmp_path / "handover"
     folder.mkdir(mode=0o750)
+    report = tmp_path / "report"
+    report.mkdir()
     name = shipped.environment_name
     env = replace(shipped.environment, credential_state_file=STATE)
     cfg = replace(shipped, environments={**shipped.environments, name: env},
-                  broker_keys=replace(shipped.broker_keys, handover_dir=str(folder)))
+                  broker_keys=replace(shipped.broker_keys, handover_dir=str(folder),
+                                      report_dir=str(report)))
     monkeypatch.setattr(runtime_main.config_module, "load", lambda _path: cfg)
     (cfg.root / cfg.run.data_dir).mkdir(parents=True, exist_ok=True)
     KeyState(cfg.root / cfg.run.data_dir / STATE, name).create()
@@ -108,10 +115,104 @@ def test_the_watchdog_ends_cleanly_on_another_key(cfg, config_path, handover, mo
         watchdog.KEY_MOVED, watchdog.UNCLEAN_END, watchdog.ALERT)]
 
 
-def _checks(cfg, tmp_path):
-    def refuse():
-        raise RuntimeError("no key")
-    guard, recorder = make(cfg, Clock(FIRST), refuse, tmp_path)
+def _stopped(lines) -> list[str]:
+    return [x["record"] for x in lines if x["record"] in (watchdog.KEY_MOVED, watchdog.ALERT)]
+
+
+def test_a_start_that_did_not_load_the_key_ends_once_then_alerts_and_stays(
+        cfg, config_path, handover, monkeypatch, capsys):
+    _started_with(monkeypatch, cfg, 0)
+    _give(handover, 3)
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert _stopped(lines) == [watchdog.KEY_MOVED]
+    sleeps = []
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys, on_sleep=sleeps.append)
+    assert _stopped(lines) == [watchdog.ALERT] and len(sleeps) > 1  # it keeps running
+    (alert,) = [x for x in lines if x["record"] == watchdog.ALERT]
+    assert alert["kind"] == "watchdog-cannot-check"
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert _stopped(lines) == []  # alerted already
+    # A later key is another one: it ends for that.
+    _give(handover, 4)
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert _stopped(lines) == [watchdog.KEY_MOVED]
+
+
+def test_a_state_file_that_cannot_be_written_never_makes_a_loop(cfg, config_path, handover,
+                                                                monkeypatch, capsys):
+    _started_with(monkeypatch, cfg, 2)
+    _give(handover, 3)
+    (cfg.root / cfg.run.data_dir / cfg.runtime.watchdog_state_file).mkdir()
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert watchdog.KEY_MOVED not in _stopped(lines)
+    assert watchdog.ALERT in _stopped(lines)
+
+
+def _live_order(database) -> None:
+    store = Store.open(database, busy_timeout_seconds=Decimal(5))
+    store._db.execute("UPDATE trades SET state = 'closed'")
+    store._db.execute(
+        "INSERT INTO orders (client_order_id, trade_id, leg, symbol, side, order_type, quantity,"
+        " limit_price, send_state, updated_at) VALUES ('o1', 't1', 'exit', 'ABCD', 'SELL',"
+        " 'LIMIT', '10', '9.9', 'unknown', '2026-11-16T15:00:00+00:00')")
+    store.close()
+
+
+def test_it_keeps_its_key_while_the_bot_holds_something_on_it(cfg, config_path, handover,
+                                                             monkeypatch, capsys):
+    _started_with(monkeypatch, cfg, 2)
+    _give(handover, 3)
+    database, _ = data_paths(cfg)
+    _open_trade(database)
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert watchdog.KEY_MOVED not in _stopped(lines)
+    _live_order(database)  # the trade is closed, an exit's outcome is unknown
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert watchdog.KEY_MOVED not in _stopped(lines)
+    # Taken out, the key stays in no process.
+    handover.withdraw()
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert _stopped(lines)[-1] == watchdog.KEY_MOVED
+
+
+def test_an_unreadable_database_keeps_the_key(cfg, config_path, handover, monkeypatch, capsys):
+    _started_with(monkeypatch, cfg, 2)
+    _give(handover, 3)
+    data_paths(cfg)[0].write_bytes(b"not a database" * 100)
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert watchdog.KEY_MOVED not in _stopped(lines)
+
+
+class _FlatAccount:
+    def positions(self):
+        return []
+
+    def open_orders(self):
+        return []
+
+
+@pytest.mark.parametrize(("bot", "trade", "alarm"), [
+    (3, False, False), (3, True, False), (2, True, True), (2, False, True),
+    (None, True, True), (None, False, False)])
+def test_a_flat_account_counts_only_when_the_bot_ran_with_the_same_key(
+        cfg, tmp_path, monkeypatch, bot, trade, alarm):
+    _started_with(monkeypatch, cfg, 3)
+    if bot is not None:  # hours ago: the bot may be down since
+        keyreport.write(tmp_path / "report", keyreport.KeyReport(
+            cfg.environment_name, bot, True, 3, False, FIRST - timedelta(hours=5)))
+    if trade:
+        _open_trade(data_paths(cfg)[0])
+    recorder, (check,) = _checks(cfg, tmp_path, _FlatAccount)
+    assert check["broker_read"] is not alarm
+    assert [("watchdog-cannot-check" in s) for s in recorder.shown] == [True] * alarm
+
+
+def _no_broker():
+    raise RuntimeError("no key")
+
+
+def _checks(cfg, tmp_path, connect=_no_broker):
+    guard, recorder = make(cfg, Clock(FIRST), connect, tmp_path)
     guard.broker_check(FIRST)
     return recorder, [r for r in records(tmp_path / "watchdog.jsonl")
                       if r["record"] == watchdog.CHECK]
