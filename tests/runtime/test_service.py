@@ -554,7 +554,8 @@ def test_cli_run_stops_on_sigterm(tmp_path, monkeypatch):
     market = FakeMarketData()
     started = []
     monkeypatch.setattr(cli, "RUN_ADAPTERS", lambda cfg, on_error, on_token: cli.RunAdapters(
-        broker, market, lambda: started.append("start"), lambda: started.append("stop")))
+        broker, market, lambda: started.append("start"), lambda: started.append("stop"),
+        live_fence=SimpleNamespace(begin=lambda: started.append("fence"))))
     monkeypatch.setattr(cli, "NOW", lambda: MONDAY_11)
     sleeps = [0]
 
@@ -567,7 +568,7 @@ def test_cli_run_stops_on_sigterm(tmp_path, monkeypatch):
     previous = signal.getsignal(signal.SIGTERM)
     assert cli.main(["--config", str(bot_toml), "run"]) == 0
     assert signal.getsignal(signal.SIGTERM) == previous
-    assert started == ["start", "stop"]
+    assert started == ["start", "fence", "stop"]
     cfg = config.load(bot_toml)
     paths = service.ServicePaths.from_config(cfg)
     assert api.read_status(paths.status).bot_state is api.BotState.STOPPED

@@ -452,6 +452,16 @@ def test_the_stop_listing_polls_are_not_negative(tmp_path):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize(("key", "value"), [
+    ("store_file", '"../live.sqlite3"'), ("record_keep_days", "0"),
+    ("holding_max_age_seconds", "0"), ("absent_after_request_times", "0")])
+def test_each_live_switch_value_has_its_own_refusal(tmp_path, key, value):
+    text, changed = re.subn(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
+    assert changed == 1
+    with pytest.raises(config.ConfigError, match=rf"\[live\] {key} must be"):
+        config.load(_copy(tmp_path, text))
+
+
 def test_the_regular_trail_needs_a_broker_that_replaces_stops(tmp_path):
     text = re.sub(r"(?m)^replaces_stops = \S+", "replaces_stops = false",
                   re.sub(r"(?m)^regular_stop_trails = \S+", "regular_stop_trails = true",

@@ -84,6 +84,7 @@ from tickr.settings_version import CONFLICT, SettingsVersion, SettingsVersionRef
 from tickr.store import SettingsVersionConflict
 
 if TYPE_CHECKING:
+    from tickr.live.fence import LiveFence
     from tickr.observers.runner import ObserverSet
     from tickr.runtime.chart_live import ChartLiveFile
     from tickr.runtime.evaluation import Evaluator
@@ -263,8 +264,10 @@ class Service:
                  chart_file: ChartLiveFile | None = None,
                  disk_free: DiskFree = disk_free,
                  protection: LiveProtection | None = None,
-                 trade_events: TradeEventWakes | None = None) -> None:
+                 trade_events: TradeEventWakes | None = None,
+                 live_fence: LiveFence | None = None) -> None:
         self.engine = engine
+        self.live_fence = live_fence  # None: this environment has no Live switch
         # The account's trade events waking Detail reads (`[orders] trade_event_wakes`), run
         # by `run` on their own thread; None: polling alone.
         self.trade_events = trade_events
@@ -761,6 +764,8 @@ class Service:
         if isinstance(found, Adoption):
             with store.transaction():  # journaled before admission uses it
                 store.append(PROTECTION_ADOPTED, found.journal_body(), run_id=self.engine.run_id)
+            if self.live_fence is not None:
+                self.live_fence.config = self.protection.config
             if self.evaluator is not None:
                 version = self._adopted_version(self.evaluator.desk.versions)
                 self.evaluator.desk.adopt(self.protection.risk, version)
@@ -1512,6 +1517,8 @@ class Service:
         orders = self.config.orders
         self.write_status()
         self.write_run_facts()
+        if self.live_fence is not None:
+            self.live_fence.begin()
         self.engine.recover()
         # A working entry is never resumed after a restart: its decision is stale and nothing
         # watched it while the bot was down. Cancelled now; a fill that races the cancel is

@@ -8,7 +8,8 @@ operation version (a stop is placed, amended more than once and cancelled under 
 same operation is never admitted twice: a redelivery gets `AlreadyAdmitted`, and its outcome is
 read from the broker, never sent again.
 
-In winding_down only reducing operations on the bot's own holdings are admitted, and their sell
+In winding_down, and in off once Live has been on (a fill that arrived late), only reducing
+operations on the bot's own holdings are admitted, and their sell
 quantities are reserved together: working stops, working closes and every admitted sell whose
 outcome is not resolved, against the freshly reconciled bot-owned quantity.
 """
@@ -45,11 +46,12 @@ class AdmissionState(StrEnum):
 class Refusal(StrEnum):
     """Why a send was not admitted: one recorded cause each."""
 
-    LIVE_OFF = "live_off"  # the switch is off: nothing is sent for this environment
+    LIVE_OFF = "live_off"  # the switch is off: no opening send, and none at all before Live was on
     ENTRIES_STOPPED = "entries_stopped"  # winding_down: opening sends are refused
     # Another owner, account or key than Live was turned on for. A changed money limit or
     # authorization is `entries_stopped`.
     AUTHORITY_CHANGED = "authority_changed"
+    UNKNOWN_AUTHORITY = "authority_unknown"  # not known which broker key this process runs
     OLD_SENDER = "old_sender"  # this process's epoch is not the current one
     UNKNOWN_HOLDING = "exposure_unknown"  # no fresh reconciliation to size a reducing send
     OVER_HOLDING = "over_reconciled_quantity"  # the sells would exceed the bot-owned balance
@@ -117,7 +119,7 @@ def admit(store: Store, op: Operation, authority: Authority, sender_epoch: int,
             # even when the send itself is then refused.
             Store.advance(db, authority.environment, State.WINDING_DOWN)
         state = Store.read_switch(db, authority.environment).state
-        if state is State.OFF:
+        if state is State.OFF and (opening(op) or switch.owner is None):
             refusal = Refusal.LIVE_OFF
         elif sender_epoch != switch.sender_epoch:
             refusal = Refusal.OLD_SENDER
@@ -126,7 +128,7 @@ def admit(store: Store, op: Operation, authority: Authority, sender_epoch: int,
             refusal = Refusal.AUTHORITY_CHANGED
         elif state is State.WINDING_DOWN and opening(op):
             refusal = Refusal.ENTRIES_STOPPED
-        elif state is State.WINDING_DOWN:
+        elif state is not State.ON:
             refusal = _reducing(db, op, holding, authority.environment, switch.account_digest)
         if refusal is None:
             db.execute("INSERT INTO admissions VALUES "
@@ -140,9 +142,42 @@ def admit(store: Store, op: Operation, authority: Authority, sender_epoch: int,
         raise NotAdmitted(refusal)
 
 
+@dataclass(frozen=True)
+class Placed:
+    """An order the bot placed under this fence, as its admission recorded it."""
+
+    role: Role
+    symbol: str
+    quantity: Decimal
+    next_version: int  # of the next amend or cancel of it
+
+
+def placed(store: Store, environment: str, client_order_id: str) -> Placed | None:
+    """What the fence knows of an order to be amended or cancelled; None: never placed here."""
+    with store.transaction() as db:
+        rows = db.execute("SELECT kind, role, symbol, quantity, op_version FROM admissions WHERE "
+                          "environment = ? AND client_order_id = ? ORDER BY op_version",
+                          (environment, client_order_id)).fetchall()
+    first = next((row for row in rows if row[0] == Kind.PLACE), None)
+    if first is None:
+        return None
+    return Placed(Role(first[1]), first[2], Decimal(first[3]), rows[-1][4] + 1)
+
+
+def unresolved_of(store: Store, environment: str, client_order_id: str,
+                  before: datetime) -> list[tuple[str, Kind]]:
+    """The operations on one order admitted before `before` whose outcome is not known yet."""
+    with store.transaction() as db:
+        rows = db.execute("SELECT op_id, kind, admitted_at FROM admissions WHERE environment = ? "
+                          "AND client_order_id = ? AND state = ?",
+                          (environment, client_order_id, AdmissionState.ADMITTED.value)).fetchall()
+    return [(op_id, Kind(kind)) for op_id, kind, at in rows
+            if datetime.fromisoformat(at) < before]
+
+
 def _reducing(db, op: Operation, holding: Holding | None, environment: str,
               account_digest: str) -> Refusal | None:
-    """Refuse a winding_down send that is not a bounded reduction of the bot's own holding."""
+    """Refuse a send outside `on` that is not a bounded reduction of the bot's own holding."""
     if holding is None or holding.symbol != op.symbol:
         return Refusal.UNKNOWN_HOLDING
     if op.role is Role.ENTRY:  # a cancel of the bot's own working entry, never of a stop

@@ -704,6 +704,17 @@ class OffsiteAlarmConfig:
 
 
 @dataclass(frozen=True)
+class LiveConfig:
+    """`[live]`: the owner's switch for an environment that requires owner authorization
+    (docs/live-control.md)."""
+
+    store_file: str
+    record_keep_days: int
+    holding_max_age_seconds: int
+    absent_after_request_times: int
+
+
+@dataclass(frozen=True)
 class BrokerKeysConfig:
     """`[broker_keys]`: broker keys entered on the site (docs/broker-keys.md): the credentials
     worker, and the folders the bot shares with it. An environment takes part when its
@@ -816,6 +827,7 @@ class Config:
     massive: MassiveConfig
     parity: ParityConfig
     broker_keys: BrokerKeysConfig
+    live: LiveConfig
     environments: dict[str, EnvironmentConfig]
     brokers: dict[str, BrokerProfileConfig]
     webull_connections: dict[str, WebullConnectionConfig]  # by environment name
@@ -865,6 +877,7 @@ _SECTIONS: dict[str, type] = {
     "massive": MassiveConfig,
     "parity": ParityConfig,
     "broker_keys": BrokerKeysConfig,
+    "live": LiveConfig,
 }
 
 
@@ -1535,6 +1548,11 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             raise ConfigError(f"[api] {key} must be above 0")
     if not api.quotes_file.strip():
         raise ConfigError("[api] quotes_file must name a file")
+    if not PLAIN_FILE.match(built["live"].store_file):
+        raise ConfigError("[live] store_file must be one plain file name in the data folder")
+    for key in ("record_keep_days", "holding_max_age_seconds", "absent_after_request_times"):
+        if getattr(built["live"], key) < 1:
+            raise ConfigError(f"[live] {key} must be at least 1")
     if not PLAIN_FILE.match(built["api"].settings_overrides_file):
         raise ConfigError("[api] settings_overrides_file must be one plain file name in the data "
                           "folder")
@@ -1783,6 +1801,17 @@ def _values_digest(values: Mapping[str, object]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def authorization_revision(config: Config, env: EnvironmentConfig) -> int:
+    """The revision of the owner authorization in place; 0 when there is none to read. Says
+    nothing of its validity (`trading_gate`)."""
+    try:
+        found = tomllib.loads((config.root / env.authorization_file).read_text("utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return 0
+    revision = found.get("revision")
+    return revision if type(revision) is int else 0
+
+
 # Fields of an owner authorization file, and those that bind it to a committed broker key.
 AUTHORIZATION_FIELDS = frozenset({"environment", "config_digest", "approved_on", "statement",
                                   "revision"})
@@ -1864,7 +1893,7 @@ def trading_gate(config: Config, *, protective: bool = False,
     `protective`: the send can only reduce or protect a position (a sell, a stop move, a
     cancel). The broker key state can close the gate during a session, and a position the bot
     holds then still needs its stop and its exit, so such a send needs only the key this process
-    was started with, not taken out by the owner (`_protective_key`). Everything else that
+    was started with, not taken out by the owner (`protective_key`). Everything else that
     closes the gate closes it for these sends too.
 
     `started_now`: the answer for a bot started now, asked by a process that runs no broker key
@@ -1879,7 +1908,7 @@ def trading_gate(config: Config, *, protective: bool = False,
         if isinstance(read, CredentialState):
             key = read.bound
         else:
-            running = _protective_key(config, env) if protective else None
+            running = protective_key(config, env) if protective else None
             if running is None:
                 return read
             key = {"generation": running}
@@ -1965,7 +1994,7 @@ def committed_key(config: Config, env: EnvironmentConfig) -> CredentialState | G
 REMOVED_NOW = "remove_now"  # the pending change that ends every use of the key at once
 
 
-def _protective_key(config: Config, env: EnvironmentConfig) -> int | None:
+def protective_key(config: Config, env: EnvironmentConfig) -> int | None:
     """The generation this process runs, if it may still protect positions although the key state
     keeps entries closed; None if not. Only the owner taking the key out ends it: no key
     connected, or its removal at once. A replacement under way, a restart still to come and a

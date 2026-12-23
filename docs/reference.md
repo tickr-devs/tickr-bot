@@ -77,6 +77,23 @@ cause. Each blocks that one entry only; the bot tries again at the next signal.
 | `STOP_BUDGET_UNAVAILABLE` | There is no request room left for the protective stops, so no entry is allowed. | Nothing. |
 | `ENGINE_REFUSED` | The checks passed but the trading engine refused to open the trade; its own text says why. | Read the recorded text. |
 
+### Live trading fence: `tickr.live.dispatch.Refusal`
+
+Only in an environment that needs your authorization: every order passes this fence last, right
+before it is sent. The order was not sent; stops already at the broker stay.
+
+| Code | What it means | You do |
+| --- | --- | --- |
+| `live_off` | Live trading is off, so no new position is opened. | Turn live trading on when you want to. |
+| `entries_stopped` | Live trading is being turned off, or a money limit, the broker key or the authorization changed: nothing new is opened, open positions are still protected and closed. | Confirm live trading again, or leave it. |
+| `authority_changed` | The broker account or key is not the one live trading was turned on for. | Close what is open on the old account in the broker's app; turn live trading on again. |
+| `authority_unknown` | The bot does not know which broker key it runs: the key's state does not read, and live trading was not turned on for this key. | Wait for the key change to finish; if it stays, connect the key again. |
+| `old_sender` | Another bot process took over; this one sends nothing more. | Restart the bot if only one runs. |
+| `exposure_unknown` | There is no broker read new enough to size a protecting or closing order. | Nothing; it reads again. |
+| `over_reconciled_quantity` | The sell would be more than the account holds. | Nothing; if it stays, compare the position in the broker's app. |
+| `not_a_staged_step` | A stop would have been cancelled outside an exit. | Report it. |
+| `not_a_bot_order` | The order to change is not one the bot placed. | Nothing. |
+
 ### Entry fences: `tickr.engine.core.Fence`
 
 A fence blocks all new entries until its condition is gone. It never blocks stops, cancels or exits.
