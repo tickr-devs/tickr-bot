@@ -47,7 +47,9 @@ class Refusal(StrEnum):
 
     LIVE_OFF = "live_off"  # the switch is off: nothing is sent for this environment
     ENTRIES_STOPPED = "entries_stopped"  # winding_down: opening sends are refused
-    AUTHORITY_CHANGED = "authority_changed"  # another key, account, authorization or money limit
+    # Another owner, account or key than Live was turned on for. A changed money limit or
+    # authorization is `entries_stopped`.
+    AUTHORITY_CHANGED = "authority_changed"
     OLD_SENDER = "old_sender"  # this process's epoch is not the current one
     UNKNOWN_HOLDING = "exposure_unknown"  # no fresh reconciliation to size a reducing send
     OVER_HOLDING = "over_reconciled_quantity"  # the sells would exceed the bot-owned balance

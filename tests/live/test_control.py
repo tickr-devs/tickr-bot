@@ -47,8 +47,8 @@ def live(tmp_path):
 
 def _arm(store, private, point, session, authority=AUTHORITY, now=NOW):
     intent = store.issue(authority, session, now, LIFETIME)
-    return store.commit_native(intent.intent_id, OWNER, point, _sign(private, intent.message()),
-                               authority, now, KEEP)
+    return store.commit_native(intent.intent_id, authority.owner, point,
+                               _sign(private, intent.message()), authority, now, KEEP)
 
 
 def test_a_verified_confirmation_turns_live_on_once(live):
@@ -184,8 +184,9 @@ def test_a_changed_money_limit_stops_opening_until_it_is_confirmed(live):
     dispatch.admit(store, _op("o2", Kind.PLACE, Role.ENTRY, 10), raised, epoch, None, NOW)
 
 
-@pytest.mark.parametrize("change", [{"account_digest": "c" * 64}, {"generation": 4}])
-def test_winding_down_never_arms_another_account_or_key(live, change):
+@pytest.mark.parametrize("change", [{"account_digest": "c" * 64}, {"generation": 4},
+                                    {"owner": "2"}])
+def test_winding_down_never_arms_another_owner_account_or_key(live, change):
     store, private, point, session = live
     _arm(store, private, point, session)
     issue = store.issue
@@ -193,6 +194,7 @@ def test_winding_down_never_arms_another_account_or_key(live, change):
         issue(AUTHORITY, session, NOW, LIFETIME)
     assert refused.value.cause is Cause.NOT_OFF
     store.off(ENV)
+    session = replace(session, account=change.get("owner", OWNER))
     with pytest.raises(LiveRefused) as refused:
         issue(replace(AUTHORITY, **change), session, NOW, LIFETIME)
     assert refused.value.cause is Cause.NOT_OFF
