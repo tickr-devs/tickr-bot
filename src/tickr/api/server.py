@@ -2641,11 +2641,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _refresh_token_live(self, presented: str) -> bool:
         """Whether `presented` is a device's current refresh token; False when the device list
-        cannot be read. The caller holds the pairing locks."""
+        cannot be read. A token that names a sign-in without being current signs nothing out from a
+        blocked address, but is a line in the log: a copy of a used token may exist. The caller
+        holds the pairing locks."""
         try:
-            return sessions.live_refresh(load_devices(self.server.settings), presented)
+            holder = sessions.refresh_holder(load_devices(self.server.settings), presented)
         except (OSError, devices.DeviceFileError):
             return False
+        if holder is None:
+            return False
+        name, current = holder
+        if not current:
+            sys.stderr.write(f"api: a refresh token of device {name!r} that is not its current one "
+                             "came from a blocked address; refused, the device stays signed in\n")
+        return current
 
     def _refresh_locked(self, presented: str) -> tuple[sessions.Issued | None, bool]:
         """`_refresh` under the pairing locks: the new pair and whether the device keeps a

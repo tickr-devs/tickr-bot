@@ -277,7 +277,7 @@ def test_a_malformed_refresh_body_is_a_bad_request(settings, serve, body):
     assert remote(serve(settings), "POST", "/session/refresh", body=body)[0].status == 400
 
 
-def test_failed_refreshes_count_against_the_pair_budget(settings, serve):
+def test_failed_refreshes_count_against_the_pair_budget(settings, serve, capsys):
     server = serve(replace(settings, pair_failures=2))
     token = doc(sign_in(server)[1])["refresh_token"]
     assert refresh(server, "nodot")[0].status == 401
@@ -287,7 +287,11 @@ def test_failed_refreshes_count_against_the_pair_budget(settings, serve):
     # used up is a guess like any other there: refused, and it signs nothing out.
     resp, payload = refresh(server, token)
     assert resp.status == 200, payload
+    capsys.readouterr()
     assert refresh(server, token)[0].status == 429
+    logged = capsys.readouterr().err
+    assert "that is not its current one came from a blocked address" in logged
+    assert token not in logged and token.partition(".")[2] not in logged
     assert remote(server, "GET", "/status",
                   token=doc(payload)["access_token"])[0].status == 404  # authorized; no status file
 
