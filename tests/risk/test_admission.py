@@ -36,22 +36,6 @@ def test_limits_come_from_config(lim):
     assert lim.max_quote_age_seconds == D(5)
     assert lim.max_clock_skew_seconds == D(1)
     assert lim.active_strategy == "price-action-v3"
-    assert lim.symbol_cooldown_minutes_after_loss == 30
-
-
-def test_cooldown_boundaries(lim):
-    #: one second before its end refused, exactly at its end admitted.
-    end = NOW - timedelta(minutes=30)
-    assert admit(inputs(symbol_last_loss_at=end + timedelta(seconds=1)), lim).cause \
-        is C.SYMBOL_COOLDOWN
-    assert admit(inputs(symbol_last_loss_at=end), lim).ok
-    assert admit(inputs(symbol_last_loss_at=end.astimezone(UTC)), lim).ok
-
-
-def test_cooldown_turned_off(lim):
-    just_lost = inputs(symbol_last_loss_at=NOW)
-    assert admit(just_lost, lim).cause is C.SYMBOL_COOLDOWN
-    assert admit(just_lost, replace(lim, symbol_cooldown_minutes_after_loss=None)).ok
 
 
 def test_there_are_seven_checks():
@@ -120,9 +104,6 @@ REFUSALS = [
     (C.OWN_ORDER_WORKING, lambda: inputs(own_working_orders=1)),
     (C.POSITION_LIMIT_REACHED, lambda: inputs(open_positions=1)),
     (C.COUNT_INVALID, lambda: inputs(working_entries=-1)),
-    (C.SYMBOL_COOLDOWN, lambda: inputs(symbol_last_loss_at=NOW - timedelta(minutes=29))),
-    (C.SYMBOL_COOLDOWN, lambda: inputs(symbol_last_loss_at=NOW + timedelta(seconds=1))),
-    (C.CLOCK_INVALID, lambda: inputs(symbol_last_loss_at=datetime(2026, 11, 16, 9, 45))),
     # 5
     (C.DECISION_NOT_ENTER, lambda: inputs(decision=decision(verdict=Verdict.WATCH))),
     (C.DECISION_NOT_ACTIVE, lambda: inputs(decision=decision(strategy="observer-x"))),
@@ -208,7 +189,7 @@ def _recorded(result) -> str:
 
 
 ISO_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}")
-TIMED = {C.SYMBOL_COOLDOWN: (True, True), C.AFTER_LAST_ENTRY: (True, False)}
+TIMED = {C.AFTER_LAST_ENTRY: (True, False)}
 
 
 @pytest.mark.parametrize(("cause", "make"), REFUSALS,
@@ -222,9 +203,6 @@ def test_the_api_reads_every_recorded_refusal(lim, cause, make):
     assert refusal.message and not ISO_TIME.search(refusal.message), refusal.message
     has_since, has_until = TIMED.get(cause, (False, False))
     assert (refusal.since is not None, refusal.until is not None) == (has_since, has_until)
-    if cause is C.SYMBOL_COOLDOWN:
-        assert refusal.until - refusal.since == timedelta(minutes=30)
-        assert refusal.message == "ABCD closed at a loss; no new entry in it during the cooldown"
 
 
 def test_the_api_reads_session_times_invalid(lim):
@@ -232,12 +210,6 @@ def test_the_api_reads_session_times_invalid(lim):
                                        flatten_minutes_before_close=15))
     refusal = refusal_of(_recorded(admit(inputs(), bad)))
     assert refusal.code is RefusalCode.SESSION_TIMES_INVALID and refusal.message
-
-
-def test_cooldown_times_are_read_exactly(lim):
-    lost = NOW - timedelta(minutes=29, seconds=1, microseconds=250000)
-    refusal = refusal_of(_recorded(admit(inputs(symbol_last_loss_at=lost), lim)))
-    assert (refusal.since, refusal.until) == (lost, lost + timedelta(minutes=30))
 
 
 def test_after_last_entry_time_is_read(lim):

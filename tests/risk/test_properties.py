@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -279,7 +279,6 @@ BREAKERS = [
     (C.OWN_POSITION_OPEN, lambda f: f.update(own_open_positions=1)),
     (C.OWN_ORDER_WORKING, lambda f: f.update(own_working_orders=2)),
     (C.POSITION_LIMIT_REACHED, lambda f: f.update(open_positions=LIM.max_open_positions)),
-    (C.SYMBOL_COOLDOWN, lambda f: f.update(symbol_last_loss_at=f["now"] - timedelta(minutes=5))),
     (C.DECISION_NOT_ENTER, lambda f: _d(f, verdict=Verdict.WATCH)),
     (C.DECISION_NOT_ACTIVE, lambda f: _d(f, strategy="someone-else")),
     (C.DECISION_INCOMPLETE, lambda f: _d(f, stop=None)),
@@ -394,7 +393,6 @@ FUZZ_FIELDS = {
     "own_open_positions": lambda rng, f: _odd_count(rng),
     "own_working_orders": lambda rng, f: _odd_count(rng),
     "open_positions": lambda rng, f: _odd_count(rng),
-    "symbol_last_loss_at": lambda rng, f: _odd_time(rng, NOW),
     "decision": lambda rng, f: replace(
         f["decision"], **{rng.choice(["entry_low", "entry_high", "stop", "quantity"]):
                           _odd_number(rng)},
@@ -459,28 +457,3 @@ def test_an_admitted_entry_stays_within_every_money_limit(seed):
         assert loss <= LIM.planned_loss_usd and loss <= room and room >= LIM.min_daily_room_usd
         assert quantity * limit <= LIM.position_notional_cap_usd
     assert admitted > CASES // 20
-
-
-# ---------------------------------------------------------------- cooldown boundary
-
-
-@pytest.mark.parametrize("seed", SEEDS)
-def test_cooldown_boundary_is_exact_at_any_loss_time(seed):
-    rng = random.Random(seed)
-    minutes = LIM.symbol_cooldown_minutes_after_loss
-    assert minutes is not None
-    off = replace(LIM, symbol_cooldown_minutes_after_loss=None)
-    for _ in range(CASES // 10):
-        loss_at = at(TODAY, 9, 30) + timedelta(seconds=rng.randint(0, 5 * 3600),
-                                               microseconds=rng.randint(0, 999_999))
-        if rng.random() < 0.5:
-            loss_at = loss_at.astimezone(UTC)
-        end = loss_at + timedelta(minutes=minutes)
-        for now, expected in ((end, None), (end - timedelta(seconds=1), C.SYMBOL_COOLDOWN),
-                              (end - timedelta(microseconds=1), C.SYMBOL_COOLDOWN)):
-            if not at(TODAY, 9, 30) <= now < at(TODAY, 15, 45):
-                continue
-            fields = build(now)
-            fields["symbol_last_loss_at"] = loss_at
-            assert run(fields).cause is expected, (loss_at, now)
-            assert admit(replace(inputs(), **fields), off).ok

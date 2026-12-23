@@ -172,24 +172,22 @@ def guard_entries(engine: Engine, config: Config, calendar: SessionCalendar | No
 
 
 def _closed_today_orders(engine: Engine, now: datetime,
-                         symbol: str | None = None) -> dict[str, tuple[datetime, list[OrderRow]]]:
-    """Trades closed today (New York date), optionally of one symbol: trade id -> (close
-    time, its orders)."""
+                         ) -> dict[str, tuple[datetime, list[OrderRow]]]:
+    """Trades closed today (New York date): trade id -> (close time, its orders)."""
     today = now.astimezone(NEW_YORK).date()
-    return _closed_orders(engine, today, today, symbol)
+    return _closed_orders(engine, today, today)
 
 
-def _closed_orders(engine: Engine, first: date, last: date, symbol: str | None = None,
+def _closed_orders(engine: Engine, first: date, last: date,
                    ) -> dict[str, tuple[datetime, list[OrderRow]]]:
-    """Trades closed on New York dates `first` to `last`, optionally of one symbol, in close
-    order: trade id -> (close time, its orders)."""
+    """Trades closed on New York dates `first` to `last`, in close order: trade id -> (close
+    time, its orders)."""
     low, high = close_window(first)[0], close_window(last)[1]
-    rows = engine.store.query("SELECT trade_id, symbol, closed_at FROM trades "
+    rows = engine.store.query("SELECT trade_id, closed_at FROM trades "
                               "WHERE closed_at >= ? AND closed_at < ? ORDER BY rowid",
                               (low, high))
-    kept = [row for row in rows
-            if first <= datetime.fromisoformat(row["closed_at"]).astimezone(NEW_YORK).date() <= last
-            and (symbol is None or row["symbol"] == symbol)]
+    kept = [row for row in rows if first
+            <= datetime.fromisoformat(row["closed_at"]).astimezone(NEW_YORK).date() <= last]
     kept.sort(key=lambda row: datetime.fromisoformat(row["closed_at"]))
     orders = orders_of(engine.store, [row["trade_id"] for row in kept])
     return {row["trade_id"]: (datetime.fromisoformat(row["closed_at"]),
@@ -272,22 +270,6 @@ def daily_loss_room(engine: Engine, config: Config, now: datetime) -> Decimal | 
         return None
     reserved = sum((t.reservation for t in engine.trades()), ZERO)
     return config.risk.max_daily_loss_usd - loss - reserved
-
-
-def last_loss_at(engine: Engine, symbol: str, now: datetime) -> datetime | None:
-    """Close time of the latest trade in `symbol` closed today (New York date) at a loss
-    after the broker's fees; a closed trade with fills whose prices or fees are unknown
-    counts as a loss (the stricter answer)."""
-    closed = _closed_today_orders(engine, now, symbol)
-    net = {t.trade_id: t.result_net_usd for t in closed_trades(
-        engine.store, closed_on=now.astimezone(NEW_YORK).date())}
-    closes = []
-    for trade_id, (at, orders) in closed.items():
-        if not _prices_known(orders):
-            closes.append(at)
-        elif trade_id in net and (net[trade_id] is None or net[trade_id] < 0):
-            closes.append(at)
-    return max(closes, default=None)
 
 
 def own_exposure(engine: Engine, symbol: str | None = None) -> tuple[int, int]:
@@ -455,7 +437,6 @@ class EntryDesk:
             own_working_orders=working,
             open_positions=slots_in_use(engine),
             working_entries=working_entries(engine),
-            symbol_last_loss_at=last_loss_at(engine, decision.symbol, now),
             decision=decision,
             limit_price=limit,
             stop_price=stop,
