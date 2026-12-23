@@ -1866,7 +1866,9 @@ Reads the database opened read-only and takes each order's symbol and leg from i
 started or stopped, entry sent, filled, order refused, stop placed or moved, exit requested,
 trade closed, fence set or cleared, command done or refused) and the fields that kind fills
 (`symbol`, `leg`, `quantity`, `price`, `stop_price`, `subject`, `cause`; the rest null). A
-fill is listed once, when the order filled in full. The `unprotected` fence every entry fill
+fill is listed once, when the order filled in full. A stop moved is a confirmed replace of the
+broker's stop, or a raise of the stop the bot watches itself outside the regular session: of
+those, one per trade and minute, the minute's last. The `unprotected` fence every entry fill
 sets until its stop is verified is not listed (the stop placed is). `events` is empty with
 `cause` when there is no database yet or it cannot be read.
 
