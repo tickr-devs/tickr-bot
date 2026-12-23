@@ -2602,8 +2602,8 @@ preconditions to every command.
   - `{"mode": "close_and_stop"}`: in one journal write the bot asks every open trade to exit
     through the flatten path (exit cause `operator-flatten`; the engine records each closing
     order before its one send and never resends it), turns entry-stop on (cause `operator
-    command <id>`, so no new trade opens while closing; it stays on after the stop, like the
-    emergency's) and journals the step `closing_positions`; then it cancels working entries.
+    command <id>`, so no new trade opens while closing; it stays on after the stop)
+    and journals the step `closing_positions`; then it cancels working entries.
     Refused with nothing changed when that flatten is refused (cause `flatten: <the flatten's
     cause>`). It runs in the bot, pass after pass, whatever the app does (closing the app or
     losing the connection changes nothing). Once no own trade is open: `positions_closed`,
