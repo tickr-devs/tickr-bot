@@ -244,7 +244,7 @@ def test_new_keys_are_usable_and_written_once(config, tmp_path, monkeypatch, cap
 
 def test_a_set_up_environment_is_never_set_up_again(config, state):
     before = state.read()
-    with pytest.raises(keyprocess.KeyStateRefused, match="already exists"):
+    with pytest.raises(ConfigError, match="set up already"):
         keyprocess.set_up(config, "paper")
     assert state.read() == before
     with pytest.raises(ConfigError, match="names no"):
@@ -261,15 +261,24 @@ def test_a_set_up_that_failed_can_be_run_again(config, state):
         keyprocess.set_up(config, "paper")
     assert not state_file.exists()
     store.mkdir()
+    state_file.write_text("left by another set-up")
+    with pytest.raises(keyprocess.KeyStateRefused, match="already exists"):
+        keyprocess.set_up(config, "paper")
+    assert list(store.iterdir()) == []
+    state_file.unlink()
     keyprocess.set_up(config, "paper")
     assert state.read().generation == 0
 
 
-def test_a_lost_state_is_not_made_again_beside_stored_keys(config, desk, site):
-    _enter(desk, site)
-    (config.root / "data" / "keys.json").unlink()
-    with pytest.raises(ConfigError, match="stored keys already"):
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_lost_state_is_not_made_again(config, desk, site, stored):
+    if stored:
+        _enter(desk, site)
+    state_file = config.root / "data" / "keys.json"
+    state_file.unlink()
+    with pytest.raises(ConfigError, match="set up already"):
         keyprocess.set_up(config, "paper")
+    assert not state_file.exists()
 
 
 @pytest.fixture
@@ -308,7 +317,12 @@ def _bad_grant_key(config, _monkeypatch):
     (config.root / "grant.pem").write_text("not a key")
 
 
-@pytest.mark.parametrize("broken", [_no_folder, _no_socket, _not_a_key, _bad_grant_key])
+def _binary_grant_key(config, _monkeypatch):
+    (config.root / "grant.pem").write_bytes(b"\x30\x82\xff")
+
+
+@pytest.mark.parametrize("broken", [_no_folder, _no_socket, _not_a_key, _bad_grant_key,
+                                    _binary_grant_key])
 def test_a_command_that_cannot_work_says_why_in_one_line(config, command, monkeypatch, capsys,
                                                          broken):
     broken(config, monkeypatch)

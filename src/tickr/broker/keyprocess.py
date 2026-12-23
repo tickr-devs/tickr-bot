@@ -136,6 +136,13 @@ def secret(name: str, length: int | None = None) -> bytes:
     return value
 
 
+def _grant_key(path: Path) -> signin.PublicKey:
+    try:
+        return signin.load_key(path.read_text("ascii"))
+    except UnicodeDecodeError:
+        raise signin.KeyFileError(f"{path.name} is not a PEM text file") from None
+
+
 def build(config: Config, validators: Callable[[str, Candidate], Validator],
           log: Callable[[str], None] = sys.stderr.write) -> list[tuple[KeyDesk, KeyServer]]:
     """A desk and its server for each environment that takes keys from the site."""
@@ -147,7 +154,7 @@ def build(config: Config, validators: Callable[[str, Candidate], Validator],
     opener = Opener(secret(keys.private_key_variable))
     data_key, digest_key = (secret(keys.data_key_variable, KEY_BYTES),
                             secret(keys.digest_key_variable, DIGEST_KEY_BYTES))
-    grant_key = signin.load_key((version.CODE_ROOT / keys.grant_key_file).read_text("ascii"))
+    grant_key = _grant_key(version.CODE_ROOT / keys.grant_key_file)
     return [_desk(config, name, opener, data_key, digest_key, grant_key, validators, log)
             for name in names]
 
@@ -215,12 +222,19 @@ def set_up(config: Config, environment: str) -> None:
     env = config.environments.get(environment)
     if env is None or not env.credential_state_file:
         raise ConfigError(f"[environments.{environment}] names no credential_state_file")
-    # The folder first: a set-up that failed here made nothing and can be run again.
+    # The folder says that the environment was set up, also when its state is lost and no key is
+    # stored; a set-up that fails leaves none and can be run again.
     folder = Path(config.broker_keys.store_dir) / environment
-    folder.mkdir(mode=STORE_FOLDER_MODE, exist_ok=True)
-    if any(folder.iterdir()):
-        raise ConfigError(f"{environment} has stored keys already")
-    KeyState(config.root / config.run.data_dir / env.credential_state_file, environment).create()
+    try:
+        folder.mkdir(mode=STORE_FOLDER_MODE)
+    except FileExistsError:
+        raise ConfigError(f"{environment} was set up already") from None
+    try:
+        KeyState(config.root / config.run.data_dir / env.credential_state_file,
+                 environment).create()
+    except BaseException:
+        folder.rmdir()
+        raise
 
 
 def main(argv: list[str] | None = None) -> int:
