@@ -1,0 +1,97 @@
+"""The histories fetched beside the model's closes (tickr.model.histories), with real threads."""
+
+from __future__ import annotations
+
+import threading
+import time
+from types import SimpleNamespace
+
+from tickr.model.errors import ModelRefused
+from tickr.model.histories import Histories
+
+WAIT = 30.0  # seconds a test waits before it fails
+
+
+class Rest:
+    """Fetches that end when the test lets them; `refuse`: symbols whose next one fails."""
+
+    def __init__(self):
+        self.sent, self.refuse = [], set()
+        self.open = threading.Event()
+        self.open.set()
+
+    def __call__(self, symbol):
+        self.sent.append(symbol)
+        assert self.open.wait(WAIT)
+        if symbol in self.refuse:
+            self.refuse.discard(symbol)
+            raise ModelRefused("http_status", "500")
+        return {"trades": SimpleNamespace(recv_ns=5), "quotes": SimpleNamespace(recv_ns=7)}
+
+
+def make(workers=2, clock=lambda: 7):
+    rest, seen = Rest(), set()
+    return Histories(rest, seen.__contains__, workers, clock), rest, seen
+
+
+def test_a_history_is_sent_once_and_only_after_the_first_stream_rows():
+    h, rest, seen = make()
+    h.ask(["A"])
+    h.step()
+    assert rest.sent == []
+    seen.add("A")
+    h.step()
+    h.wait(["A"], [], WAIT)
+    h.step()
+    assert rest.sent == ["A"] and h.failed == {}
+
+
+def test_what_a_close_needs_goes_first_and_no_more_run_than_workers():
+    h, rest, seen = make(workers=1)
+    rest.open.clear()
+    seen |= {"A", "B", "C", "D"}
+    h.ask(["A", "B", "C"])
+    h.ask(["D"], now=True)
+    assert rest.sent in ([], ["A"])  # one at a time: the others wait for its end
+    rest.open.set()
+    h.wait(["A", "B", "C", "D"], [], WAIT)
+    assert rest.sent == ["A", "D", "B", "C"]
+
+
+def test_a_failed_history_has_its_cause_and_is_sent_again_only_when_asked():
+    h, rest, seen = make()
+    seen.add("A")
+    rest.refuse = {"A"}
+    h.ask(["A"])
+    h.wait(["A"], [], WAIT)
+    h.step()
+    assert h.failed == {"A": "http_status"} and rest.sent == ["A"]
+    h.ask(["A"])
+    h.wait(["A"], [], WAIT)
+    assert h.failed == {} and rest.sent == ["A", "A"]
+
+
+def test_a_close_waits_for_a_fresh_symbol_and_not_for_one_that_stays_silent():
+    h, rest, seen = make()
+    h.ask(["OLD", "NEW"], now=True)
+    began = time.monotonic()
+    h.wait(["OLD"], [], WAIT)
+    assert time.monotonic() - began < WAIT / 2
+    threading.Timer(0.1, seen.add, ["NEW"]).start()  # its first rows come during the wait
+    h.wait(["OLD", "NEW"], ["NEW"], WAIT)
+    assert rest.sent == ["NEW"]
+
+
+def test_a_wait_ends_at_its_limit_and_only_once_the_closes_clock_has_the_last_page():
+    clock = [6]
+    h, rest, seen = make(clock=lambda: clock[0])
+    seen.add("A")
+    h.ask(["A"])
+    threading.Timer(0.1, clock.__setitem__, [0, 7]).start()
+    h.wait(["A"], [], WAIT)
+    assert clock[0] == 7
+    rest.open.clear()
+    h.ask(["A"])
+    h.wait(["A"], [], 0.05)
+    assert rest.sent == ["A", "A"]  # still running: the close goes on without it
+    rest.open.set()

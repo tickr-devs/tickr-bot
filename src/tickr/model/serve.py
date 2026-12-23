@@ -48,6 +48,7 @@ from tickr.model.bundle import EXIT_BUNDLE, load_configured
 from tickr.model.decide import Score
 from tickr.model.errors import ModelRefused
 from tickr.model.features import full
+from tickr.model.histories import Histories
 from tickr.model.live import LiveFeatures, StreamTape
 from tickr.model.relay import RelayedStream
 from tickr.model.ticks import TickBackfill, TickStore
@@ -105,6 +106,7 @@ class DayScores:
         scores and the seconds they took."""
         while self.live.closed + 1 < self.end_minute:
             self.stream.wait_mark(self._ready_ns(self.live.closed + 1), POLL_SECONDS)
+            self.live.tend()
             if self.stream.failed is not None:
                 raise self.stream.failed
             minute = self.due()
@@ -174,9 +176,12 @@ def build(cfg: Config, calendar: SessionCalendar, market_day: MarketDay, stream:
     first = today - datetime.timedelta(days=cfg.massive.calendar_lookback_days)
     splits = reference.splits(first.isoformat(), today.isoformat())
     state = features.history(earlier_days(cfg, calendar, today), splits, today.isoformat(), types)
+    backfill = TickBackfill(cfg, store)
     live = LiveFeatures(cfg, context, state, types, StreamTape(tape, stream), store, stream,
-                        TickBackfill(cfg, store), None, _tick_dir(cfg),
-                        clock=lambda: stream.mark_ns)
+                        backfill, None, _tick_dir(cfg), clock=lambda: stream.mark_ns,
+                        histories=Histories(backfill.initial, store.seen,
+                                            cfg.model.backfill_workers,
+                                            clock=lambda: stream.mark_ns))
     return DayScores(cfg, live, stream, entry, exits, context.end_minute, held)
 
 

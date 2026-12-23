@@ -41,6 +41,9 @@ class Live:
         self.asked = []
         self.later = []
 
+    def tend(self):
+        self.tended = True
+
     def _end(self, minute):
         return (minute + 1) * MINUTE
 

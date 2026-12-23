@@ -313,3 +313,16 @@ def test_the_held_rows_equal_the_training_s_whole_market_rows(world):
     m = 955  # after the day's last flatten
     assert table.rows(_cut(bars, today, m), m, _cutoff(today, m), held=every) is None
     assert table.held is None
+
+
+@pytest.mark.parametrize("minute", [340, 730])  # regular, and post-market with its own changes
+def test_the_symbols_near_the_lists_are_the_lists_of_that_depth(world, minute):
+    today, bars, state, _ = world
+    table = incremental.DayTable(_context(today), state, None)
+    table.rows(_cut(bars, today, minute), minute, _cutoff(today, minute))
+    mk = table.market
+    named = {str(mk.tick[i]) for i in range(len(mk.tick))
+             if mk.out["in2"][i] and mk.p[i] >= mk.w.MINP}
+    near = table.near(incremental.N2)
+    assert set(near) == named and near == sorted(near)
+    assert named < set(table.near(2 * incremental.N2))

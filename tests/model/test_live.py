@@ -30,6 +30,7 @@ from tickr.model import features, live, massive, parity, relay, serve
 from tickr.model import ticks as feed
 from tickr.model.errors import ModelRefused
 from tickr.model.features import full, ticks
+from tickr.model.histories import Histories
 from tickr.runtime.massive_bars import StreamBars
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -774,7 +775,9 @@ class Heads:
 def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, harness,
                                                                         tmp_path):
     """What crosses from the bot (frames as text, acknowledgments, marks) gives the training's
-    rows: the same day as above, applied by RelayedStream and closed by DayScores at each mark.
+    rows: the same day as above, applied by RelayedStream and closed by DayScores at each mark,
+    with the histories in their own threads: one fetch a symbol, once its first rows came, so the
+    day may start later than LATE_START, the latest start when the closes fetch.
     The exit heads are asked for the held symbols alone: one a candidate at 15:30, three that
     have no bar then, whose rows are the training's later rows (`features.held`)."""
     cfg = with_model(live_marker_quote=True, live_wait_after_minute_seconds="0.5")
@@ -785,16 +788,19 @@ def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, 
     lf = h.live
     lf.stream, lf.bars = stream, live.StreamTape(h.feed, stream)
     lf.clock = lambda: stream.mark_ns
+    lf.histories = Histories(lf.backfill.initial, h.store.seen, 4, clock=lf.clock)
+    lf.patience = 0.5
+    first = _minute(LATE_START) + 1
     held = frozenset({tp.SYMBOLS[0], *NO_BAR_1530, "NEVER"})
     entry, exits = Heads("enthit"), Heads("exdn")
     day = serve.DayScores(cfg, lf, stream, entry, exits, _minute("15:31"), lambda: held)
     stream.handle(("acked", "AM.*", h.now, h.now))
-    lf.closed = _minute(LATE_START) - 1
+    lf.closed = first - 1
     h.sock.push = lambda batch: stream.handle(("frame", json.dumps(batch), h.now))
     h.stream.symbols = stream.symbols
     h.thread = SimpleNamespace(is_alive=lambda: True)
     got = {}
-    for m in range(_minute(LATE_START), _minute("15:30") + 1):
+    for m in range(first, _minute("15:30") + 1):
         h.feed_to(m)
         stream.handle(("mark", lf._end(m) + 499 * MS))
         assert day.due() is None  # the wait has not passed
@@ -823,4 +829,6 @@ def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, 
     mine, other = last[tp.SYMBOLS[0]], last[want.sym[want.sym != tp.SYMBOLS[0]].iloc[0]]
     assert set(mine.p) == {"enthit", "exdn"} and set(other.p) == {"enthit"}
     assert mine.minute == m and mine.refused is None
+    fetched = [urllib.parse.urlsplit(u).path for u in h.rest.requests]
+    assert len(fetched) == len(set(fetched)) == 2 * len(lf.symbols)  # trades and quotes, once
     h.thread = SimpleNamespace(is_alive=lambda: False)

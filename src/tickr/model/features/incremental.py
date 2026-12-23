@@ -285,6 +285,25 @@ class Market:
                 return np.where(self.flag[s] & self.out["has"])[0]
         return np.zeros(0, np.int64)
 
+    def near(self, top: int) -> Any:
+        """Indices of the tickers in the lists of the last minute when each had `top` places: the
+        likely rows of the next minutes."""
+        import numpy as np
+
+        near = np.zeros(len(self.tick), np.bool_)
+        traded = np.where(self.cv > 0)[0]
+        near[traded[np.argsort(-self.cv[traded], kind="stable")][:top]] = True
+        bases = [self.pc]
+        if self.minute >= REGULAR[1]:
+            bases.append(np.where(self.post, self.rc, np.nan))
+        for base_price in bases:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                chg = np.where(base_price > 0, self.p / base_price - 1, np.nan)
+            ids = np.where(~np.isnan(chg))[0]
+            order = ids[np.argsort(chg[ids], kind="stable")]
+            near[order[:top]] = near[order[max(0, len(order) - top):]] = True
+        return np.where(near & (np.nan_to_num(self.p) >= self.w.MINP))[0]
+
     def later(self, symbols: Sequence[str]) -> Any:
         """Indices of the tickers of `symbols` with a held row at the last minute: a candidate
         row earlier today, none now, and the day's last flatten ahead."""
@@ -474,6 +493,10 @@ class DayTable:
             raise ModelRefused("bars_changed_during_close", f"minute {minute}")
         self.seconds = {"market": t1 - t0, "table": time.perf_counter() - t1}
         return table
+
+    def near(self, top: int) -> list[str]:
+        """The tickers near the lists at the last close (`Market.near`), sorted."""
+        return [str(s) for s in self.market.tick[self.market.near(top)]]
 
     def _source(self, kind: str) -> None:
         """One day reads one kind of bar source: `count` and `digest` mean different things."""

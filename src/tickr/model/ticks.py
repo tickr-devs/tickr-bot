@@ -491,6 +491,16 @@ class TickStore:
         with self._lock:
             self.windows.append(window)
 
+    def seen(self, symbol: str) -> bool:
+        """Whether a stream row of each kind arrived since the symbol's latest subscription: only
+        then can a REST window prove the hand-over (`TickSnapshot.refusal`)."""
+        with self._lock:
+            since = max((self._resumed[k] for k in (symbol, MARKET) if k in self._resumed),
+                        default=None)
+            return since is not None and all(
+                any(m >= since for m, _, _ in self.first.get((kind, symbol), ()))
+                for kind in KINDS)
+
     def snapshot(self, cutoff_ns: int) -> TickSnapshot:
         """What had arrived by `cutoff_ns` (receipt time) and is not settled, frozen for one
         decision."""
