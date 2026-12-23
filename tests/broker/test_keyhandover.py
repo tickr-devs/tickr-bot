@@ -57,10 +57,10 @@ def test_the_start_reads_exactly_the_key_that_was_handed_over(handover, folder, 
 
 
 def test_the_bot_reads_only_the_number_of_the_key_its_next_start_loads(handover, folder):
-    assert handed(folder, "paper", NAMES.generation) is None  # no key
+    assert handed(folder, "paper", NAMES.generation) == 0  # no key
     handover.give(3, KEY)
     assert handed(folder, "paper", NAMES.generation) == 3
-    assert handed(folder, "other", NAMES.generation) is None
+    assert handed(folder, "other", NAMES.generation) == 0
     assert handed(folder, "paper", "T_OTHER") is None
     for text in (b"T_GENERATION='x'\n", b"T_GENERATION=''\n", b"\xff"):
         (folder / "paper.env").write_bytes(text)

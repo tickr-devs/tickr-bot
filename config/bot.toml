@@ -97,12 +97,6 @@ max_quote_age_seconds = 5
 # Allowed lead of the provider clock over ours, seconds: a quote time up to this far ahead counts as age 0, further ahead = refuse; read by safety.
 # Also the lead a bot status file's written_at may have over the watchdog's clock reading; read by runtime.watchdog.
 max_clock_skew_seconds = 1
-# Per-symbol pause after a loss (spec section 7, check 4): true = after a trade
-# in a symbol closes at a loss today (New York date), no new entry in that symbol for the minutes
-# below; false = off (the minutes are then not read but must still be at least 1); read by safety.
-symbol_cooldown_after_loss_enabled = true
-# Pause length in minutes from the losing trade's close; an entry exactly at the end is allowed; read by safety.
-symbol_cooldown_minutes_after_loss = 30
 # Longest a resting limit entry (a strategy's pullback buy below the ask, Decision.rest_bars) may work, in completed M1
 # bars after the decision bar; a decision asking for more is refused; read by safety.
 max_entry_rest_bars = 10
@@ -1590,8 +1584,8 @@ watchdog_bot_check_seconds = 60
 watchdog_status_stale_seconds = 60
 # Watchdog journal (JSON lines: checks and alerts), relative to data_dir; never the bot's database; read by runtime.watchdog.
 watchdog_journal_file = "watchdog.jsonl"
-# Watchdog alert state (which crash, disk level and calendar refusal it already alerted), relative to data_dir, so a
-# relaunched watchdog never alerts the same finding twice; read by runtime.watchdog.
+# Watchdog alert state (which crash, disk level and calendar refusal it already alerted, and the broker key it last
+# ended for), relative to data_dir, so a relaunched watchdog never alerts the same finding twice; read by runtime.watchdog.
 watchdog_state_file = "watchdog-state.json"
 # Watchdog run marker, relative to data_dir: written when the watchdog starts, removed when a stop signal (SIGTERM,
 # SIGINT) ends it. Found at a start, the previous run ended any other way (a crash, an out-of-memory kill), its checks
@@ -2020,10 +2014,10 @@ max_request_bytes = 8192
 store_dir = "/srv/tickr-keys/store"
 # Folder in memory the active key is handed to the bot's start through (absolute; setgid, the bot's group, never
 # mounted into the API's container); written by the credentials worker, loaded by the container's start, and read by
-# runtime/key_change.py in the running bot (the generation's line only: which key the next start would load).
+# runtime/key_change.py in the running bot and the watchdog (the generation's line only: which key a start would load).
 handover_dir = "/run/tickr-keys/handover"
 # Folder in memory where the bot reports which key it runs (absolute, never mounted into the API's container);
-# written by the bot, read by the credentials worker.
+# written by the bot, read by the credentials worker and by the watchdog through runtime/key_change.py.
 report_dir = "/run/tickr-keys/report"
 # Seconds between two rounds of the worker: one question to Webull while a key is being checked (its token routes take
 # 10 per 10 s), and a look at the bot's report; read by the credentials worker.

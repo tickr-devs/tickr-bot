@@ -111,8 +111,7 @@ P = schema.PLATFORM
     ({"risk.max_quote_age_seconds": "5"}, [("risk.max_quote_age_seconds", Cause.WRONG_TYPE)]),
     ({"risk.max_quote_age_seconds": float("nan")},
      [("risk.max_quote_age_seconds", Cause.WRONG_TYPE)]),
-    ({"risk.symbol_cooldown_after_loss_enabled": 1},
-     [("risk.symbol_cooldown_after_loss_enabled", Cause.WRONG_TYPE)]),
+    ({"session.premarket_enabled": 1}, [("session.premarket_enabled", Cause.WRONG_TYPE)]),
     ({"risk.max_working_entries": 0}, [("risk.max_working_entries", Cause.BELOW_MINIMUM)]),
     ({"risk.max_quote_age_seconds": 0}, [("risk.max_quote_age_seconds", Cause.BELOW_MINIMUM)]),
     ({"risk.max_clock_skew_seconds": 0}, []),
@@ -141,9 +140,6 @@ def test_loosening_protection_waits_for_the_next_session_and_needs_face_id():
         Applies.NEXT_SESSION, needs_face_id=True)
     assert schema.change_effect(ceiling, 5000, 4000) == schema.ChangeEffect(
         Applies.AT_ONCE, needs_face_id=False)
-    cooldown = specs["risk.symbol_cooldown_after_loss_enabled"]
-    assert schema.change_effect(cooldown, True, False).needs_face_id
-    assert not schema.change_effect(cooldown, False, True).needs_face_id
     for key in ("session.premarket_enabled", "session.postmarket_enabled"):
         # A running day keeps its hours in both directions; only trading more needs Face ID.
         assert schema.change_effect(specs[key], False, True) == schema.ChangeEffect(
@@ -165,7 +161,7 @@ def _schema_file(tmp_path: Path, text: str) -> Path:
 @pytest.mark.parametrize(("change", "match"), [
     (lambda t: t.replace('[platform."risk.max_daily_loss_usd"]', '[platform."risk.gone"]'),
      "risk.max_daily_loss_usd"),
-    (lambda t: t + '\n[platform."risk.symbol_cooldown_after_loss_enabled"]\nstep = 1\n', "on/off"),
+    (lambda t: t + '\n[platform."session.premarket_enabled"]\nstep = 1\n', "on/off"),
     (lambda t: t + '\n[platform."risk.unknown"]\nstep = 1\n', "no record"),
     (lambda t: t.replace("step = 1000", "step = 1000\nfloor = 1", 1), "unknown fields"),
     (lambda t: t.replace("step = 0.5", "step = 0", 1), "above 0"),

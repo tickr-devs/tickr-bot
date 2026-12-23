@@ -100,8 +100,6 @@ class RiskConfig:
     max_working_entries: int
     max_quote_age_seconds: Decimal
     max_clock_skew_seconds: Decimal
-    symbol_cooldown_after_loss_enabled: bool
-    symbol_cooldown_minutes_after_loss: int
     max_entry_rest_bars: int
     max_weekly_loss_usd: Decimal
     """0 = the weekly loss ceiling is off (backlog T11)."""
@@ -1353,9 +1351,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "0, arrival_tail_seconds at least 0, arrival_report_points_seconds "
                           "rising and not below 0")
     risk: RiskConfig = built["risk"]
-    if risk.symbol_cooldown_minutes_after_loss < 1:
-        raise ConfigError("[risk] symbol_cooldown_minutes_after_loss must be at least 1; to "
-                          "turn the cooldown off set symbol_cooldown_after_loss_enabled = false")
     probe: WebullProbeConfig = webull_probe
     if (probe.trailing_wide_percent <= 0 or not probe.trailing_tight_percents
             or not probe.trailing_amount_steps_usd

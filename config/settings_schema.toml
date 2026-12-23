@@ -82,10 +82,6 @@ step = 0.1
 # Step of this setting in the app forms, the validator and the config loader, seconds; read by tickr.settings_schema.
 step = 0.1
 
-[platform."risk.symbol_cooldown_minutes_after_loss"]
-# Step of this setting in the app forms, the validator and the config loader, minutes; read by tickr.settings_schema.
-step = 1
-
 [platform."risk.max_entry_rest_bars"]
 # Step of this setting in the app forms, the validator and the config loader, bars; read by tickr.settings_schema.
 step = 1

@@ -98,8 +98,8 @@ today = [
   { symbol = "KXTR", base = "20.00", volume = "3000", screener = "GAINERS", legs = [["09:30", "09:45", "24.50", "30000"], ["10:00", "10:02", "18.80", "30000"]] },
   # Breakout that keeps climbing; the operator's flatten command at 10:24 takes a small win.
   { symbol = "VLNQ", base = "30.00", volume = "4000", screener = "GAINERS", legs = [["10:05", "10:20", "34.50", "30000"], ["10:20", "10:50", "35.60", "6000"]] },
-  # Stopped out, then breaks out again inside the 30-minute pause after a loss: refused, see "why".
-  { symbol = "ZNTH", base = "15.00", volume = "5000", screener = "TOP_ACTIVES", legs = [["11:00", "11:15", "18.20", "40000"], ["11:25", "11:27", "13.80", "40000"], ["11:35", "11:50", "17.40", "40000"]] },
+  # Breakout on a heavy morning that fails: a loss.
+  { symbol = "ZNTH", base = "15.00", volume = "5000", screener = "TOP_ACTIVES", legs = [["11:00", "11:15", "18.20", "40000"], ["11:25", "11:27", "13.80", "40000"]] },
   # Midday breakout that fails: a loss.
   { symbol = "PRQX", base = "42.00", volume = "6000", screener = "GAINERS", legs = [["12:00", "12:15", "47.50", "30000"], ["12:30", "12:32", "39.00", "30000"]] },
   # Another failed breakout: a loss.
@@ -169,10 +169,10 @@ past = [
 # apps keep getting real bot events to animate (docs/design-system.md rule 5) instead of one
 # drifting position: every cycle the real bot buys a breakout (entry sent, filled, broker stop
 # placed and verified), refuses a second breakout while it holds one, is flattened by the operator
-# for a win, buys another breakout that collapses through its stop (stop-out), refuses a breakout
-# under the operator's entry stop and refuses the stopped-out symbol's re-breakout inside its pause
-# after a loss. Quotes tick, minute bars close, discovery, reconciliation and the account update
-# all the time. Cycles start at [demo] clock and repeat for every whole cycle before live_until
+# for a win, buys another breakout that collapses through its stop (stop-out) and refuses a
+# breakout under the operator's entry stop. Quotes tick, minute bars close, discovery,
+# reconciliation and the account update all the time. Cycles start at [demo] clock and repeat for
+# every whole cycle before live_until
 # (`tickr demo` then exits). `tickr demo --record` records one of these cycles ([recording]). Read by tickr.demo.scenario (`unroll`).
 [live]
 # Length of one cycle, minutes (whole minutes).
@@ -184,8 +184,7 @@ listed_minutes_before_clock = 5
 # Each role moves one symbol per cycle: cycle k uses symbols[k % len(symbols)], so a symbol comes
 # back every len(symbols) cycles from the price it was left at. `legs` = [from minute, to minute
 # of the cycle, change of the price over the leg (ratio, "0.08" = +8 %), volume per minute]; the
-# price holds between legs. A stopped-out symbol must not come back within [risk]
-# symbol_cooldown_minutes_after_loss of its loss, hence four "loss" symbols with ten-minute cycles.
+# price holds between legs.
 #
 # The bot holds one position, so the cycle is written for who gets that one place, minute by
 # minute (the bot decides as each minute's bar closes). Four rules keep it the same on every run,
@@ -222,7 +221,7 @@ roles = [
   # bot does not chase), refused for the taken place when it does fit. Lists as many symbols as
   # there are cycles, so each cycle names the one stopped out just before it (the first cycle has
   # none: MVLD then moves once more).
-  { role = "cooldown", symbols = ["MVLD", "FYRE", "GLDX", "JNTR", "ORVN", "FYRE", "GLDX"], legs = [[3, 5, "0.024", "40000"], [5, 6, "-0.005", "30000"]] },
+  { role = "rebound", symbols = ["MVLD", "FYRE", "GLDX", "JNTR", "ORVN", "FYRE", "GLDX"], legs = [[3, 5, "0.024", "40000"], [5, 6, "-0.005", "30000"]] },
   # Breaks out while "loss" is held and then under the operator's entry stop: refused; then falls
   # back.
   { role = "blocked", symbols = ["PLMZ", "WXYR"], legs = [[7, 9, "0.012", "40000"], [9, 10, "-0.012", "40000"]] },
@@ -244,8 +243,8 @@ commands = [
 # The apps' "Demo day" switch plays that recording in a loop; it needs neither the Mac nor the bot.
 [recording]
 # Which cycle of the live loop is recorded, counted from 0 at [demo] clock (whole number below the
-# number of cycles before live_until). 1: the cycle after the first, so its "cooldown" role
-# refuses the symbol stopped out in the cycle before (the first cycle has none).
+# number of cycles before live_until). 1: the cycle after the first, so its "rebound" role
+# moves the symbol stopped out in the cycle before (the first cycle has none).
 cycle = 1
 # Days of the GET /performance window the apps ask for, ending on the demo day (the macOS
 # Trades screen's performance card, AppModel.performanceDays); days.
