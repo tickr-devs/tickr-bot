@@ -47,7 +47,7 @@ class Refusal(StrEnum):
 
     LIVE_OFF = "live_off"  # the switch is off: nothing is sent for this environment
     ENTRIES_STOPPED = "entries_stopped"  # winding_down: opening sends are refused
-    AUTHORITY_CHANGED = "authority_changed"  # another key, account, authorization or config
+    AUTHORITY_CHANGED = "authority_changed"  # another key, account, authorization or money limit
     OLD_SENDER = "old_sender"  # this process's epoch is not the current one
     UNKNOWN_HOLDING = "exposure_unknown"  # no fresh reconciliation to size a reducing send
     OVER_HOLDING = "over_reconciled_quantity"  # the sells would exceed the bot-owned balance
@@ -106,10 +106,10 @@ def admit(store: Store, op: Operation, authority: Authority, sender_epoch: int,
                       "kind = ? AND op_version = ?)", (op.op_id, op.client_order_id,
                                                        op.kind.value, op.op_version)).fetchone():
             raise AlreadyAdmitted(op.op_id)
-        armed = (switch.owner, switch.account_digest, switch.generation, switch.config_revision,
+        armed = (switch.owner, switch.account_digest, switch.generation, switch.limits_digest,
                  switch.authorization_revision)
         now_authority = (authority.owner, authority.account_digest, authority.generation,
-                         authority.config_revision, authority.authorization_revision)
+                         authority.limits_digest, authority.authorization_revision)
         if switch.state is State.ON and (authority.pending or armed != now_authority):
             # Any change of authority stops opening risk at once; this transaction commits it
             # even when the send itself is then refused.

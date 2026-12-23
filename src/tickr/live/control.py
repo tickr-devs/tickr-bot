@@ -3,7 +3,8 @@ one SQLite store so that every change of them is one transaction (docs/live-cont
 
 States: off -> on (an owner confirmation commits an intent) -> winding_down (Off, a raised
 account floor or a changed authority) -> off (only on a broker-confirmed flat with every
-admission resolved). In winding_down no opening send is admitted; reducing sends for the bot's
+admission resolved), or back to on by a new confirmation under the same owner, account and key.
+In winding_down no opening send is admitted; reducing sends for the bot's
 own positions are, within the reconciled quantity (dispatch.py).
 
 Every write is BEGIN IMMEDIATE, which is also the lock between processes: an Off, an intent
@@ -51,8 +52,8 @@ class IntentState(StrEnum):
 class Cause(StrEnum):
     """Why a Live step was refused: one recorded cause each (rule 7)."""
 
-    NOT_OFF = "live_not_off"  # arming needs the switch off (winding_down must finish first)
-    PENDING = "authority_pending"  # a credential or config change is staged
+    NOT_OFF = "live_not_off"  # it is on already, or winds down on another account or key
+    PENDING = "authority_pending"  # a credential change is staged, or no valid authorization
     NOT_OWNER = "not_the_owner"  # the session's account is not the authorization's owner
     BELOW_FLOOR = "session_revoked"  # the session's security version is below its account floor
     UNKNOWN_INTENT = "intent_unknown"  # no such intent for this owner and environment
@@ -75,14 +76,15 @@ class LiveRefused(Exception):
 @dataclass(frozen=True)
 class Authority:
     """What the environment's authority is now, read by the caller from the committed
-    credential state, the owner authorization and the published config. `pending` = a change
-    of any of them is staged and not yet verified, which blocks arming and opening sends."""
+    credential state, the owner authorization and the loaded config (`limits_digest`: its money
+    limits, config.config_digests). `pending` = one of them is changing or not valid, which blocks
+    arming and opening sends."""
 
     environment: str
     owner: str
     account_digest: str
     generation: int
-    config_revision: int
+    limits_digest: str
     authorization_revision: int
     pending: bool
 
@@ -106,7 +108,7 @@ class Intent:
     owner: str
     account_digest: str
     generation: int
-    config_revision: int
+    limits_digest: str
     authorization_revision: int
     expected_revision: int
     session_id: str
@@ -122,7 +124,7 @@ class Intent:
         Native: the step-up key signs these bytes (ECDSA P-256 over one SHA-256 pass). Web:
         `binding()` is what the Live proof carries."""
         parts = (MESSAGE_PREFIX, self.intent_id, self.environment, self.account_digest,
-                 str(self.generation), str(self.config_revision),
+                 str(self.generation), self.limits_digest,
                  str(self.authorization_revision), str(self.expected_revision), self.owner,
                  self.session_family, str(self.security_version))
         for part in parts:
@@ -144,7 +146,7 @@ class Switch:
     account_digest: str | None
     generation: int | None
     security_version: int | None
-    config_revision: int | None
+    limits_digest: str | None
     authorization_revision: int | None
     sender_epoch: int
 
@@ -169,12 +171,12 @@ class Flat:
 SCHEMA = """
 CREATE TABLE switch (environment TEXT PRIMARY KEY, state TEXT NOT NULL,
   revision INTEGER NOT NULL, owner TEXT, account_digest TEXT, generation INTEGER,
-  security_version INTEGER, config_revision INTEGER, authorization_revision INTEGER,
+  security_version INTEGER, limits_digest TEXT, authorization_revision INTEGER,
   sender_epoch INTEGER NOT NULL) STRICT;
 CREATE TABLE sessions (session_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL) STRICT;
 CREATE TABLE floors (account TEXT PRIMARY KEY, version INTEGER NOT NULL) STRICT;
 CREATE TABLE intents (intent_id TEXT PRIMARY KEY, environment TEXT NOT NULL, owner TEXT NOT NULL,
-  account_digest TEXT NOT NULL, generation INTEGER NOT NULL, config_revision INTEGER NOT NULL,
+  account_digest TEXT NOT NULL, generation INTEGER NOT NULL, limits_digest TEXT NOT NULL,
   authorization_revision INTEGER NOT NULL, expected_revision INTEGER NOT NULL,
   session_id TEXT NOT NULL, session_family TEXT NOT NULL, session_epoch INTEGER NOT NULL,
   security_version INTEGER NOT NULL, credential TEXT NOT NULL, issued_at TEXT NOT NULL,
@@ -261,7 +263,7 @@ class Store:
         else:
             db.execute("UPDATE switch SET state = ?, revision = revision + 1, owner = ?, "
                        "account_digest = ?, generation = ?, security_version = ?, "
-                       "config_revision = ?, authorization_revision = ? WHERE environment = ?",
+                       "limits_digest = ?, authorization_revision = ? WHERE environment = ?",
                        (state.value, *armed, environment))
         return db.execute("SELECT revision FROM switch WHERE environment = ?",
                           (environment,)).fetchone()[0]
@@ -284,7 +286,7 @@ class Store:
         voided (revision + 1), so only the newest can ever be confirmed."""
         with self._write() as db:
             current = self.read_switch(db, authority.environment)
-            if current.state is not State.OFF:
+            if not _can_arm(current, authority):
                 raise LiveRefused(Cause.NOT_OFF)
             if authority.pending:
                 raise LiveRefused(Cause.PENDING)
@@ -294,11 +296,11 @@ class Store:
                 raise LiveRefused(Cause.BELOW_FLOOR)
             revision = current.revision
             if self._void_open(db, "environment = ?", (authority.environment,)):
-                revision = self.advance(db, authority.environment, State.OFF)
+                revision = self.advance(db, authority.environment, current.state)
             intent = Intent(
                 base64.urlsafe_b64encode(secrets.token_bytes(INTENT_ID_BYTES)).rstrip(b"=")
                 .decode("ascii"), authority.environment, authority.owner,
-                authority.account_digest, authority.generation, authority.config_revision,
+                authority.account_digest, authority.generation, authority.limits_digest,
                 authority.authorization_revision, revision, session.session_id, session.family,
                 self._epoch(db, session.session_id), session.security_version,
                 session.credential, now, now + lifetime)
@@ -357,7 +359,7 @@ class Store:
             cause = None
             if now >= intent.expires_at:
                 cause, closed = Cause.EXPIRED, IntentState.EXPIRED
-            elif (current.state is not State.OFF or current.revision != intent.expected_revision
+            elif (not _can_arm(current, authority) or current.revision != intent.expected_revision
                   or authority.pending or _frozen(authority) != _frozen_intent(intent)
                   or self._epoch(db, intent.session_id) != intent.session_epoch):
                 cause, closed = Cause.STALE, IntentState.VOID
@@ -372,7 +374,7 @@ class Store:
                 return self._receipt(db, intent, cause.value, current.revision, now)
             revision = self.advance(db, intent.environment, State.ON, (
                 intent.owner, intent.account_digest, intent.generation, intent.security_version,
-                intent.config_revision, intent.authorization_revision))
+                intent.limits_digest, intent.authorization_revision))
             db.execute("UPDATE intents SET state = ? WHERE intent_id = ?",
                        (IntentState.COMMITTED.value, intent.intent_id))
             return self._receipt(db, intent, State.ON.value, revision, now)
@@ -452,7 +454,7 @@ class Store:
         with self._write() as db:
             current = self.read_switch(db, authority.environment)
             armed = (current.owner, current.account_digest, current.generation,
-                     current.config_revision, current.authorization_revision)
+                     current.limits_digest, current.authorization_revision)
             if current.state is State.ON and (authority.pending or armed != _frozen(authority)):
                 self._void_open(db, "environment = ?", (authority.environment,))
                 self.advance(db, authority.environment, State.WINDING_DOWN)
@@ -504,6 +506,14 @@ class Store:
             yield db
 
 
+def _can_arm(current: Switch, authority: Authority) -> bool:
+    """Off, or still winding down what the same owner, account and key opened: the owner may turn
+    Live on again before the last position is closed, for example to confirm a new limit."""
+    return current.state is State.OFF or (current.state is State.WINDING_DOWN and (
+        current.owner, current.account_digest, current.generation) == (
+        authority.owner, authority.account_digest, authority.generation))
+
+
 def _row(intent: Intent) -> tuple:
     return tuple(value.isoformat() if isinstance(value, datetime) else value
                  for value in (getattr(intent, f.name) for f in fields(Intent)))
@@ -517,9 +527,9 @@ def _from_row(row: tuple) -> Intent:
 
 def _frozen(authority: Authority) -> tuple:
     return (authority.owner, authority.account_digest, authority.generation,
-            authority.config_revision, authority.authorization_revision)
+            authority.limits_digest, authority.authorization_revision)
 
 
 def _frozen_intent(intent: Intent) -> tuple:
-    return (intent.owner, intent.account_digest, intent.generation, intent.config_revision,
+    return (intent.owner, intent.account_digest, intent.generation, intent.limits_digest,
             intent.authorization_revision)

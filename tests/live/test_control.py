@@ -23,7 +23,7 @@ NOW = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
 LIFETIME = timedelta(seconds=60)
 KEEP = timedelta(seconds=5)
 READ = NOW + timedelta(seconds=1)  # a broker read after the admissions at NOW
-AUTHORITY = Authority(ENV, OWNER, "a" * 64, 3, 7, 2, pending=False)
+AUTHORITY = Authority(ENV, OWNER, "a" * 64, 3, "b" * 64, 2, pending=False)
 
 
 def _key():
@@ -141,10 +141,9 @@ def test_a_raised_floor_winds_down_and_an_older_notice_never_does(live):
     _arm(store, private, point, session)
     store.raise_floor(OWNER, session.security_version + 1)
     assert store.switch(ENV).state is State.WINDING_DOWN
-    with pytest.raises(LiveRefused) as refused:  # re-arming waits for wind-down to finish
+    with pytest.raises(LiveRefused) as refused:  # the old session cannot turn it on again
         store.issue(AUTHORITY, session, NOW, LIFETIME)
-    assert refused.value.cause is Cause.NOT_OFF
-    store.finish_off(ENV, control.Flat(AUTHORITY.account_digest, NOW))
+    assert refused.value.cause is Cause.BELOW_FLOOR
     newer = replace(session, security_version=session.security_version + 1)
     assert _arm(store, private, point, newer).outcome == "on"
     for version in (session.security_version + 1, session.security_version):  # duplicate, older
@@ -171,6 +170,37 @@ def test_a_staged_authority_change_blocks_arming_and_winds_down(live):
     assert store.authority_changed(AUTHORITY).state is State.WINDING_DOWN
 
 
+def test_a_changed_money_limit_stops_opening_until_it_is_confirmed(live):
+    store, private, point, session = live
+    _arm(store, private, point, session)
+    epoch = store.start_sender(ENV)
+    raised = replace(AUTHORITY, limits_digest="c" * 64)
+    with pytest.raises(NotAdmitted) as refused:
+        dispatch.admit(store, _op("o1", Kind.PLACE, Role.ENTRY, 10), raised, epoch, None, NOW)
+    assert refused.value.refusal is Refusal.ENTRIES_STOPPED
+    assert store.switch(ENV).state is State.WINDING_DOWN
+    receipt = _arm(store, private, point, session, authority=raised)  # not flat yet
+    assert receipt.outcome == "on" and receipt.current.limits_digest == "c" * 64
+    dispatch.admit(store, _op("o2", Kind.PLACE, Role.ENTRY, 10), raised, epoch, None, NOW)
+
+
+@pytest.mark.parametrize("change", [{"account_digest": "c" * 64}, {"generation": 4}])
+def test_winding_down_never_arms_another_account_or_key(live, change):
+    store, private, point, session = live
+    _arm(store, private, point, session)
+    issue = store.issue
+    with pytest.raises(LiveRefused) as refused:  # already on
+        issue(AUTHORITY, session, NOW, LIFETIME)
+    assert refused.value.cause is Cause.NOT_OFF
+    store.off(ENV)
+    with pytest.raises(LiveRefused) as refused:
+        issue(replace(AUTHORITY, **change), session, NOW, LIFETIME)
+    assert refused.value.cause is Cause.NOT_OFF
+    store.finish_off(ENV, control.Flat(AUTHORITY.account_digest, NOW))
+    assert _arm(store, private, point, session,
+                authority=replace(AUTHORITY, **change)).outcome == "on"
+
+
 def test_a_web_proof_must_carry_the_intents_binding(tmp_path):
     store = Store(tmp_path / "live.sqlite3")
     session = Session("w1", "f2", OWNER, 4, "tickr-web")
@@ -191,10 +221,10 @@ def test_a_web_proof_must_carry_the_intents_binding(tmp_path):
 
 def test_the_confirmed_bytes_are_fixed():
     """The vector the apps and the site check against: same fields, same bytes."""
-    intent = control.Intent("aWQ", ENV, OWNER, "a" * 64, 3, 7, 2, 5, "s1", "f1", 0, 4,
+    intent = control.Intent("aWQ", ENV, OWNER, "a" * 64, 3, "b" * 64, 2, 5, "s1", "f1", 0, 4,
                             "c", NOW, NOW + LIFETIME)
     assert intent.message() == ("tickr-live-on/v2\naWQ\nproduction\n" + "a" * 64 +
-                                "\n3\n7\n2\n5\n1\nf1\n4").encode()
+                                "\n3\n" + "b" * 64 + "\n2\n5\n1\nf1\n4").encode()
     assert intent.binding() == base64.urlsafe_b64encode(
         hashlib.sha256(intent.message()).digest()).rstrip(b"=").decode()
     with pytest.raises(LiveRefused):
