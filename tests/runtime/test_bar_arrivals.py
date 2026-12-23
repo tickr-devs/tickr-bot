@@ -120,13 +120,6 @@ def test_the_run_records_arrivals_only_while_the_switch_is_on(tmp_path, monkeypa
         ["BarArrivals"] if enabled else [])
     adapters.on_feed(SimpleNamespace(
         ticks=SimpleNamespace(), stream=SimpleNamespace(bars_live_since=lambda at: at - NS)))
-    if enabled:  # the record says since when the run's own stream has delivered
-        log = sinks.others[-1]
-        log.add(bar(), AT)
-        log.write()
-        paths = arrival.day_captures(cfg, "2026-12-07")
-        assert arrival.read_captures(paths).spans == [(AT - NS, AT)]
-        log.stop()
     now = time.time_ns()
     day = datetime.datetime.fromtimestamp(now / NS, NEW_YORK).date().isoformat()
     if enabled:  # `stop` alone would write the drop too: the start is the record's own
@@ -141,6 +134,7 @@ def test_the_run_records_arrivals_only_while_the_switch_is_on(tmp_path, monkeypa
     if enabled:
         got = arrival.read_captures(files)
         assert got.ends == ["end"] and got.outages[0][2] == "drop"
+        assert got.spans[0][0] == now + 1 - NS  # since when the run's own stream delivered
 
 
 def test_every_message_drop_and_gap_reaches_all_three_sinks():
