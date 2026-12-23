@@ -16,10 +16,11 @@ Groups served live today (65 of the 191 training features): `bars` 41, `lists` 3
 `cross` 4, `hist` 8. The `lists` group is the training's own reconstruction of the top-500
 lists from the same full-market minute bars: a model input, never the bot's list of symbols to
 trade (data.massive_lists builds that). `tk` and `tk2` need the live tick table; `company`,
-`bz` and `fl` need reference and news feeds. A bundle that uses one of the five is refused at
-load (`feature_not_live`, see `tickr.model.bundle`). `tickr.model.features.full` computes all 191
+`bz` and `fl` need reference and news feeds, and a bundle that uses one of these three is refused
+at load (`feature_not_live`, see `tickr.model.bundle`). `tickr.model.features.full` computes all 191
 (COMPUTABLE_GROUPS) with the pinned feature builder from inputs in the training's file formats;
-nothing fills those inputs in the running bot yet, so they stay out of LIVE_GROUPS.
+only the tick table can be fed live (`tickr.model.live`). LIVE_GROUPS are the groups this module
+computes from bars alone.
 
 How a minute is computed (the training's prefix rule, `l1labels.prefix`): the whole day's bars
 up to and including minute m are handed to the pinned `day2` as the day's bar file would be, and
@@ -34,6 +35,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import importlib
 import os
 import sys
 import threading
@@ -84,6 +86,15 @@ def pinned_digests() -> dict[str, str]:
     return {name: _md5(PINNED_DIR / name) for name in sorted(PINS)}
 
 
+def refuse_missing_libraries(*names: str) -> None:
+    """The model extra must be installed (pyproject.toml)."""
+    for name in names:
+        try:
+            importlib.import_module(name)
+        except ImportError as exc:
+            raise ModelRefused("model_libraries_missing", exc.name or name) from exc
+
+
 def table_code() -> Any:
     """The pinned `wm2_l1f` module, imported once after every check: each pinned file is the
     pinned bytes, no table variable is set, and the module runs with the training's defaults."""
@@ -95,11 +106,7 @@ def table_code() -> Any:
         differ = sorted(name for name, digest in got.items() if digest != PINS[name])
         if differ:
             raise ModelRefused("table_code_md5", ", ".join(differ))
-        try:
-            import numpy  # noqa: F401 - the model extra must be installed
-            import pandas  # noqa: F401
-        except ImportError as exc:
-            raise ModelRefused("model_libraries_missing", exc.name or "") from exc
+        refuse_missing_libraries("numpy", "pandas")
         # The pinned files import each other by their top-level names, as in the training. No
         # other module of the bot has one of these names; a module of the same name imported
         # earlier from elsewhere would win over the pinned file, so each is checked below.
