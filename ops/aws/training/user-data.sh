@@ -37,18 +37,26 @@ echo "bucket=${bucket}" > /work/README
 # Env: BUCKET, JOB, STOP_FILE, AWS_DEFAULT_REGION. jobs/${job}/failures counts failed runs
 # (a job script that cannot be fetched counts too).
 # The wrapper runs it only while s3://${bucket}/jobs/${job}/until holds a future Unix time
-# (written after the owner's yes on a named sum) and no jobs/${job}/done exists.
-# Why the wrapper stopped a machine's job is in jobs/${job}/stop-<instance id>.txt, written
+# (written after the owner's yes on a named sum) and no jobs/${job}/done exists (for a pilot
+# machine of a run under Models/Entry/ or Models/Exit/: that run's <run>/ctl/until and done).
+# Why the wrapper stopped a machine's job is in jobs/${job}/stop-<instance id>.txt (for a run under
+# Models/: <run>/ctl/stop-<instance id>.txt), written
 # before the job gets its SIGTERM: "<unix time> <reason> <detail>", reason one of spot-notice,
 # until-passed, done-marker, until-unreadable, job-finished, job-finished-unrecorded,
 # job-stopped (the job wrote /work/STOP itself), failure-limit, boot-mismatch (a dispatch's own
-# script is missing, unreadable, or differs from its digest tag), job-failed (a pilot machine's
-# job exited non-zero).
+# script is missing, unreadable, or differs from its digest tag, or the machine's tickr:run tag
+# is unreadable or of an unknown shape), job-failed (a pilot machine's job exited non-zero).
 cat > /usr/local/bin/tickr-job <<'WRAP'
 #!/bin/bash
 set -u
 export AWS_DEFAULT_REGION=${region} BUCKET=${bucket} JOB=${job} STOP_FILE=/work/STOP
-M=s3://${bucket}/jobs/${job}
+# K: the key prefix of this machine's controls (until, done, failures, stop records). A group
+# machine and a pilot machine of an l1/search run use the group's jobs/${job}; a pilot machine
+# whose tickr:run names a run under Models/Entry/ or Models/Exit/ uses that run's own
+# <run>/ctl, so two runs side by side never read or end each other's deadline or done marker
+# (set below, before admission).
+K=jobs/${job}
+M=s3://${bucket}/$K
 # Every metadata call is bounded (2 s), so no read can hold up the Spot watch below.
 imds() {
   t=$(curl -s --connect-timeout 1 --max-time 2 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
@@ -91,7 +99,7 @@ s3_read() {
 # CLI's service-error exit code (254) and the Not Found text, since "absent" can stop the group.
 exists() {
   for _ in 1 2 3; do
-    out=$(timeout 20 aws s3api head-object --bucket ${bucket} --key "jobs/${job}/$1" 2>&1); rc=$?
+    out=$(timeout 20 aws s3api head-object --bucket ${bucket} --key "$K/$1" 2>&1); rc=$?
     [ "$rc" -eq 0 ] && return 0
     if [ "$rc" -eq 254 ]; then case "$out" in *"Not Found"*|*"(404)"*) return 1 ;; esac; fi
     sleep 3
@@ -128,7 +136,7 @@ must_stop() {
   case $? in
     0) unreadable=0; return 1 ;;
     1) reason=until-passed; detail="deadline $u"; return 0 ;;
-    3) reason=done-marker; detail="jobs/${job}/done is set"; return 0 ;;
+    3) reason=done-marker; detail="$K/done is set"; return 0 ;;
   esac
   unreadable=$((unreadable + 1))
   echo "deadline unreadable ($unreadable of ${max_unreadable} checks in a row)"
@@ -147,6 +155,29 @@ stop_job() {
 spot_notice() {
   notice=$(imds spot/instance-action)
 }
+# A pilot machine's controls: its tickr:run tag, read before any admission. A run under
+# Models/{Entry,Exit}/<8 hex>/run/<tag> keeps its until, done and stop records under <run>/ctl; a
+# run under l1/search/<8 hex>/run/<tag> (the launcher of that layout) keeps the group's controls.
+# The whole tag must have one of these two shapes. A tag of any other shape, or one that cannot be
+# read after its retries, ends the machine: it never falls back to the group's controls, which may
+# belong to another run.
+if [ "${dispatch_boot}" = required ]; then
+  run=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    run=$(imds tags/instance/tickr:run) && break
+    run=""
+    sleep 3
+  done
+  [ -n "$run" ] || { record_stop boot-mismatch "no tickr:run tag from the metadata service"; shutdown -h now; exit 0; }
+  if [[ "$run" =~ ^Models/(Entry|Exit)/[0-9a-f]{8}/run/[a-z0-9][a-z0-9-]*$ ]]; then
+    K=$run/ctl
+    M=s3://${bucket}/$K
+  elif ! [[ "$run" =~ ^l1/search/[0-9a-f]{8}/run/[a-z0-9][a-z0-9-]*$ ]]; then
+    record_stop boot-mismatch "the tickr:run tag is neither Models/{Entry,Exit}/<8 hex>/run/<tag> nor l1/search/<8 hex>/run/<tag>"
+    shutdown -h now
+    exit 0
+  fi
+fi
 # Before the job starts: an unknown deadline is waited out the same way, one check a minute.
 while :; do
   if must_stop; then record_stop "$reason" "$detail (before the job started)"; stop_group; exit 0; fi
@@ -258,7 +289,7 @@ elif [ "$rc" -eq 0 ]; then
     sleep 3
   done
   if [ "$rec" = yes ]; then record_stop job-finished "exit 0"
-  else record_stop job-finished-unrecorded "exit 0, jobs/${job}/done could not be written"; fi
+  else record_stop job-finished-unrecorded "exit 0, $K/done could not be written"; fi
   stop_group
 else
   fail_run "job exited $rc"
