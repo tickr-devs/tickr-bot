@@ -14,6 +14,9 @@
 Nothing here refuses a send: the trading gate reads the key state itself. A report or a request
 that cannot be written leaves the change pending, with entries closed; it is journaled once per
 stretch of failures and tried again on the next pass.
+
+The watchdog holds the key too, and only ever reads with it: it ends when the key handed over is
+another one than its own (`key_moved`), and Docker starts it again with that one.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from tickr.broker import keyhandover, keyreport
+from tickr.config import Config
 from tickr.engine.core import BrokerView, Engine
 from tickr.runtime.restartrequest import RestartRequestRefused, request_path, write_request
 
@@ -32,6 +36,42 @@ KEY_CHANGE_FAILED = "key-change-failed"  # journal row: what could not be done
 KEY_RESTART = "key-restart-requested"  # journal row: the key it ran, and the one it restarts for
 NOT_LOADED = "KeyNotLoaded"  # that row's error: the restart did not bring the committed key
 RESTART_CAUSE = "broker-key"  # the restart request's cause (one word)
+
+
+def running_generation(config: Config) -> int:
+    """The generation of the key this process was started with; 0: none from the site."""
+    running = os.environ.get(config.environment.generation_variable, "")
+    return int(running) if running.isascii() and running.isdigit() else 0
+
+
+def state_number(config: Config, name: str) -> int | None:
+    """`generation` or `issued` of the key state; None when it cannot be read."""
+    path = config.root / config.run.data_dir / config.environment.credential_state_file
+    try:
+        value = json.loads(path.read_text("utf-8"))[name]
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return value if type(value) is int else None
+
+
+def handed_generation(config: Config) -> int | None:
+    """The generation a start now would load; 0: no key; None: not known."""
+    return keyhandover.handed(Path(config.broker_keys.handover_dir), config.environment_name,
+                              config.environment.generation_variable)
+
+
+def key_moved(config: Config) -> bool:
+    """Whether a start now would load another key than this process holds, or none where it holds
+    one. False while no key is entered on the site, and when the handed-over file does not read:
+    a start would not get further."""
+    return bool(config.environment.credential_state_file) \
+        and handed_generation(config) not in (None, running_generation(config))
+
+
+def no_key(config: Config) -> bool:
+    """Whether keys are entered on the site and none is connected, so nothing can be read."""
+    return bool(config.environment.credential_state_file) and running_generation(config) == 0 \
+        and state_number(config, "generation") == 0
 
 
 class KeyChange:
@@ -43,14 +83,9 @@ class KeyChange:
         config = engine.config
         self._engine = engine
         self._folder = folder
-        self._state_file = (config.root / config.run.data_dir
-                            / config.environment.credential_state_file)
         self._chosen = account_chosen
         self._now = now
-        running = os.environ.get(config.environment.generation_variable, "")
-        self._running = int(running) if running.isascii() and running.isdigit() else 0
-        self._handover = Path(config.broker_keys.handover_dir)
-        self._variable = config.environment.generation_variable
+        self._running = running_generation(config)
         # The committed keys earlier runs with this key restarted for; empty without site keys.
         self._tried = frozenset() if folder is None else frozenset(
             row.body["generation"] for row in engine.store.journal(KEY_RESTART)
@@ -84,8 +119,7 @@ class KeyChange:
         if committed in self._tried:
             self._failed("restart", NOT_LOADED)
         elif not self._engine.trades() and not self._engine.live_orders() \
-                and keyhandover.handed(self._handover, self._engine.config.environment_name,
-                                       self._variable) == committed:
+                and handed_generation(self._engine.config) == committed:
             self._restart(committed)
 
     def _restart(self, generation: int) -> None:
@@ -104,13 +138,8 @@ class KeyChange:
                 and not view.open_orders and not self._engine.live_orders())
 
     def _numbers(self, name: str) -> int | None:
-        """`generation` or `issued` of the key state; None when it cannot be read, which here
-        means wait: the trading gate is closed then."""
-        try:
-            value = json.loads(self._state_file.read_text("utf-8"))[name]
-        except (OSError, ValueError, TypeError, KeyError):
-            return None
-        return value if type(value) is int else None
+        """None, a state that cannot be read, means wait here: the trading gate is closed then."""
+        return state_number(self._engine.config, name)
 
     def _try(self, what: str, write: Callable[[], None]) -> bool:
         try:

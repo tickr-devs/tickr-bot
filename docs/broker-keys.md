@@ -105,6 +105,11 @@ running picks the key up at its next start. A key that was taken out ends the bo
 account chosen in the app (`choose-account`) counts only for the key it was chosen under, so a
 new key trades the account picked with it.
 
+The watchdog holds the key too, for its read-only checks. It ends as soon as another key, or none,
+is handed over, and Docker starts it again with that. Without a key it goes on with every check
+that needs no broker, and reports that it cannot check the account only while the bot's database
+still shows an open trade.
+
 ## From the store to the bot
 
 The worker writes the committed key to `<environment>.env` in a folder in the server's memory
@@ -141,7 +146,6 @@ settled.
 
 ## Not yet done
 
-The worker's account, container and secrets on the server, the watchdog on a changed key, the
-API's relay on the page's live socket, pending changes in
+The worker's account, container and secrets on the server, the API's relay on the page's live socket, pending changes in
 `GET /broker`, and the page itself. Before any of it is
 switched on, the whole path gets a security review of its own.

@@ -108,7 +108,7 @@ from tickr.engine.core import (
 )
 from tickr.lock import recorded_holder
 from tickr.risk.timers import TradingWindow, WindowKind, trading_windows, window_at
-from tickr.runtime import jobtimes, stopmarker
+from tickr.runtime import jobtimes, key_change, stopmarker
 from tickr.runtime.alerts import Alerter, AlertKind, AlertOutcome, feed_path
 from tickr.store import DATABASE_FILE, Store
 from tickr.types import OrderDetail, OrderState, Position
@@ -127,6 +127,7 @@ HOLD_UNREADABLE = "watchdog-hold-unreadable"  # the fences that hold entries cou
 HOLD_REMINDED = "hold_reminded"  # state-file field: the New York day last reminded of a hold
 UNCLEAN_END = "watchdog-unclean-end"  # the previous run ended without a stop signal
 STOPPED = "watchdog-stopped"  # this run ended on a stop signal
+KEY_MOVED = "watchdog-key-moved"  # this run ended to be started again with another broker key
 RUN_MARKER_FAILED = "watchdog-run-marker-failed"
 LOGGED_AT = "logged_at"  # journal field: when the line was written (UTC)
 UNCLEAN_END_FIELD = "unclean_end"  # state-file field: the New York day last alerted
@@ -448,6 +449,11 @@ def _cause(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}" if isinstance(exc, BrokerError) else type(exc).__name__
 
 
+class KeyMoved(Exception):
+    """The broker key handed to a start is not the one this process holds: end, so the next
+    start loads it."""
+
+
 class Sentinel:
     """The checks that run at every hour, also on days without a session: did the bot stop
     without a clean stop (or hang), is the data disk running low. Each finding alerts once
@@ -517,6 +523,8 @@ class Sentinel:
         self.disk(now)
         self.operator_hold(now)
         self.relay()
+        if key_change.key_moved(self.config):
+            raise KeyMoved
 
     # --- the API's relayed alerts (RELAYED_KINDS), to Telegram ------------------------------
 
@@ -847,7 +855,19 @@ class Watchdog:
         self._background_outcomes(flush=True)
         return 1 if self.alerted or (self.sentinel is not None and self.sentinel.alerted) else 0
 
+    def _nothing_to_read(self) -> bool:
+        """No broker key is connected and the bot left no open trade: there is no account to
+        check. An unreadable database is not silence."""
+        try:
+            return key_change.no_key(self.config) and open_trades(self._database) == 0
+        except sqlite3.Error:
+            return False
+
     def broker_check(self, now: datetime) -> None:
+        if self._nothing_to_read():
+            self.journal.write(CHECK, {"at": now.isoformat(), "broker_read": False,
+                                       "cause": "no broker key is connected"})
+            return
         try:
             if self._reads is None:
                 self._reads = self._connect()
