@@ -16,7 +16,9 @@ is read for a class only if it defines it or imports it from its module.
 from __future__ import annotations
 
 import ast
+import functools
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from tickr.api.causes import REFUSALS, safe_cause
@@ -73,11 +75,33 @@ def _bad(node: ast.AST) -> str | None:
     return None
 
 
-def _reads(tree: ast.AST, module: str, name: str, defines: bool) -> bool:
-    if defines:
+@dataclass(frozen=True)
+class _Source:
+    """What the guard reads of one file, parsed once for all the listed classes."""
+
+    path: Path
+    lines: list[str]
+    imports: list[ast.Import | ast.ImportFrom]
+    calls: list[ast.Call]
+
+
+@functools.cache
+def _sources() -> list[_Source]:
+    found = []
+    for path in sorted(SRC.rglob("*.py")):
+        text = path.read_text("utf-8")
+        nodes = list(ast.walk(ast.parse(text)))
+        found.append(_Source(path, text.splitlines(),
+                             [n for n in nodes if isinstance(n, ast.Import | ast.ImportFrom)],
+                             [n for n in nodes if isinstance(n, ast.Call)]))
+    return found
+
+
+def _reads(source: _Source, module: str, name: str) -> bool:
+    if source.path == _module_file(module):
         return True
     parent, _, leaf = module.rpartition(".")
-    for node in ast.walk(tree):
+    for node in source.imports:
         if isinstance(node, ast.ImportFrom) and node.module:
             if node.module == module and any(a.name == name for a in node.names):
                 return True
@@ -91,14 +115,11 @@ def _reads(tree: ast.AST, module: str, name: str, defines: bool) -> bool:
 def _sites(qualified: str) -> list[tuple[str, int, str]]:
     module, _, name = qualified.rpartition(".")
     found = []
-    for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text("utf-8"))
-        defines = path == _module_file(module)
-        if not _reads(tree, module, name, defines):
+    for source in _sources():
+        if not _reads(source, module, name):
             continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
+        path = source.path
+        for node in source.calls:
             func = node.func
             called = func.id if isinstance(func, ast.Name) else \
                 func.attr if isinstance(func, ast.Attribute) else None
@@ -106,7 +127,7 @@ def _sites(qualified: str) -> list[tuple[str, int, str]]:
                 continue
             for arg in [*node.args, *(k.value for k in node.keywords)]:
                 culprit = _bad(arg)
-                line = path.read_text("utf-8").splitlines()[node.lineno - 1].strip()
+                line = source.lines[node.lineno - 1].strip()
                 if culprit and (str(path.relative_to(SRC.parent)), line) not in {
                         (f, text) for f, text, _ in ALLOWED_SITES}:
                     where = f"{path.relative_to(SRC.parent)}:{node.lineno}"
