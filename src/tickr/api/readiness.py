@@ -18,6 +18,7 @@ process holds no broker credential, so what it cannot see itself the latest pref
 
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from collections.abc import Callable, Mapping
@@ -29,7 +30,7 @@ from tickr.api import contract as api
 from tickr.api import reasons
 from tickr.api.causes import safe_cause
 from tickr.api.history import HistoryUnavailable
-from tickr.api.system import _read_json, _watchdog, morning_check
+from tickr.api.system import _read_json, morning_check
 from tickr.calendar import ny_date_of
 from tickr.config import (
     Config,
@@ -39,6 +40,7 @@ from tickr.config import (
     credential_state,
     trading_gate,
 )
+from tickr.runtime import watchdog
 from tickr.runtime.preflight import RECORD_SCHEMA_VERSION, keys_present, record_path
 
 NOT_HELD = ("this process holds none of them (the API job is started without broker "
@@ -196,13 +198,30 @@ def _preflight(settings: ReadinessSettings, today: date) -> api.ReadinessCheckV1
                   f"preflight {morning.outcome.value}")
 
 
+def _watchdog_started_day(path: Path) -> date | None:
+    """The New York date of the watchdog's latest start on a session day, from its journal; None
+    when there is none. Raises when a line cannot be read."""
+    try:
+        lines = path.read_text("utf-8").splitlines()
+    except FileNotFoundError:
+        return None
+    started: date | None = None
+    for line in lines:
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        if record["record"] == watchdog.START and "no_session" not in record:
+            started = date.fromisoformat(record["day"])
+    return started
+
+
 def _safeguard(settings: ReadinessSettings, today: date) -> api.ReadinessCheckV1:
     name = settings.config.environment_name
-    watchdog = _watchdog(settings.watchdog_journal, 0)
-    if watchdog.cause is not None:
+    try:
+        started = _watchdog_started_day(settings.watchdog_journal)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         return _check(api.ReadinessCode.UNATTENDED_SAFEGUARD, name, UNKNOWN,
-                      cause=watchdog.cause)
-    started = watchdog.started_day
+                      cause=f"watchdog journal unreadable ({type(exc).__name__})")
     if started is None:
         return _check(api.ReadinessCode.UNATTENDED_SAFEGUARD, name, FAIL, cause=NEVER_STARTED)
     value = started.isoformat()
