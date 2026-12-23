@@ -156,6 +156,13 @@ jobs:
       TICKR_DATA_HOST: /srv/tickr/data
       TICKR_AUTH_SYNC_HOST: /srv/tickr/auth/sync
       TICKR_AUTH_SYNC_MOUNT: /run/tickr-auth-sync
+      TICKR_KEYS_STATE: /srv/tickr-keys/state
+      TICKR_KEYS_SOCKET: /run/tickr-keys/socket
+      TICKR_KEYS_HANDOVER: /run/tickr-keys/handover
+      TICKR_KEYS_REPORT: /run/tickr-keys/report
+      TICKR_KEYS_OFF: "true"
+      TICKR_KEY_FILES: ""
+      TICKR_KEY_NAMES: ""
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t tickr:ci .
@@ -190,6 +197,14 @@ jobs:
             /app/ops/docker/compose.yaml | cmp - ops/docker/compose.yaml
           docker run --rm --pull never --network none --entrypoint cat tickr:ci \
             /app/ops/systemd/deploy-server.sh | cmp - ops/systemd/deploy-server.sh
+      # The credentials worker: the bot's image under the uid of its own account, started the way the
+      # server runs it; its compose file must refuse to run without each host variable.
+      - run: ops/keys/smoke.sh tickr:ci
+      - run: |
+          if docker compose -f ops/keys/compose.yaml config -q 2>/dev/null; then
+            echo "the tickr-keys compose file accepted missing host variables" >&2
+            exit 1
+          fi
       # tickr-auth's own image (ops/auth/Dockerfile): built with the server's uid as
       # server-image.yml does, started the way the server runs it and checked to serve; its
       # compose file must refuse to run without each host variable.

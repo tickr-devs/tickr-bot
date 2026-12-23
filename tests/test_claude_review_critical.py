@@ -36,6 +36,7 @@ def test_known_critical_files_match() -> None:
         "ops/systemd/tickr-bot.service.template",
         "ops/docker/entrypoint.sh",
         "ops/auth/compose.yaml",
+        "ops/keys/compose.yaml",
         "tests/test_invariants.py",
         "tests/risk/test_new.py",
         "tests/test_store.py",

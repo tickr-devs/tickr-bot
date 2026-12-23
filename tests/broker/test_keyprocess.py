@@ -43,7 +43,8 @@ def config(tmp_path, monkeypatch):
     made = replace(
         shipped, root=tmp_path, broker_keys=keys, run=replace(shipped.run, data_dir="data"),
         environments={"paper": replace(shipped.environments[name],
-                                       credential_state_file="keys.json")},
+                                       credential_state_file=str(
+                                           tmp_path / "data" / "keys.json"))},
         webull_connections={"paper": shipped.webull_connections[name]})
     pem = WORKER.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                serialization.NoEncryption())
