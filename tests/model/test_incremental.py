@@ -6,6 +6,7 @@ market, seed 11: a second one was dropped for the suite's time)."""
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 
 import model_inputs as inputs
@@ -313,3 +314,41 @@ def test_the_held_rows_equal_the_training_s_whole_market_rows(world):
     m = 955  # after the day's last flatten
     assert table.rows(_cut(bars, today, m), m, _cutoff(today, m), held=every) is None
     assert table.held is None
+
+
+def test_a_held_symbol_with_a_bar_and_in_no_list_of_the_session_is_no_candidate(world,
+                                                                                monkeypatch):
+    """Candidates of the premarket, when few had traded; later in no list: no previous close, so
+    no change, and next to no volume. A chunk of the held rows is so small that its lists hold
+    them all, and there are more held symbols than one chunk takes."""
+    today, bars, state, _ = world
+    early, m = 45, 480
+    start = pd.Timestamp(today, tz=features.NEW_YORK).value
+    minute = (bars.window_start - start) // features.NS_PER_MINUTE - features.DAY_START_MINUTE
+    quiet = sorted(set(bars.ticker[minute <= early]) & set(bars.ticker[minute == m])
+                   - {"SPY", "QQQ"})[:60]
+    bars = bars.copy()
+    bars.loc[bars.ticker.isin(quiet), "volume"] = 1
+    state = dataclasses.replace(state, prev={s: p for s, p in state.prev.items()
+                                             if s not in quiet})
+    ctx = _context(today)
+    table = incremental.DayTable(ctx, state, None)
+    table.rows(_cut(bars, today, early), early, _cutoff(today, early))
+    cut = _cut(bars, today, m)
+    sizes, real = [], incremental.chunk_rows
+
+    def chunk_rows(*args, held_rows=False):
+        sizes.append((held_rows, len(args[5])))
+        return real(*args, held_rows=held_rows)
+
+    monkeypatch.setattr(incremental, "chunk_rows", chunk_rows)
+    rows = table.rows(cut, m, _cutoff(today, m), chunk=20, held=quiet)
+    assert max(n for _, n in sizes) == 18  # beside the two ETFs
+    assert sum(late for late, _ in sizes) > 1
+    whole = ctx.table(features.bars_frame(ctx.received_bars(cut, m, _cutoff(today, m)), today),
+                      state, None, held_rows=True)
+    whole = whole[(whole.m == m)]
+    mine = whole[(whole.cand == 0) & whole.sym.isin(quiet)]
+    assert len(mine) > 20 and (mine.has_bar == 1).any()
+    _same(table.held, mine)
+    _same(rows, whole[whole.cand == 1].drop(columns=["cand", "has_bar", "bar_age"]))

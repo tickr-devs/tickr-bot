@@ -387,11 +387,13 @@ def test_a_held_row_feature_needs_the_code_that_makes_the_held_rows(tmp_path, ro
     assert refused(folder) == "feature_code_differs"
     rewrite(folder, feature_code={**full.tick_digests(), **held.held_digests()})
     assert B.open_bundle(folder).features == tuple(names)
+    assert B.open_bundle(folder).held_rows
 
     entry = write_bundle(tmp_path / "entry", rows.assign(k_fl5=0.0), names=[*FEATURES, "k_fl5"])
     rewrite(entry, feature_code={**full.tick_digests(), **held.held_digests()})
     assert B.open_bundle(entry).features == (*FEATURES, "k_fl5")
     plain = write_bundle(tmp_path / "plain", rows)
+    assert not B.open_bundle(plain).held_rows
     without = {k: v for k, v in held.held_digests().items() if k != "wm2tk_l1.py"}
     rewrite(plain, feature_code=without)
     assert B.open_bundle(plain).features == tuple(FEATURES)

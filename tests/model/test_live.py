@@ -565,7 +565,9 @@ TRADE_SEQ = feed.columns("trades").index("sequence_number")
 
 def test_tick_refusals_are_typed_sticky_and_refuse_the_rank_peers(world, harness):
     h = harness()
-    got = h.close(_minute(OPEN_WARM[0]), wanted=["ZZZZ"])
+    # with the training folders a held symbol has no row of its own, and is refused as any other
+    got = h.close(_minute(OPEN_WARM[0]), wanted=["ZZZZ"], held=["YYYY"])
+    assert got.refused.pop("YYYY") == live.Refusal("not_in_cohort")
     cohort = set(got.refused) - {"ZZZZ"}
     assert got.refused.pop("ZZZZ") == live.Refusal("not_in_cohort") and got.rows.empty
     # subscribed after the cutoff: nothing proven at it
@@ -763,6 +765,7 @@ class Heads:
 
     def __init__(self, name):
         self.name, self.asked = name, []
+        self.bundle = SimpleNamespace(held_rows=True)
 
     def score(self, rows):
         self.asked.append(rows)

@@ -15,8 +15,9 @@ closed minute with one `Score` a symbol, and the bot decides (`tickr.runtime.mod
   is of no use. The receipt cutoff of a close is the mark, so it uses exactly what the bot had
   received by then.
 - ENTRY heads score every row, the exit bundle's heads only the rows of the symbols the bot says
-  it holds (`held`), also at a minute they are no candidates of (`LiveFeatures.close`). A symbol
-  the features refused has its cause and no probability.
+  it holds (`held`), also at a minute they are no candidates of (`LiveFeatures.close`) when it was
+  trained on such rows (`Bundle.held_rows`; else `not_in_cohort`). A symbol the features refused
+  has its cause and no probability.
 - A failure ends the process for the day with one cause; it never restarts itself.
 
 THE PREVIOUS SESSION. The published minute file of yesterday may not be there before 04:00. When
@@ -50,7 +51,7 @@ from typing import Any, Protocol
 from tickr.calendar import MarketDay, SessionCalendar
 from tickr.config import Config, live_wait_seconds
 from tickr.model import arrival, features, massive, streamday
-from tickr.model.bundle import EXIT_BUNDLE, load_configured
+from tickr.model.bundle import EXIT_BUNDLE, Bundle, load_configured
 from tickr.model.decide import Score
 from tickr.model.errors import ModelRefused
 from tickr.model.features import full
@@ -72,6 +73,8 @@ log = logging.getLogger(__name__)
 
 class Heads(Protocol):
     """A loaded bundle (`tickr.model.bundle.Scorer`)."""
+
+    bundle: Bundle
 
     def score(self, rows: Any) -> dict[str, Any]: ...
 
@@ -121,7 +124,9 @@ class DayScores:
 
     def score(self, minute: int) -> dict[str, Score]:
         held = self.held()
-        result = self.live.close(minute, held=held)
+        # a bundle trained without held rows has no answer for them: `not_in_cohort`
+        result = self.live.close(minute, wanted=held,
+                                 held=held if self.exits.bundle.held_rows else ())
         out = {s: Score(s, minute, refused=r.cause) for s, r in result.refused.items()}
         p: dict[str, dict[str, float]] = {}
         if len(result.rows):
