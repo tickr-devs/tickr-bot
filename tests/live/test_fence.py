@@ -205,6 +205,25 @@ def test_a_store_that_is_busy_at_the_start_is_asked_again_at_the_first_send(send
     sender.trail("ap-s1")
 
 
+def test_a_store_that_is_busy_at_the_start_is_asked_again_at_the_next_read(sender, monkeypatch):
+    arm(sender)
+    sender.broker.outcomes.append("unknown")
+    with pytest.raises(OutcomeUnknown):
+        sender.place("ap-e1")
+    store = sender.fence._store
+    real = store.start_sender
+
+    def locked(*_args):
+        raise fence.sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(store, "start_sender", locked)
+    restarted(sender).begin()
+    sender.detail("ap-e1")  # still busy: the read itself goes on
+    assert len(waiting(sender)) == 1
+    monkeypatch.setattr(store, "start_sender", real)
+    sender.detail("ap-e1")
+    assert waiting(sender) == []
+
+
 def test_a_sell_is_never_sized_on_an_old_read(sender):
     open_position(sender)
     sender.fence._store.off(sender.fence.config.environment_name)

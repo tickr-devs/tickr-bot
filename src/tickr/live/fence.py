@@ -63,12 +63,15 @@ class LiveFence:
         self._absent_after = absent_after
         self._key: CredentialState | None = None  # the broker key this process runs
         self._epoch: int | None = None  # None: this process sends nothing (`start`)
+        self._begun = False  # the bot asked to be the sender (`begin`)
         self._read: tuple[datetime, list[Position], list[OrderDetail]] | None = None
         self._unsettled: set[str] = set()  # answered, but the store did not take it yet
 
     def begin(self) -> None:
         """`start` before the bot's first broker read, so that its reads settle what an earlier
-        process left open. A store that does not answer is asked again at the first send."""
+        process left open. A store that does not answer is asked again at the next Detail read
+        and at the first send."""
+        self._begun = True
         try:
             self.start()
         except (sqlite3.Error, OSError) as exc:
@@ -226,6 +229,8 @@ class LiveFence:
             self._prove(client_order_id, began, found[0])
 
     def _prove(self, client_order_id: str, began: datetime, detail: OrderDetail | None) -> None:
+        if self._epoch is None and self._begun:
+            self.begin()  # the store did not answer at the start
         if self._epoch is None:
             return  # a reader settles nothing
         try:
