@@ -132,11 +132,12 @@ def test_watchdog_checks_must_fit_between_day_end_check_and_close(config_path, k
         jobtimes.check_timings(config_module.load(config_path))
 
 
-def test_bad_watchdog_start_refused(config_path):
-    text = re.sub(r"(?m)^watchdog_start_local = .*$", 'watchdog_start_local = "9:05"',
+@pytest.mark.parametrize("key", ["watchdog_start_local", "operator_hold_reminder_local"])
+def test_bad_watchdog_time_refused(config_path, key):
+    text = re.sub(rf"(?m)^{key} = .*$", f'{key} = "9:05"',
                   config_path.read_text("utf-8"))
     config_path.write_text(text, "utf-8")
-    with pytest.raises(config_module.ConfigError, match="watchdog_start_local"):
+    with pytest.raises(config_module.ConfigError, match=key):
         jobtimes.schedule(config_module.load(config_path).runtime)
 
 

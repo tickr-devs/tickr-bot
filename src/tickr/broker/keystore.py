@@ -1,7 +1,8 @@
 """Where the credentials worker keeps the broker keys it stored (docs/broker-keys.md): one sealed
 file per generation in one environment's folder, on the server's data disk.
 
-A file is a fresh nonce, then AES-256-GCM over the key pair and its account id. The environment
+A file is a fresh nonce, then AES-256-GCM over the key pair, its account id and
+its confirmed access token. The environment
 and the generation are its associated data, so a file copied to another name or environment does
 not open. The data key is not on that disk: it reaches the worker in memory, from the server's
 secret store. The folder belongs to the worker's account alone, so neither the API nor
@@ -36,7 +37,8 @@ FORMAT = "tickr-broker-key-file/v1"
 FILE_MODE = 0o600  # the worker's account only
 OTHERS = 0o077  # permission bits of group and others
 NAME = re.compile(r"([1-9][0-9]*)\.key")
-FIELDS = frozenset({"app_key", "app_secret", "account_id"})
+TEXTS = frozenset({"app_key", "app_secret", "account_id"})  # each a non-empty text
+TOKEN = "token"  # noqa: S105 - a field name; null where the broker checks no token
 
 
 class KeyStoreRefused(Exception):
@@ -53,6 +55,7 @@ class StoredKey:
 
     candidate: Candidate
     account_id: str = field(repr=False)
+    token: str | None = field(repr=False)
 
 
 class SealedKeyStore:
@@ -70,16 +73,19 @@ class SealedKeyStore:
         self._environment = environment
         self._cipher = AESGCM(data_key)
 
-    def put(self, generation: int, candidate: Candidate, account_id: str) -> None:
+    def put(self, generation: int, candidate: Candidate, account_id: str,
+            token: str | None) -> None:
         """Keep the key for `generation`, on disk when this returns; never replaces a file."""
         if generation <= 0:
             raise KeyStoreRefused("a stored key needs a generation")
         if not isinstance(account_id, str) or not account_id:
             raise KeyStoreRefused("a stored key needs its account")
+        if token is not None and (not isinstance(token, str) or not token):
+            raise KeyStoreRefused("the access token is empty")
         nonce = secrets.token_bytes(NONCE_BYTES)
         sealed = nonce + self._cipher.encrypt(nonce, json.dumps({
             "app_key": candidate.app_key, "app_secret": candidate.app_secret,
-            "account_id": account_id}).encode("utf-8"), self._context(generation))
+            "account_id": account_id, TOKEN: token}).encode("utf-8"), self._context(generation))
         path = self._path(generation)
         temp = self._folder / f".{uuid.uuid4().hex}.tmp"
         cause, linked = None, False
@@ -117,11 +123,12 @@ class SealedKeyStore:
                 sealed[:NONCE_BYTES], sealed[NONCE_BYTES:], self._context(generation)))
         except (InvalidTag, ValueError):
             pass  # refused below, so the parser's error and what it read are not its context
-        if not isinstance(opened, dict) or set(opened) != FIELDS \
-                or not all(isinstance(value, str) and value for value in opened.values()):
+        if not isinstance(opened, dict) or set(opened) != TEXTS | {TOKEN} \
+                or not all(isinstance(value, str) and value for name, value in opened.items()
+                           if name != TOKEN or value is not None):
             raise KeyStoreRefused("the stored key does not open")
         return StoredKey(Candidate(opened["app_key"], opened["app_secret"]),
-                         opened["account_id"])
+                         opened["account_id"], opened[TOKEN])
 
     def keep_only(self, generation: int) -> None:
         """Delete every key but that of `generation` (0: all), and files a crash left half

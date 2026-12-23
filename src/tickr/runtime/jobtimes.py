@@ -56,12 +56,18 @@ def _local_time(key: str, value: str) -> LocalTime:
     return LocalTime(hour, minute)
 
 
+def hold_reminder(runtime: RuntimeConfig) -> LocalTime:
+    """`[runtime] operator_hold_reminder_local`, validated."""
+    return _local_time("operator_hold_reminder_local", runtime.operator_hold_reminder_local)
+
+
 def schedule(runtime: RuntimeConfig) -> Schedule:
     """Validated job schedule from [runtime]; refuses bad times, weekdays and timeouts."""
     preflight = _local_time("preflight_start_local", runtime.preflight_start_local)
     bot = _local_time("bot_start_local", runtime.bot_start_local)
     watchdog = _local_time("watchdog_start_local", runtime.watchdog_start_local)
     nightly = _local_time("nightly_fetch_start_local", runtime.nightly_fetch_start_local)
+    hold_reminder(runtime)
     if (preflight.hour, preflight.minute) >= (bot.hour, bot.minute):
         raise ConfigError("[runtime] preflight_start_local must be before bot_start_local")
     if (watchdog.hour, watchdog.minute) > (bot.hour, bot.minute):
