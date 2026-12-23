@@ -69,8 +69,14 @@ Measurement, no thresholds: receipt time and lag per symbol, REST requests and
 rate-limit answers, late arrivals (a version received after a snapshot whose cutoff already
 passed its SIP time) and stream rows that share a SIP millisecond, are counted, not judged.
 
-Memory: rows are held in Python tuples in memory for the day. A full-market day of quotes is
-far larger than a cohort's; the capacity of either path is not measured yet and no cap is
+Memory: a version is held as a Python tuple until `TickStore.settle` releases it. The live
+conversion settles, after every close, the events it converted (and everything received of a
+symbol it refuses for the day), so the store holds the minutes not converted yet and the day so
+far of the symbols still waiting to enter, never the whole day. After that a key has no version
+to compare with: whatever arrives for a settled time is late, whether it repeats the event or
+changes it, and the conversion refuses its symbol (`tick_late`). A snapshot as of a cutoff before
+the last settlement refuses (`tick_snapshot_settled`). Without `settle` (a study, a measurement)
+the whole day stays. The capacity of the full-market subscription is not measured and no cap is
 invented here.
 
 Not decided here: which subscription path runs (`[massive] tick_subscription`, "symbols" or
@@ -85,7 +91,9 @@ from __future__ import annotations
 import collections
 import dataclasses
 import datetime
+import functools
 import json
+import operator
 import threading
 import time
 import types
@@ -150,6 +158,15 @@ QUOTE_SIDES = {"ask_price", "ask_size", "bid_price", "bid_size"}
 HTTP_TOO_MANY_REQUESTS = "429"  # protocol constant: the status of a rate-limit answer
 
 
+# Per kind, prepared once for `stream_row`, which runs for every message: an empty row, and
+# (stream key, column, is a millisecond time, is a code list) of every key but the symbol.
+_EMPTY: dict[str, dict[str, Any]] = {"trades": dict.fromkeys(TRADE_COLUMNS),
+                                     "quotes": dict.fromkeys(QUOTE_COLUMNS)}
+_STREAM_FIELDS = {kind: tuple((key, col, key in STREAM_MS, col in CODE_COLUMNS)
+                              for key, col in fields.items() if col != "ticker")
+                  for kind, fields in (("trades", TRADE_STREAM), ("quotes", QUOTE_STREAM))}
+
+
 def columns(kind: str) -> tuple[str, ...]:
     return (TRADE_COLUMNS if kind == "trades" else QUOTE_COLUMNS) + EXTRA_COLUMNS
 
@@ -184,16 +201,17 @@ def stream_row(kind: str, message: Mapping[str, Any]) -> dict[str, Any]:
             raise ModelRefused("tick_unreadable", f"a {CHANNELS[kind]} message without {key}")
     if not isinstance(message["sym"], str) or not message["sym"]:
         raise ModelRefused("tick_unreadable", f"a {CHANNELS[kind]} message without sym")
-    row: dict[str, Any] = dict.fromkeys(TRADE_COLUMNS if kind == "trades" else QUOTE_COLUMNS)
-    for key, col in (TRADE_STREAM if kind == "trades" else QUOTE_STREAM).items():
+    row: dict[str, Any] = _EMPTY[kind].copy()
+    for key, col, ms, code in _STREAM_FIELDS[kind]:
         value = message.get(key)
-        if value is None or col == "ticker":
-            row[col] = value
-        elif col in CODE_COLUMNS:
-            row[col] = _codes(value, f"{CHANNELS[kind]}.{key}")
-        else:
-            value = _number(value, f"{CHANNELS[kind]}.{key}")
-            row[col] = value * NS_PER_MS if key in STREAM_MS else value
+        if value is None:
+            continue
+        if code:
+            value = _codes(value, f"{CHANNELS[kind]}.{key}")
+        elif type(value) is not int and type(value) is not float:
+            raise ModelRefused("tick_unreadable", f"{CHANNELS[kind]}.{key}")
+        row[col] = value * NS_PER_MS if ms else value
+    row["ticker"] = message["sym"]
     return row
 
 
@@ -295,6 +313,19 @@ def _same(col: str, a: Any, b: Any) -> bool:
     return col in CODE_COLUMNS and a in (None, "") and b in (None, "")
 
 
+def _chosen(seen: list[tuple[Any, ...]]) -> tuple[Any, ...]:
+    """The version a decision uses: the latest REST one, else the latest stream one."""
+    return seen[0] if len(seen) == 1 else max(seen, key=lambda v: (v[-1] == REST, v[-2]))
+
+
+def _latest_stream(last: dict[str, tuple[int, int]], seen: list[tuple[Any, ...]],
+                   ts: int) -> None:
+    """Moves `last` (ticker -> receipt and SIP ns of its latest stream version) by `seen`."""
+    for v in seen:
+        if v[-1] == STREAM and v[-2] >= last.get(v[0], (-1, 0))[0]:
+            last[v[0]] = (v[-2], v[ts])
+
+
 class TickStore:
     """Every version of the session date's trades and quotes (see the module text). Thread-safe:
     the stream thread and a backfill add, the decision side takes snapshots."""
@@ -318,13 +349,16 @@ class TickStore:
         # measurement counts: other_day, late, same_ms_trades / _quotes / _trade_quote
         self.counts: collections.Counter[str] = collections.Counter()
         self._cutoff = 0  # the latest cutoff a snapshot was taken at
+        self._settled = 0  # the receipt cutoff of the latest settlement
+        # ticker -> (recv_ns, SIP ns) of the latest stream version among the settled ones
+        self._settled_last: dict[str, tuple[int, int]] = {}
         self._last_ms: dict[tuple[str, str], int] = {}  # (kind, ticker) -> last stream SIP ms
         self._lock = threading.Lock()
 
     def add(self, kind: str, rows: list[dict[str, Any]], recv_ns: int, source: str) -> int:
         """Keeps every row as a version received at `recv_ns` from `source`; returns how many
         were the first version of their key. A row of another New York day is counted, dropped."""
-        cols = self.cols[kind]
+        fields = operator.itemgetter(*self.cols[kind][:-len(EXTRA_COLUMNS)])
         new = 0
         with self._lock:
             held = self.versions[kind]
@@ -333,7 +367,7 @@ class TickStore:
                 if not self.start_ns <= ts < self.end_ns:
                     self.counts["other_day"] += 1
                     continue
-                version = tuple({**row, "recv_ns": recv_ns, "source": source}[c] for c in cols)
+                version = (*fields(row), recv_ns, source)
                 key = (row["ticker"], row["sequence_number"])
                 if ts < self._cutoff < recv_ns:
                     self.counts["late"] += 1
@@ -343,15 +377,41 @@ class TickStore:
                     # the last row received, not the highest SIP time: a row out of SIP order
                     # does not move the verified end forward (the stricter bound)
                     self._last_sip[(kind, row["ticker"])] = ts
-                versions = held.setdefault(key, [])
-                if not versions:
+                versions = held.get(key)
+                if versions is None:
+                    held[key] = [version]
                     new += 1
-                else:
-                    conflict = self._conflict(kind, versions[-1], version)
-                    if conflict is not None:
-                        self.conflicts.append(conflict)
+                    continue
+                conflict = self._conflict(kind, versions[-1], version)
+                if conflict is not None:
+                    self.conflicts.append(conflict)
                 versions.append(version)
         return new
+
+    def settle(self, through: Mapping[str, int], cutoff_ns: int) -> int:
+        """Releases the versions received by `cutoff_ns` of every event the caller is done with:
+        those of a symbol of `through` whose chosen version is before its SIP ns. A version
+        received later stays, so the next snapshot shows it. Returns how many events left."""
+        gone = 0
+        with self._lock:
+            self._settled = max(self._settled, cutoff_ns)
+            last = self._settled_last
+            for kind in KINDS:
+                ts = self.cols[kind].index("sip_timestamp")
+                held = self.versions[kind]
+                kept: dict[tuple[str, int], list[tuple[Any, ...]]] = {}
+                for key, versions in held.items():
+                    end = through.get(key[0])
+                    seen = [] if end is None else [v for v in versions if v[-2] <= cutoff_ns]
+                    if end is None or not seen or _chosen(seen)[ts] >= end:
+                        kept[key] = versions
+                        continue
+                    gone += 1
+                    _latest_stream(last, seen, ts)
+                    if len(seen) < len(versions):
+                        kept[key] = [v for v in versions if v[-2] > cutoff_ns]
+                self.versions[kind] = kept
+        return gone
 
     def _same_ms(self, kind: str, ticker: str, ms: int) -> None:
         other = "quotes" if kind == "trades" else "trades"
@@ -432,10 +492,13 @@ class TickStore:
             self.windows.append(window)
 
     def snapshot(self, cutoff_ns: int) -> TickSnapshot:
-        """What had arrived by `cutoff_ns` (receipt time), frozen for one decision."""
+        """What had arrived by `cutoff_ns` (receipt time) and is not settled, frozen for one
+        decision."""
         rows: dict[str, tuple[tuple[Any, ...], ...]] = {}
-        last: dict[str, tuple[int, int]] = {}  # ticker -> (last stream recv_ns, its SIP ns)
         with self._lock:
+            if cutoff_ns < self._settled:
+                raise ModelRefused("tick_snapshot_settled", f"{cutoff_ns} < {self._settled}")
+            last = dict(self._settled_last)  # ticker -> (last stream recv_ns, its SIP ns)
             self._cutoff = max(self._cutoff, cutoff_ns)
             for kind in KINDS:
                 ts, seq = (self.cols[kind].index(c) for c in ("sip_timestamp", "sequence_number"))
@@ -444,11 +507,9 @@ class TickStore:
                     seen = [v for v in versions if v[-2] <= cutoff_ns]
                     if not seen:
                         continue
-                    chosen.append(max(seen, key=lambda v: (v[-1] == REST, v[-2])))
-                    for v in seen:
-                        if v[-1] == STREAM and v[-2] >= last.get(v[0], (-1, 0))[0]:
-                            last[v[0]] = (v[-2], v[ts])
-                chosen.sort(key=lambda v: (v[0], v[ts], v[seq]))
+                    chosen.append(_chosen(seen))
+                    _latest_stream(last, seen, ts)
+                chosen.sort(key=operator.itemgetter(0, ts, seq))
                 rows[kind] = tuple(chosen)
             gaps = {key: tuple(
                 g if g.up_ns is not None and g.up_ns <= cutoff_ns
@@ -489,9 +550,22 @@ class TickSnapshot:
     def resolutions(self) -> tuple[tuple[Conflict, int | None], ...]:
         return tuple((c, self._resolved(c)) for c in self.conflicts)
 
-    def _complete(self, symbol: str, kind: str) -> list[Window]:
-        return [w for w in self.windows
-                if w.symbol == symbol and w.kind == kind and w.cause is None]
+    @functools.cached_property
+    def _windows(self) -> Mapping[tuple[str, str], tuple[Window, ...]]:
+        """The complete windows of each (symbol, kind): `refusal` asks for every symbol."""
+        found: dict[tuple[str, str], list[Window]] = {}
+        for w in self.windows:
+            if w.cause is None:
+                found.setdefault((w.symbol, w.kind), []).append(w)
+        return {k: tuple(v) for k, v in found.items()}
+
+    def _complete(self, symbol: str, kind: str) -> tuple[Window, ...]:
+        return self._windows.get((symbol, kind), ())
+
+    @functools.cached_property
+    def _unresolved(self) -> frozenset[str]:
+        """The symbols with an unresolved conflict that touches an input."""
+        return frozenset(c.ticker for c, r in self.resolutions if c.inputs and r is None)
 
     def _resolved(self, c: Conflict) -> int | None:
         return min((w.recv_ns for w in self._complete(c.ticker, c.kind)
@@ -570,7 +644,7 @@ class TickSnapshot:
             found = "missing" if gap.up_ns is None else self._coverage(symbol, gap, gap.up_ns)
             if found is not None:
                 return "tick_gap" if found == "missing" else "tick_coverage_unverified"
-        if any(c.ticker == symbol and c.inputs and r is None for c, r in self.resolutions):
+        if symbol in self._unresolved:
             return "tick_conflict"
         return None
 

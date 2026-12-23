@@ -706,3 +706,32 @@ def test_unknown_subscription_mode_is_refused_by_the_config(tmp_path):
     (tmp_path / "config" / "bot.toml").write_text(text, "utf-8")
     with pytest.raises(config.ConfigError):
         config.load(tmp_path / "config" / "bot.toml")
+
+
+def _trade(ticker, seq, ts, price=10.0):
+    return {**dict.fromkeys(ticks.TRADE_COLUMNS), "ticker": ticker, "exchange": 4,
+            "price": price, "size": 100, "sip_timestamp": ts, "sequence_number": seq}
+
+
+def test_settle_releases_what_is_done_and_keeps_what_came_later():
+    """Settled: the events of the named symbols before their time, received by the cutoff. Kept:
+    other symbols, later events, and a version received after the cutoff. The lag of a symbol
+    survives; a snapshot as of an earlier cutoff refuses instead of showing a partial day."""
+    store = ticks.TickStore(DAY)
+    store.add("trades", [_trade("A", 1, T0), _trade("A", 2, T0 + 60), _trade("B", 1, T0)],
+              T0 + 100, ticks.STREAM)
+    store.add("trades", [_trade("A", 3, T0 + 1), _trade("A", 1, T0, 11.0)], T0 + 200,
+              ticks.STREAM)
+    before = store.snapshot(T0 + 100)
+    assert store.settle({"A": T0 + 50}, T0 + 100) == 1
+    after = store.snapshot(T0 + 200)
+    assert [(r[0], r[7], r[4]) for r in after.rows["trades"]] == [
+        ("A", 1, 11.0), ("A", 3, 10.0), ("A", 2, 10.0), ("B", 1, 10.0)]
+    assert len(before.rows["trades"]) == 3
+    assert store.settle({"A": T0 + 100}, T0 + 200) == 3
+    left = store.snapshot(T0 + 300)
+    assert [r[0] for r in left.rows["trades"]] == ["B"]
+    assert left.lag("A") == after.lag("A") and left.lag("A") is not None
+    with pytest.raises(ModelRefused) as exc:
+        store.snapshot(T0 + 199)
+    assert exc.value.cause == "tick_snapshot_settled"

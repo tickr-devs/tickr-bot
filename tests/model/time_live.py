@@ -275,10 +275,7 @@ def _one(cfg, m: int, hm: str, today, state, args, work: Path) -> dict:
     for s in cohort:
         stream.add(s)
         lf.symbols[s] = live._Symbol(since=start - 1, entered=m - 1)
-    for kind, rows in store.snapshot(lo).rows.items():  # the day before m, converted already
-        cols = feed.columns(kind)[:-2]
-        seq = cols.index("sequence_number")
-        lf.taken[kind] = {(r[0], r[seq]): r[:len(cols)] for r in rows}
+    store.settle(dict.fromkeys(cohort, lo), lo)  # the day before m, converted already
     lf.closed = m - 1
     lf.carry = (pd.concat(carry_t, ignore_index=True), pd.concat(carry_q, ignore_index=True))
     print(f"{hm}: set up in {time.perf_counter() - t0:.1f} s, cohort {len(cohort)}, "
