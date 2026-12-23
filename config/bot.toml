@@ -740,7 +740,10 @@ web_cors_max_age_seconds = 600
 # change) is reachable with the cookie, but DELETE /devices (sign the account's other devices out) on that socket when
 # "/devices" is listed, and POST /account/onboarding/tour-seen (mark the account's tour seen) when "/account/onboarding"
 # is; read by the api server.
-web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/account/onboarding"]
+web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/account/onboarding", "/broker"]
+# Whether the site's page may enter, choose and remove a broker key (POST /broker/key on its live socket, handed to the
+# credentials worker; needs an environment with a credential_state_file); off answers 404; read by the api server.
+web_broker_keys_enabled = false
 # Whether a signed-in device may list its account's devices and sign others out (GET and DELETE /devices,
 # api/devicelist.py); off answers 404. The model, system and app a device reports at sign-in are kept either way; read by
 # the api server at start.
@@ -1965,9 +1968,10 @@ grant_audience = "https://api.tickr.bot/broker"
 # Longest life of a grant that changes a key, exp minus iat, seconds: one relayed request; read by the credentials
 # worker.
 grant_max_lifetime_seconds = 60
-# Longest life of a grant that only looks at a change, exp minus iat, seconds: approve_seconds and choose_seconds below,
-# so one passkey check covers the change; config/auth.toml [broker] read_lifetime_seconds; read by the credentials worker.
-read_grant_max_lifetime_seconds = 600
+# Longest life of a grant that only looks at a change, exp minus iat, seconds: approve_seconds and choose_seconds below
+# with the time to send the key and a margin, so one passkey check covers the change; config/auth.toml [broker]
+# read_lifetime_seconds; read by the credentials worker.
+read_grant_max_lifetime_seconds = 720
 # Name of the env variable holding the worker's private key that opens sealed keys (base64 of a PKCS#8 PEM, RSA of
 # 3072 bits or more); read by the credentials worker.
 private_key_variable = "TICKR_KEYS_PRIVATE_KEY"
@@ -1980,6 +1984,12 @@ digest_key_variable = "TICKR_KEYS_DIGEST_KEY"
 # Folder of the worker's sockets, one per environment, `<environment>.sock` (absolute; setgid, the API's group);
 # written by the credentials worker.
 socket_dir = "/run/tickr-keys/socket"
+# Uid of the server's tickr-keys account (tickr-infra ops/aws/bot keys_uid): the API hands a request to no socket of
+# another account; read by the api server.
+worker_uid = 1502
+# Seconds the API waits for the worker's answer: a new key's first question to Webull is asked within it; read by the
+# api server.
+relay_timeout_seconds = 20
 # Uid and gid of the only account the worker answers and hands keys to: the bot image's user (TICKR_UID in
 # .github/workflows/server-image.yml); read by the credentials worker.
 reader_uid = 1500

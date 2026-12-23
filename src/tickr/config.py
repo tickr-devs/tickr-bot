@@ -322,6 +322,7 @@ class ApiConfig:
     web_activity_write_seconds: int
     web_cors_max_age_seconds: int
     web_read_routes: tuple[str, ...]
+    web_broker_keys_enabled: bool
     devices_enabled: bool
     onboarding_file: str
     device_sign_out_limit: int
@@ -703,6 +704,8 @@ class BrokerKeysConfig:
     data_key_variable: str
     digest_key_variable: str
     socket_dir: str
+    worker_uid: int
+    relay_timeout_seconds: int
     reader_uid: int
     answer_timeout_seconds: int
     socket_backlog: int

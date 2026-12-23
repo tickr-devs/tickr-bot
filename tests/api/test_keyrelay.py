@@ -1,0 +1,185 @@
+"""POST /broker/key on the live socket of the site's page (api/keyrelay.py): a whole key change
+through the API and the credentials worker's real socket, and what the relay does when either
+end is wrong."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from broker.test_keysocket import desk as desk  # noqa: F401 - fixtures used below
+from broker.test_keysocket import server as worker  # noqa: F401
+from broker.test_keysocket import state as state  # noqa: F401
+from broker.test_keyworker import NOW, PAIR
+
+from tickr import config
+from tickr.api import authsocket, contract, keyrelay, websession
+from tickr.api.contract import BrokerKeyCause as Cause
+from tickr.api.server import _web
+from tickr.broker import enrollment, keyentry, keystate, keyworker
+from tickr.config import ConfigError
+
+from .schema_check import errors
+from .test_live import ask, open_live, reply, send
+from .test_revocation import ACCOUNT, sign_in
+from .test_revocation import provider as provider  # noqa: F401
+from .test_revocation import settings as revocation_settings  # noqa: F401
+from .test_server import ROOT, schema
+from .test_session import alerts as alerts  # noqa: F401
+from .test_session import serve as serve  # noqa: F401
+from .test_session import settings as base_settings  # noqa: F401
+from .test_signin import RULES
+from .test_websession import grant, opened, page, web
+from .test_websession import settings as settings  # noqa: F401
+
+
+@pytest.fixture
+def relay(worker):  # noqa: F811
+    worker.path.rename(worker.path.with_name("paper.sock"))
+    folder = worker.path.parent
+    yield keyrelay.RelaySettings(folder, frozenset({"paper"}),
+                                 authsocket.Source(folder, os.getuid(), 5, 8192), 8192)
+
+
+def answering(worker, times=1):  # noqa: F811
+    """The worker answers the next `times` requests on a thread of its own."""
+    def run():
+        for _ in range(times):
+            worker.answer_one()
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_a_key_is_entered_chosen_and_removed_from_the_page(
+        settings, serve, provider, relay, worker, desk, alerts, capsys):  # noqa: F811
+    server = serve(replace(settings, web=replace(
+        settings.web, keys=relay, read_routes=frozenset({"/broker"}))))
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as ws:
+        def step(action, token, **fields):
+            thread = answering(worker)
+            got = ask(ws, f"k-{action}", "POST", keyrelay.ROUTE, body={
+                "environment": "paper", "action": action, "grant": token, **fields})
+            thread.join(5)
+            assert got["status"] == 200, got
+            assert errors(schema("broker-key-answer-v1"), got["body"]) == []
+            return contract.from_jsonable(contract.BrokerKeyAnswerV1, got["body"])
+
+        contract.write_broker(server.settings.broker_path, contract.BrokerV1(()))
+        assert ask(ws, "b", "GET", "/broker")["body"]["owner"] == ACCOUNT
+        envelope = desk.seal()
+        attempt = step("create", desk.create(envelope), envelope=envelope).attempt
+        assert (attempt.state, attempt.key_last4) == ("pending", "8K2Q")
+        worker.worker.poll(NOW)
+        attempt = step("read", desk.grant("read")).attempt
+        assert (attempt.state, attempt.choices[0].label) == ("valid", "Margin · •••• 4821")
+        select = desk.grant("select", generation=None, attempt=attempt.attempt_id)
+        assert step("select", select, handle=attempt.choices[0].handle).generation == 1
+        assert step("read", desk.grant("read")).pending == "replace"
+        again = step("select", select, handle=attempt.choices[0].handle)
+        assert again.refused.code is Cause.CONFIRM_AGAIN
+        remove = desk.grant("remove", generation=1, mode="now")
+        assert step("remove", remove).refused.code is Cause.CHANGE_UNDER_WAY
+        assert worker.worker.adopted(1)
+        assert step("remove", desk.grant("remove", generation=1, mode="now")).refused is None
+    told = [text for _, text in alerts.shown if "broker key" in text]
+    assert [t.split(" by ")[0] for t in told] == [
+        "broker key create (paper)", "broker key select (paper)", "broker key remove (paper)"]
+    logged = capsys.readouterr()
+    for secret in (*PAIR.values(), envelope, select):
+        assert secret not in logged.out + logged.err + json.dumps(alerts.shown)
+
+
+def test_the_page_gets_other_answers_while_the_worker_is_asked(
+        settings, serve, provider, relay, worker, desk):  # noqa: F811
+    server = serve(replace(settings, web=replace(settings.web, keys=relay)))
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as ws:
+        send(ws, type="request", id="key", method="POST", path=keyrelay.ROUTE, key=None,
+             body={"environment": "paper", "action": "read", "grant": desk.grant("read")})
+        assert ask(ws, "active", "POST", websession.ACTIVE_ROUTE, body={})["status"] == 204
+        answering(worker)
+        assert reply(ws, "key")["status"] == 200
+
+
+def test_only_the_page_reaches_it_and_only_while_it_is_on(settings, serve, provider,
+                                                          relay):  # noqa: F811
+    body = {"environment": "paper", "action": "read", "grant": "g"}
+    server = serve(settings)
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as ws:
+        assert ask(ws, "k1", "POST", keyrelay.ROUTE, body=body)["status"] == 404
+    server = serve(replace(settings, web=replace(settings.web, keys=relay)))
+    cookie, _, _ = opened(server, provider)
+    assert web(server, "POST", keyrelay.ROUTE, cookie, body=body)[0].status == 403
+    token = json.loads(sign_in(server, grant(provider, sv=0), "Dana iPhone")[1])["access_token"]
+    with open_live(server, token) as ws:
+        assert ask(ws, "k1", "POST", keyrelay.ROUTE, body=body)["status"] == 404
+
+
+@pytest.mark.parametrize("change", [
+    {"environment": "elsewhere"}, {"environment": "../paper"}, {"environment": ["paper"]},
+    {"environment": None}, {"action": "sell"}, {"action": 1}, {"grant": 1}, {"handle": "h"},
+    {"action": "create"}, {"format": "x"}, {"mode": 1}])
+def test_another_shape_is_refused_before_anything_is_sent(relay, change):
+    with pytest.raises(keyrelay.BadKeyRequest):
+        keyrelay.relay(relay, {"environment": "paper", "action": "read", "grant": "g", **change})
+
+
+def test_a_silent_missing_or_foreign_worker(relay, worker):  # noqa: F811
+    body = {"environment": "paper", "action": "read", "grant": "g"}
+    foreign = replace(relay, peer=replace(relay.peer, uid=os.getuid() + 1))
+    with pytest.raises(keyrelay.RelayFailed, match="nothing was sent"):
+        keyrelay.relay(foreign, body)
+    slow = replace(relay, peer=replace(relay.peer, timeout_seconds=0.2))
+    with pytest.raises(keyrelay.RelayFailed, match="read what came"):
+        keyrelay.relay(slow, body)
+    with pytest.raises(keyrelay.RelayFailed, match="nothing was sent"):
+        keyrelay.relay(replace(relay, folder=relay.folder / "missing"), body)
+
+
+@pytest.mark.parametrize("answer", [
+    "", "[]", "{}", '{"format": "x"}', '{"format": "F", "refused": 1}',
+    '{"format": "F", "generation": "1"}', '{"format": "F", "pending": "later"}',
+    '{"format": "F", "attempt": {"id": "a"}}'])
+def test_an_answer_in_no_known_shape_is_no_answer(relay, monkeypatch, answer):
+    monkeypatch.setattr(authsocket, "exchange", lambda *_: answer.replace(
+        '"F"', json.dumps(keyrelay.ANSWER_FORMAT)))
+    with pytest.raises(keyrelay.RelayFailed, match="read what came"):
+        keyrelay.relay(relay, {"environment": "paper", "action": "read", "grant": "g"})
+
+
+def test_the_causes_with_a_code_are_the_workers_own():
+    written = " ".join(Path(m.__file__).read_text("utf-8") for m in (
+        enrollment, keyentry, keystate, keyworker))
+    webull = (Path(enrollment.__file__).parent / "webull" / "keycheck.py").read_text("utf-8")
+    for text in (*keyrelay._CAUSES, keyrelay._UNDER_WAY):
+        assert text in written + webull, text
+    assert keyrelay._cause("the key could not be stored; the active key is unchanged").code \
+        is Cause.OTHER
+    assert keyrelay._cause("the grant expired: ask again").code is Cause.CONFIRM_AGAIN
+
+
+def test_the_states_are_the_workers_own():
+    assert {s.value for s in enrollment.AttemptState} == set(contract.BrokerKeyAttemptState)
+
+
+def test_it_is_off_as_shipped_and_needs_an_environment_with_entered_keys(tmp_path):
+    cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+    cfg = replace(cfg, api=replace(cfg.api, web_session_enabled=True))
+    assert _web(cfg, RULES).keys is None
+    on = replace(cfg, api=replace(cfg.api, web_broker_keys_enabled=True))
+    with pytest.raises(ConfigError, match="credential_state_file"):
+        _web(on, RULES)
+    name = cfg.environment_name
+    env = replace(cfg.environment, credential_state_file="/srv/tickr-keys/state/x.json")
+    keys = _web(replace(on, environments={**cfg.environments, name: env}), RULES).keys
+    assert keys.environments == {name} and keys.folder == Path(cfg.broker_keys.socket_dir)
+    never = replace(cfg.broker_keys, relay_timeout_seconds=0)
+    with pytest.raises(ConfigError, match="relay_timeout_seconds"):
+        _web(replace(on, environments={**cfg.environments, name: env}, broker_keys=never), RULES)

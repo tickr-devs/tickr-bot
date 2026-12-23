@@ -137,6 +137,7 @@ class Peer:
     `call(method, target, key, body)` runs one route as the handler would; `authorize()` runs
     the handler's checks again with the upgrade's headers (None: still allowed);
     `readable(target)` / `writable(method, path)` say whether the socket serves a route;
+    `slow(path)`: a write that waits for another process, so it runs beside the socket's loop;
     `yields`: it gives its place to an app's socket when every place is taken (the site's page,
     which only reads, while an app commands the bot over its socket)."""
 
@@ -147,6 +148,7 @@ class Peer:
     readable: Callable[[str], bool]
     writable: Callable[[str, str], bool]
     yields: bool = False
+    slow: Callable[[str], bool] = lambda _path: False
 
 
 class Registry:
@@ -479,9 +481,15 @@ class Connection:
         refused = self._authorize()  # every command is checked at the moment it arrives
         if refused is not None:
             return refused
+        if self.peer.slow(route):
+            self._pool.submit(self._write, request, body)
+        else:
+            self._write(request, body)
+        return None
+
+    def _write(self, request: contract.LiveRequestV1, body: bytes | None) -> None:
         self._reply(request.id, self.peer.call(request.method.value, request.path, request.key,
                                                b"{}" if body is None else body))
-        return None
 
     def _read(self, frame_id: str, path: str, key: str | None) -> None:
         answer = self.peer.call(LiveMethod.GET.value, path, key, None)

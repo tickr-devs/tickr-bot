@@ -60,6 +60,7 @@ from tickr.api import (
     devicelist,
     devices,
     flow,
+    keyrelay,
     live,
     onboarding,
     revocation,
@@ -75,6 +76,7 @@ from tickr.api.advisor import DecisionRefused, advisor_document, record_decision
 from tickr.api.after import AfterSettings, SkippedAfter
 from tickr.api.alerts import AlertsSettings, alerts_document, push_token_document
 from tickr.api.botstart import StartRefused, StartSettings, run_command, start_bot
+from tickr.api.brokergrant import Action
 from tickr.api.causes import safe_cause
 from tickr.api.chart import Chart, ChartRefused, ChartSettings, parse_before, parse_query
 from tickr.api.chart_live import LiveCharts, LiveChartSettings
@@ -221,7 +223,7 @@ BODY_CREDENTIAL_ROUTES = (PAIR_ROUTE, SESSION_ROUTE, REFRESH_ROUTE)
 # names a subset).
 # Commands, Live, settings, push and step-up routes are never here: a cookie cannot reach them.
 WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/events", "/alerts",
-                DEVICES_ROUTE, ONBOARDING_ROUTE)
+                DEVICES_ROUTE, ONBOARDING_ROUTE, BROKER)
 # Fewest random bytes in a token or pairing code: 128 bits, the usual floor for a bearer secret.
 MIN_SECRET_BYTES = 16
 IPV6_BITS = 128  # length of an IPv6 address (protocol constant)
@@ -1951,7 +1953,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/account":
                 self._account()
             elif path == BROKER:
-                self._bot_file(self.server.broker)
+                self._bot_file(self._broker)
             elif path == BROKER_ACCOUNTS:
                 self._bot_file(self.server.broker_accounts)
             elif path == "/quotes":
@@ -2012,6 +2014,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == websession.ACTIVE_ROUTE and self._live_inner:
                 self._web_active()
+                return
+            if path == keyrelay.ROUTE and self._live_inner:
+                self._broker_key()
                 return
             if path == SESSION_ROUTE and self.server.remote:
                 self._sign_in()
@@ -2632,6 +2637,29 @@ class Handler(BaseHTTPRequestHandler):
         self._device_session_alert(f"browser {name!r} signed out on the site{left}")
         self._send(204, b"", "application/json", {"Set-Cookie": websession.clear_cookie(web)})
 
+    def _broker_key(self) -> None:
+        """POST /broker/key on the page's live socket: the credentials worker's answer. The body
+        holds a grant and a sealed key, so nothing of it is logged or put into an error."""
+        web = self.server.settings.web
+        relay = None if web is None else web.keys
+        if relay is None:
+            self._error("not_found", f"{keyrelay.ROUTE} is off")
+            return
+        body = self._read_json_body(max_bytes=relay.max_request_bytes)
+        if body is None:
+            return
+        try:
+            answer = keyrelay.relay(relay, body)
+        except keyrelay.BadKeyRequest as bad:
+            self._error("bad_request", bad.cause)
+            return
+        except keyrelay.RelayFailed as failed:
+            self._error("unavailable", failed.cause)
+            return
+        if answer.refused is None and body["action"] != Action.READ:
+            self._risk_used(f"broker key {body['action']} ({body['environment']})")
+        self._json(200, answer)
+
     def _web_active(self) -> None:
         """POST /web/session/active on the page's live socket, which checked the session just
         before (`_live_check`): the owner did something, so the session's idle end moves; 204."""
@@ -2830,7 +2858,7 @@ class Handler(BaseHTTPRequestHandler):
                          call=self._live_call, authorize=self._live_check,
                          readable=_web_readable(web) if page and web else _live_readable,
                          writable=_web_writable(web) if page and web else _live_writable,
-                         yields=page)
+                         yields=page, slow=lambda path: path == keyrelay.ROUTE)
         connection = live.Connection(self.connection, protocol, peer, settings,
                                      self.server.clock, self.server.live_epoch)
         refused = self.server.live.admit(connection)
@@ -3316,6 +3344,19 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._json(200, result)
 
+    def _broker(self) -> contract.BrokerV1 | ErrorV1:
+        """The broker keys, with the account the asking device signed in with."""
+        found = self.server.broker()
+        if isinstance(found, ErrorV1) or self.device_sha is None:
+            return found
+        with self.server.pair_lock, _pairing_lock(self.server.settings):
+            try:
+                paired = load_devices(self.server.settings)
+            except (OSError, devices.DeviceFileError):
+                return ErrorV1("unavailable", "the device list cannot be read")
+        session = next((d.session for d in paired if d.sha256 == self.device_sha), None)
+        return found if session is None else replace(found, owner=session.account)
+
     def _events(self) -> None:
         """GET /events?date=: what the bot did on one New York date (today without `date`),
         from its journal opened read-only (display only)."""
@@ -3486,14 +3527,16 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, document)
 
     @overload
-    def _read_json_body(self) -> dict[str, Any] | None: ...
+    def _read_json_body(self, *, max_bytes: int | None = None) -> dict[str, Any] | None: ...
 
     @overload
     def _read_json_body(self, allow_list: bool) -> dict[str, Any] | list[Any] | None: ...
 
-    def _read_json_body(self, allow_list: bool = False) -> dict[str, Any] | list[Any] | None:
+    def _read_json_body(self, allow_list: bool = False, *,
+                        max_bytes: int | None = None) -> dict[str, Any] | list[Any] | None:
         """The request's JSON body: an object, or also an array with `allow_list`; None after
-        answering the error."""
+        answering the error. `max_bytes`: a route's own bound instead of the shared one."""
+        limit = self.server.settings.max_request_body_bytes if max_bytes is None else max_bytes
         media = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if media != JSON_TYPE:
             self._error("unsupported_media_type", f"Content-Type must be {JSON_TYPE}")
@@ -3503,9 +3546,8 @@ class Handler(BaseHTTPRequestHandler):
             self._error("length_required", "Content-Length is required")
             return None
         length = int(length_header)
-        if length > self.server.settings.max_request_body_bytes:
-            self._error("payload_too_large",
-                        f"body is limited to {self.server.settings.max_request_body_bytes} bytes")
+        if length > limit:
+            self._error("payload_too_large", f"body is limited to {limit} bytes")
             return None
         try:
             body = contract.parse_json(self.rfile.read(length))
@@ -3545,10 +3587,14 @@ def _web_readable(web: websession.WebRules) -> Callable[[str], bool]:
 def _web_writable(web: websession.WebRules) -> Callable[[str, str], bool]:
     """The writes of the site's page: the owner did something; while the page reads the device
     list, signing the account's other devices out; while it reads the onboarding marks, marking
-    the tour seen."""
-    writes = {("POST", websession.ACTIVE_ROUTE)} | (
-        {("DELETE", DEVICES_ROUTE)} if DEVICES_ROUTE in web.read_routes else set()) | (
-        {("POST", TOUR_SEEN_ROUTE)} if ONBOARDING_ROUTE in web.read_routes else set())
+    the tour seen; while it is on, a broker key change."""
+    writes = {("POST", websession.ACTIVE_ROUTE)}
+    if DEVICES_ROUTE in web.read_routes:
+        writes.add(("DELETE", DEVICES_ROUTE))
+    if ONBOARDING_ROUTE in web.read_routes:
+        writes.add(("POST", TOUR_SEEN_ROUTE))
+    if web.keys is not None:
+        writes.add(("POST", keyrelay.ROUTE))
     return lambda method, path: (method, path) in writes
 
 
@@ -3706,7 +3752,25 @@ def _web(cfg: Config, app: signin.Rules | None) -> websession.WebRules | None:
         absolute_seconds=api.web_absolute_seconds,
         activity_write_seconds=api.web_activity_write_seconds,
         cors_max_age_seconds=api.web_cors_max_age_seconds,
-        read_routes=frozenset(api.web_read_routes))
+        read_routes=frozenset(api.web_read_routes), keys=_key_relay(cfg))
+
+
+def _key_relay(cfg: Config) -> keyrelay.RelaySettings | None:
+    """The way to the credentials worker, or None while `[api] web_broker_keys_enabled` is
+    false."""
+    if not cfg.api.web_broker_keys_enabled:
+        return None
+    keys = cfg.broker_keys
+    entered = frozenset(n for n, e in cfg.environments.items() if e.credential_state_file)
+    if not entered:
+        raise ConfigError("[api] web_broker_keys_enabled needs an environment with a "
+                          "credential_state_file")
+    folder = Path(keys.socket_dir)
+    if keys.relay_timeout_seconds <= 0:
+        raise ConfigError("[broker_keys] relay_timeout_seconds must be positive")
+    return keyrelay.RelaySettings(
+        folder, entered, authsocket.Source(folder, keys.worker_uid, keys.relay_timeout_seconds,
+                                           keys.max_request_bytes), keys.max_request_bytes)
 
 
 def _session_lifetimes(cfg: Config) -> sessions.Lifetimes:

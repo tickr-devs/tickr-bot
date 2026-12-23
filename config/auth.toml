@@ -186,7 +186,7 @@ grant_audience = "https://api.tickr.bot/broker"
 grant_lifetime_seconds = 60
 # Seconds a grant that only looks at the change lives: the owner's time to approve the key in the broker's app and to choose
 # the account ([broker_keys] approve_seconds + choose_seconds in config/bot.toml), so one passkey check covers it; read by grant.
-read_lifetime_seconds = 600
+read_lifetime_seconds = 720
 
 [email]
 # Whether the emailed sign-in code answers (POST <prefix>/email/request and /email/sign-in); the code is only a first step and a

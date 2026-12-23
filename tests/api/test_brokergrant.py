@@ -17,7 +17,7 @@ NOW = datetime(2026, 11, 30, 15, 0, tzinfo=UTC)
 IAT = int(NOW.timestamp())
 RULES = Rules(issuer="https://tickr.bot", audience="https://api.tickr.bot/broker",
               owners=frozenset({"1"}), environments=frozenset({"sandbox", "production"}),
-              max_lifetime_seconds=60, max_read_lifetime_seconds=600, clock_skew_seconds=5)
+              max_lifetime_seconds=60, max_read_lifetime_seconds=720, clock_skew_seconds=5)
 PRIVATE = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 KEY = signin.load_key(PRIVATE.public_key().public_bytes(
     serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode())
