@@ -54,6 +54,7 @@ from tickr.model.features import full
 from tickr.model.histories import Histories
 from tickr.model.live import LiveFeatures, StreamTape
 from tickr.model.relay import RelayedStream
+from tickr.model.rules import entry_rules, exit_rules
 from tickr.model.ticks import TickBackfill, TickStore
 
 NS_PER_SECOND = 10**9
@@ -192,6 +193,8 @@ def build(cfg: Config, calendar: SessionCalendar, market_day: MarketDay, stream:
           tape: Any, store: TickStore, held: Callable[[], frozenset[str]]) -> DayScores:
     """The day's `DayScores` (module text)."""
     entry, exits = load_configured(cfg), load_configured(cfg, EXIT_BUNDLE)
+    entry_rules(entry.bundle)  # a version without its rules decides nothing: refused before the day
+    exit_rules(exits.bundle)
     policies = {b.bundle.session_policy for b in (entry, exits)}
     if len(policies) != 1:
         raise ModelRefused("session_policies_differ", ", ".join(sorted(policies)))

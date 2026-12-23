@@ -162,6 +162,8 @@ def test_a_day_that_is_not_whole_refuses(published, monkeypatch, day, cause, gap
 def test_two_bundles_of_two_session_policies_refuse(monkeypatch):
     monkeypatch.setattr(serve, "load_configured", lambda cfg, key="bundle": SimpleNamespace(
         bundle=SimpleNamespace(session_policy=key)))
+    monkeypatch.setattr(serve, "entry_rules", lambda bundle: None)
+    monkeypatch.setattr(serve, "exit_rules", lambda bundle: None)
     with pytest.raises(ModelRefused, match="session_policies_differ"):
         serve.build(CFG, CALENDAR, CALENDAR.day(TODAY), None, None, None, frozenset)
 

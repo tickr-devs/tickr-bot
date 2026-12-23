@@ -261,18 +261,27 @@ def test_the_manifest_hash_names_the_verified_bundle_in_the_settings_version(tmp
     from tickr.observers.loader import read_values
 
     cfg = config.load(ROOT / "config" / "bot.toml")
-    folder = write_bundle(tmp_path / cfg.run.data_dir / cfg.model.bundles_dir, rows)
+    folder = write_bundle(
+        tmp_path / cfg.run.data_dir / cfg.model.bundles_dir, rows,
+        decision={"heads": ["h30e"], "level": "0.3", "stop_fraction": "0.1",
+                  "sessions": ["regular"]})
+    exits = folder.with_name(f"exits-{VERSION}")
+    shutil.copytree(folder, exits)
+    rules = {"head": "t10e", "level": "0.2", "profit_target": None, "max_minutes": None}
+    rewrite(exits, name="exits", decision=rules)
     assert B.open_bundle(folder).manifest_sha256 == sha256(folder / B.MANIFEST)
     model = dataclasses.replace(cfg.model, enabled=True, bundle=folder.name,
-                                exit_bundle=folder.name)
+                                exit_bundle=exits.name)
     on = dataclasses.replace(cfg, model=model, root=tmp_path)
     values = read_values(ROOT, cfg.strategy.active)
     first = settings_version.for_active(on, values)
     assert sha256(folder / B.MANIFEST) in first.contents
     # The model decides, so the strategy's values do not count; another manifest does.
     assert settings_version.for_active(on, {**values, "extra": {"x": 1}}) == first
-    level = dataclasses.replace(on, model=dataclasses.replace(model, exit_level="0.5"))
-    assert settings_version.for_active(level, values).value != first.value
+    rewrite(exits, decision={**rules, "level": "0.5"})  # another exit level: another version
+    assert settings_version.for_active(on, values).value != first.value
+    rewrite(exits, decision=rules)
+    assert settings_version.for_active(on, values) == first
     rewrite(folder, training={"labels": "l1/v15"})
     assert settings_version.for_active(on, values).value != first.value
     (folder / "h30e.txt").write_text("changed")

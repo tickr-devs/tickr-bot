@@ -40,6 +40,7 @@ from typing import Any
 from tickr.config import Config
 from tickr.model.bundle import ENTRY_BUNDLE, EXIT_BUNDLE, bundle_folder, read_bundle
 from tickr.model.errors import ModelRefused
+from tickr.model.rules import entry_rules, exit_rules
 from tickr.settings_schema import PLATFORM, RECORDS
 
 IDENTITY_TABLE = "strategy"  # [strategy]: name and version
@@ -56,10 +57,6 @@ class SettingsVersionRefused(Exception):
         super().__init__(f"{cause}: {detail}")
         self.cause = cause
         self.detail = detail
-
-
-# The `[model]` settings that turn the bundles' scores into decisions (tickr.model.decide).
-MODEL_RULES = ("entry_heads", "exit_head", "entry_level", "exit_level", "entry_stop_fraction")
 
 
 @dataclass(frozen=True)
@@ -98,17 +95,19 @@ def strategy_part(values: Mapping[str, Any]) -> dict[str, Any]:
 
 def model_part(config: Config) -> dict[str, Any]:
     """The identity and manifest hash of the bundles that decide entries and exits, after their
-    files verify, and the `[model]` heads and levels their scores are read with."""
+    files verify. The manifests carry the rules the scores are read with (`tickr.model.rules`): one
+    that does not is refused here, before anything is decided."""
     part: dict[str, Any] = {}
-    for key in (ENTRY_BUNDLE, EXIT_BUNDLE):
+    for key, rules in ((ENTRY_BUNDLE, entry_rules), (EXIT_BUNDLE, exit_rules)):
         try:
             bundle = read_bundle(bundle_folder(config, key))
+            rules(bundle)
         except ModelRefused as exc:
             raise SettingsVersionRefused("model_bundle", str(exc)) from exc
         except OSError as exc:  # an unreadable folder or file: refused like a bundle that fails
             raise SettingsVersionRefused("model_bundle", f"{type(exc).__name__}: {exc}") from exc
         part[key] = {"bundle": bundle.identity, "manifest_sha256": bundle.manifest_sha256}
-    return part | {key: getattr(config.model, key) for key in MODEL_RULES}
+    return part
 
 
 def compute(platform: Mapping[str, Any], model: Mapping[str, Any]) -> SettingsVersion:

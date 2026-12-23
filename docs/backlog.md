@@ -297,7 +297,8 @@ All sessions:
 - **R27** Pre- and post-market. Status: decided, after R26 (X4 is done).
 - **T13** Profit target and time exit become the exit rules stored per model version (in its
   manifest), unless an exit model replaces them (R17/R18 layer 2). Not covered by the research heads,
-  which model fixed-time exits only as targets. Status: decided, not started.
+  which model fixed-time exits only as targets. Status: the bot reads them
+  from the manifest (`tickr.model.rules`), with the levels and the sessions; no version has them yet.
 
 Built and switched off, turned on in v2 once the owner gives the probe or the numbers:
 - **X3** Limit-exit chase before a market exit. Old-tracker answer, reconfirm when it starts: SELL

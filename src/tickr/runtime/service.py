@@ -975,7 +975,7 @@ class Service:
         if isinstance(found, Admission):
             return self._session_block(day, found)
         if (found.kind is not WindowKind.REGULAR
-                and self.config.strategy.active not in limits.extended_hours_strategies):
+                and limits.active_strategy not in limits.extended_hours_strategies):
             return api.EntryBlock("strategy_not_extended",
                                   f"The active strategy does not trade the {found.kind}.",
                                   attention=False, params={"window": str(found.kind)})

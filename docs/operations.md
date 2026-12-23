@@ -146,6 +146,28 @@ the shared database the first time its bot opens it, after a verified backup
 - Migration v11 (2026-11-25) adds `orders.operator_resolved_at` (an order the operator resolved
   with `tickr resolve-order`): one way as well.
 
+## Switching the trained model on
+
+The model is off (`[model] enabled = false`). While it is on it decides in the active strategy's
+place, and the observers do not run. Before the switch:
+
+1. The image has the model libraries (the `model` extra). Without them the model's process ends with
+   `model_libraries_missing` and the bot makes no entries.
+2. Both bundles lie under `<[run] data_dir>/<[model] bundles_dir>/`, named in `[model] bundle` (entry)
+   and `exit_bundle`. Each manifest carries its `decision` rules: the levels, the stop, the exits and
+   the sessions the version was evaluated in (`tickr.model.rules`). To change one, make a new version.
+3. `[model] live_wait_after_minute_seconds` is set from a measurement on the live stream, and
+   `live_marker_quote = true`.
+4. For the pre- and post-market the entry bundle names these sessions **and** `model-l1` is in
+   `[strategy] extended_hours_strategies`.
+5. `[model] enabled = true`, then a restart before 03:30 New York: the process must see the day's bars
+   from 04:00. After a later start there is no model that day (`started_after_open`).
+
+`config.load` refuses the switch and names each empty key. A bundle that does not verify, or has no
+rules, leaves the bot without entries: `strategy-not-loaded` in the journal has the cause. A failure
+during the day is journaled as `model-scores-failed` with its cause and alerted; open positions stay
+under their stops and the flatten. To switch the model off: `enabled = false` and a restart.
+
 ## Everyday commands
 
 The server's commands (logs, a preflight now, stopping a job) are in docs/deploy-server.md.

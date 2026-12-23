@@ -17,7 +17,9 @@ from tickr.api.contract import StrategyId
 from tickr.calendar import SessionCalendar
 from tickr.config import Config
 from tickr.engine.core import Engine
+from tickr.model.bundle import ENTRY_BUNDLE, EXIT_BUNDLE, bundle_folder, read_bundle
 from tickr.model.decide import STRATEGY, ModelDecider
+from tickr.model.rules import entry_rules, exit_rules
 from tickr.model.stream import SharedStream
 from tickr.observers.loader import settings_version_recorded
 from tickr.observers.log import DecisionLog
@@ -48,6 +50,12 @@ def model_evaluator(config: Config, engine: Engine, inbox: StreamInbox,
                      log=DecisionLog.from_config(config), settings_version=recorded,
                      versions=version)
     process = ModelProcess(config, stream, calendar, now)
+
+    def decider() -> ModelDecider:  # a day's first scores: its process verified the same bundles
+        return ModelDecider(entry_rules(read_bundle(bundle_folder(config, ENTRY_BUNDLE))),
+                            exit_rules(read_bundle(bundle_folder(config, EXIT_BUNDLE))),
+                            name.version)
+
     return ModelEvaluator(engine, config, scores=process,
-                          decider=lambda: ModelDecider(config.model, name.version), desk=desk,
-                          inbox=inbox, calendar=calendar, now=now, alert=alert), process
+                          decider=decider, desk=desk, inbox=inbox, calendar=calendar,
+                          now=now, alert=alert), process

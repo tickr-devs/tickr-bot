@@ -17,8 +17,10 @@ from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
 from tickr.engine.core import Engine
 from tickr.model.decide import STRATEGY, ModelDecider, Score
+from tickr.model.rules import EntryRules, ExitRules
 from tickr.observers.log import DecisionLog
 from tickr.research.records import Admission, load_records
+from tickr.risk.timers import WindowKind
 from tickr.runtime.entries import EntryDesk
 from tickr.runtime.evaluation import STRATEGY_ERROR
 from tickr.runtime.market import StreamInbox
@@ -37,8 +39,9 @@ from tickr.types import Quote
 ROOT = Path(__file__).resolve().parents[2]
 BASE = load_baseline()
 CFG = replace(BASE, risk=replace(BASE.risk, max_open_positions=3),
-              model=replace(BASE.model, enabled=True, entry_level="0.25", exit_level="0.2",
-                            entry_stop_fraction="0.1"))
+              model=replace(BASE.model, enabled=True))
+ENTRY = EntryRules(("enthit", "entup"), D("0.25"), D("0.1"), frozenset({WindowKind.REGULAR}))
+EXITS = ExitRules("exdn", D("0.2"))
 CALENDAR = SessionCalendar.load((ROOT / CFG.session.calendar_file).parent)
 NOW = datetime(2026, 11, 16, 10, 35, 20, tzinfo=NEW_YORK)
 BAR = NOW.replace(minute=34, second=0)
@@ -76,7 +79,7 @@ class Market:
 
 
 class Rig:
-    def __init__(self, tmp_path, store=None, cfg=CFG):
+    def __init__(self, tmp_path, store=None, cfg=CFG, entry=ENTRY, exits=EXITS):
         self.broker = FakeBroker(funds=FUNDS)
         self.store = store or Store.open(tmp_path / "db.sqlite3", busy_timeout_seconds=0)
         self.engine = Engine(self.store, self.broker, cfg, "eval0001",
@@ -90,7 +93,7 @@ class Rig:
                          last_broker_read_at=lambda: self.now, log=DecisionLog(self.dir))
         self.evaluator = ModelEvaluator(
             self.engine, cfg, scores=self.scores,
-            decider=lambda: ModelDecider(cfg.model, "e+x"), desk=desk, inbox=self.inbox,
+            decider=lambda: ModelDecider(entry, exits, "e+x"), desk=desk, inbox=self.inbox,
             calendar=CALENDAR, now=lambda: self.now, alert=self.alerts.append)
 
     def minute(self, bar_start=BAR, **scores):
@@ -259,13 +262,26 @@ def test_a_failed_read_of_the_days_crossings_decides_nothing_and_is_tried_again(
     assert again.engine.trades() == []
 
 
-def test_the_shipped_empty_levels_enter_nothing(tmp_path):
-    cfg = replace(BASE, model=replace(BASE.model, enabled=True))
-    rig = Rig(tmp_path, cfg=cfg)
+def test_a_version_of_another_session_enters_nothing(tmp_path):
+    rig = Rig(tmp_path, entry=replace(ENTRY, sessions=frozenset({WindowKind.PRE})))
     rig.minute(AAA=(1.0, 0.0))
     rig.tick()
     assert rig.engine.trades() == [] and rig.records() == []
-    assert rig.store.journal(MODEL_MINUTE)[0].body["symbols"] == {"level_unset": 1}
+    assert rig.store.journal(MODEL_MINUTE)[0].body["symbols"] == {"session_not_traded": 1}
+    assert rig.store.journal(MODEL_CROSSING) == []
+
+
+def test_the_longest_hold_counts_from_the_entry_s_minute(tmp_path, monkeypatch):
+    monkeypatch.setattr("tickr.runtime.evaluation._first_fill_seen", lambda *_: NOW)
+    rig = Rig(tmp_path, exits=replace(EXITS, max_minutes=2))
+    rig.minute(AAA=(0.3, 0.0))
+    rig.tick()
+    rig.fill(rig.engine.trades()[0])  # seen at 10:35, the store's own clock is today's
+    for k, asked in ((1, None), (2, None), (3, "strategy-exit")):
+        rig.now += M1
+        rig.minute(BAR + k * M1, AAA=(0.0, 0.0))
+        rig.tick()
+        assert rig.engine.trades()[0].exit_requested == asked
 
 
 def test_admission_takes_the_model_only_while_it_is_enabled(tmp_path):
@@ -278,7 +294,7 @@ def test_admission_takes_the_model_only_while_it_is_enabled(tmp_path):
 
 def test_outside_the_regular_session_admission_refuses_the_model_until_it_is_listed(tmp_path):
     cfg = replace(CFG, session=replace(CFG.session, premarket_enabled=True))
-    rig = Rig(tmp_path, cfg=cfg)
+    rig = Rig(tmp_path, cfg=cfg, entry=replace(ENTRY, sessions=frozenset(WindowKind)))
     bar = BAR.replace(hour=8)
     rig.now = bar + timedelta(seconds=80)
     rig.minute(bar, AAA=(0.3, 0.0))
@@ -292,10 +308,10 @@ def test_one_symbols_error_and_a_failed_source_are_journaled_and_the_loop_goes_o
     rig = Rig(tmp_path)
     real = ModelDecider.decide
 
-    def decide(self, score, *a):
+    def decide(self, score, *a, **k):
         if score.symbol == "BAD":
             raise ValueError("bug")
-        return real(self, score, *a)
+        return real(self, score, *a, **k)
 
     monkeypatch.setattr(ModelDecider, "decide", decide)
     rig.minute(BAD=(0.9, 0.0), AAA=(0.3, 0.0))
