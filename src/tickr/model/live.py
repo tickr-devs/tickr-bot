@@ -401,6 +401,8 @@ class LiveFeatures:
         except ModelRefused as exc:
             self.lost = f"{exc.cause} at minute {minute}"
             raise
+        if self.histories is not None:  # who left just now is fetched at once, for the next close
+            self.histories.ask([s for s, i in self.symbols.items() if i.left == snap.cutoff_ns])
         self.closed = minute
         for s in entering:
             if s not in self.broken:

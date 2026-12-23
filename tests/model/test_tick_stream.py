@@ -517,7 +517,8 @@ def test_a_stream_gap_refuses_until_a_complete_backfill_spans_it(creds):
     assert store.snapshot(T0 + 2).refusal("AAPL") is None
     streamed(store, "AAPL", T0 + 3, q=2, t=T0 // MS + 4)  # the last rows seen before the drop
     store.down(["AAPL"], T0 + 10, "ConnectionError", 500)
-    assert store.snapshot(T0 + 15).refusal("AAPL") == "tick_gap"  # still down
+    snap = store.snapshot(T0 + 15)
+    assert snap.refusal("AAPL") == "tick_gap" and not snap.gap_starts("AAPL")  # still down
     store.up(T0 + 20, 520)
     assert store.gaps["AAPL"][0].duration_ns == 20
     # resubscribed, but delivery after it is not verified by the send
@@ -526,6 +527,8 @@ def test_a_stream_gap_refuses_until_a_complete_backfill_spans_it(creds):
     snap = store.snapshot(T0 + 26)
     assert snap.refusal("AAPL") == "tick_gap"  # delivering, the hole open
     assert snap.repair_from("AAPL") == T0 + 4 * MS  # from the last row seen, in SIP time
+    assert snap.gap_starts("AAPL") == dict.fromkeys(ticks.KINDS, T0 + 4 * MS)
+    assert snap.delivered_ns("AAPL", "trades") == T0 + 5 * MS  # the end of its millisecond
     # a window that starts after the last row seen before the drop leaves a hole
     fill(store, "AAPL", T0 + 5 * MS, T0 + 10 * MS, T0 + 27)
     assert store.snapshot(T0 + 27).refusal("AAPL") == "tick_gap"
@@ -534,7 +537,10 @@ def test_a_stream_gap_refuses_until_a_complete_backfill_spans_it(creds):
     assert store.snapshot(T0 + 28).refusal("AAPL") == "tick_gap"
     fill(store, "AAPL", T0 + 4 * MS, T0 + 10 * MS, T0 + 30)
     assert store.snapshot(T0 + 29).refusal("AAPL") == "tick_gap"  # the fill arrived later
-    assert store.snapshot(T0 + 30).refusal("AAPL") is None
+    snap = store.snapshot(T0 + 30)
+    assert snap.refusal("AAPL") is None and not snap.gap_starts("AAPL")
+    assert not snap.whole_since("AAPL", T0 + 3)  # the hole alone, not the day from midnight
+    assert snap.whole_since("AAPL", T0 + 1) and not snap.whole_since("AAPL", T0 + 2)
 
 
 def test_the_repair_starts_at_the_last_row_received_not_the_highest_sip_time(creds):
