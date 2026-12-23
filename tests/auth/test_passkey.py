@@ -29,7 +29,7 @@ def test_the_shipped_config_loads_and_every_key_has_a_comment():
     from tickr.config import uncommented_keys
     text = CONFIG.read_text("utf-8")
     assert uncommented_keys(text) == []
-    assert config.load(CONFIG).passkey.enabled is False  # off until the native checks pass
+    assert config.load(CONFIG).passkey.enabled is True  # tickr-auth is the sign-in provider
 
 
 def test_a_valid_assertion_signs_the_owner_in_once(cfg, setup):

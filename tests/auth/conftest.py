@@ -26,9 +26,13 @@ def rsa_key() -> rsa.RSAPrivateKey:
 @pytest.fixture
 def cfg(tmp_path: Path):
     loaded = config.load(CONFIG, root=tmp_path)
+    # The factors on; the site's grants, revoke delivery and the snapshot socket off: the tests
+    # that need them turn them on themselves.
     return replace(loaded, passkey=replace(loaded.passkey, enabled=True),
                    password=replace(loaded.password, enabled=True),
-                   totp=replace(loaded.totp, enabled=True))
+                   totp=replace(loaded.totp, enabled=True),
+                   grant=replace(loaded.grant, web_enabled=False),
+                   sync=replace(loaded.sync, enabled=False))
 
 
 @pytest.fixture

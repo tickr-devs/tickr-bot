@@ -53,8 +53,10 @@ def fast(settings, **changes):
 @pytest.fixture
 def settings(tmp_path):
     cfg = with_remote_hosts(config.load(ROOT / "config" / "bot.toml", root=tmp_path), REMOTE)
+    # The app socket alone: the authority gate, the revoke listener and the site's cookie
+    # sessions have their own tests.
     return fast(replace(settings_from_config(cfg), port=0, remote_port=0, signin_rules=RULES,
-                        signin_key=_key()))
+                        signin_key=_key(), auth_sync=None, revoke_port=0, web=None))
 
 
 @pytest.fixture

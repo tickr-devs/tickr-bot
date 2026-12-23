@@ -47,8 +47,8 @@ busy_timeout_seconds = 5
 journal_days = 90
 
 [passkey]
-# Whether POST <prefix>/passkey/* answers (challenge, sign-in, register/start, register/finish); false = 404 for all four (off until the native checks pass); when true, serve also needs the data key variable ([secrets]) even with password and TOTP off; read by the server.
-enabled = false
+# Whether POST <prefix>/passkey/* answers (challenge, sign-in, register/start, register/finish); false = 404 for all four; serve also needs the data key variable ([secrets]) even with password and TOTP off; read by the server.
+enabled = true
 # WebAuthn relying party id: the domain the owner's passkeys are registered for (apps: webcredentials:tickr.bot); read by passkey.
 rp_id = "tickr.bot"
 # The exact origin signed into clientDataJSON: Apple's native API signs https://<rp_id>, the site's pages sign the same; read by passkey.
@@ -70,8 +70,8 @@ max_waiting_per_address = 3
 data_key_variable = "TICKR_AUTH_DATA_KEY"
 
 [password]
-# Whether POST <prefix>/password/* answers; false = 404 (off until the apps and site use it); read by the server.
-enabled = false
+# Whether POST <prefix>/password/* answers (sign-in needs the TOTP step, so [totp] is on with it); false = 404; read by the server.
+enabled = true
 # Argon2id passes over memory (OWASP Password Storage Cheat Sheet, 19 MiB / 2 passes / 1 lane); read by password.
 time_cost = 2
 # Argon2id memory per hash, KiB (19 MiB, OWASP); read by password.
@@ -92,8 +92,8 @@ breach_timeout_seconds = 5
 breach_max_bytes = 262144
 
 [totp]
-# Whether TOTP enrolment and the TOTP second step answer; false = 404; read by the server.
-enabled = false
+# Whether TOTP enrolment and the TOTP second step answer; false = 404 (and password sign-in cannot finish); read by the server.
+enabled = true
 # Digits of one code (RFC 6238 / authenticator apps default); read by totp.
 digits = 6
 # Seconds per time step (RFC 6238 default); read by totp.
@@ -124,8 +124,8 @@ audience = "https://api.tickr.bot"
 scope = "bot"
 # Apps that may ask for a grant (`client_id`); equals the bot's [api] remote_signin_clients; read by the server.
 clients = ["tickr-ios", "tickr-mac"]
-# Whether the tickr.bot site may start a sign-in (its grants open a browser session at the bot's web route); read by the server.
-web_enabled = false
+# Whether the tickr.bot site may start a sign-in (its grants open a browser session at the bot's web route, [api] web_session_enabled); read by the server.
+web_enabled = true
 # The site's client ids; never one of `clients`; a ceremony started for one gets a grant with `web_audience`; read by the server and grant.
 web_clients = ["tickr-web"]
 # `aud` of the site's grants: only the bot's web session route accepts it, never POST /session; must differ from `audience`; read by grant.
@@ -152,8 +152,8 @@ max_tracked = 4096
 ipv6_prefix_length = 64
 
 [revoke]
-# Whether serve delivers revoke events to the trading API; false while the bot's [api] revoke_port is 0; read by revoker.
-enabled = false
+# Whether serve delivers revoke events to the trading API (the bot's [api] revoke_port, with the same token's SHA-256 in its revoke_token_hash_file); read by revoker.
+enabled = true
 # The trading API's revoke route on its own loopback port (the bot's [api] revoke_port), never through a proxy; read by revoker.
 url = "http://127.0.0.1:8771/internal/revoke"
 # Environment variable holding the bearer token for that route (its SHA-256 is the bot's [api] revoke_token_hash_file); never printed; read by revoker at start.
@@ -240,7 +240,7 @@ codes_key_variable = "TICKR_AUTH_RECOVERY_CODE_KEY"
 [sync]
 # Whether the authority snapshot is served to the trading API on a Unix socket (syncsocket.py); false = no socket is made;
 # read by the service at start.
-enabled = false
+enabled = true
 # Folder of the socket inside this service's container: the host folder owned by this service's account with the API's
 # group and the setgid bit (2750), so the socket gets that group; mounted read-only into the API's container only; read
 # by syncsocket.

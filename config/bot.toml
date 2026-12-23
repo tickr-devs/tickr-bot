@@ -657,13 +657,13 @@ remote_pair_failures = 3
 # authenticator session); empty = sign-in off, POST /session answers 401 and only `pair` adds devices; read by the
 # api server. "1" is the owner's tickr.bot account (the site's only admin, read on the site server 2026-11-27).
 remote_signin_accounts = ["1"]
-# The pinned public key of tickr.bot's sign-in provider (PEM, SubjectPublicKeyInfo, RSA of at least 2048 bits),
+# The pinned public key of the sign-in provider, tickr-auth (PEM, SubjectPublicKeyInfo, RSA of at least 2048 bits),
 # relative to the checkout the running code is loaded from (tickr.version.CODE_ROOT, /app in the image), never to a
-# data root: not a secret; the bot never fetches keys from tickr.bot. A new provider key means a new
+# data root: not a secret; the bot never fetches keys. A new provider key means a new
 # file here and a restart. Read by the api server at start when remote_signin_accounts is not empty.
 remote_signin_key_file = "config/signin/tickr-bot-provider.pem"
-# The grant's issuer (`iss`), exactly: tickr.bot's OpenID provider; read by the api server (POST /session).
-remote_signin_issuer = "https://tickr.bot"
+# The grant's issuer (`iss`), exactly: tickr-auth's [grant] issuer; read by the api server (POST /session).
+remote_signin_issuer = "https://api.tickr.bot/auth"
 # The grant's audience (`aud`), exactly: this bot's public address, which the apps ask tickr.bot for (RFC 8707
 # `resource`); a grant for any other audience is refused; read by the api server (POST /session).
 remote_signin_audience = "https://api.tickr.bot"
@@ -684,23 +684,23 @@ remote_signin_clock_skew_seconds = 5
 # File holding the SHA-256 (hex) of each redeemed grant's id (`jti`) until that grant expires, relative to data_dir,
 # written 0600, so a grant buys one token only, across restarts too; read and written by the api server.
 remote_signin_used_file = "remote-signin-used.json"
-# Whether a grant without the account's security version (claim `sv`, signed by tickr-auth) is refused; false while
-# the current issuer sends none, true from the cutover to tickr-auth on; read by the api server (POST /session).
-remote_signin_require_version = false
+# Whether a grant without the account's security version (claim `sv`, signed by tickr-auth) is refused; true with
+# tickr-auth as the issuer, never apart from it; read by the api server (POST /session).
+remote_signin_require_version = true
 # File holding each account's revocation floor (the lowest security version a signed-in device may hold) and whether
 # sign-ins made before devices were bound to an account have ended, relative to data_dir, written 0600 before the
 # devices it ends are removed (api/revocation.py); read and written by the api server (sign-in, refresh, every
 # bearer check, POST /internal/revoke).
 remote_revocation_file = "remote-revocation.json"
 # Third loopback port, for tickr-auth only: answers POST /internal/revoke and nothing else, never behind a proxy;
-# 0 = off (the listener is not opened); read by the api server at start.
-revoke_port = 0
+# 0 = off (the listener is not opened); equals tickr-auth's [revoke] url; read by the api server at start.
+revoke_port = 8771
 # File holding the SHA-256 (hex) of the bearer token tickr-auth presents on revoke_port, relative to data_dir; the
 # token itself is only in tickr-auth's secret; missing = every revoke refused; read by the api server (revoke_port).
 revoke_token_hash_file = "revoke-token-sha256.txt"
 # Whether the API reconciles sign-in authority with tickr-auth (api/authsync.py): off = nothing is read, polled or
 # gated by it; read by the api server at start.
-auth_sync_enabled = false
+auth_sync_enabled = true
 # File holding the API's checkpoint of tickr-auth's authority, relative to data_dir, written 0600; a missing file
 # refuses every account and is never created by reading; read and written by the api server (auth_sync_enabled).
 auth_sync_checkpoint_file = "auth-sync.json"
@@ -739,7 +739,7 @@ auth_sync_recipient = "api"
 auth_sync_host_dir = "/srv/tickr/auth/sync"
 # Whether the tickr.bot site may sign a browser in on the remote port (POST /web/session, a cookie session,
 # api/websession.py); needs remote_signin_accounts; read by the api server at start.
-web_session_enabled = false
+web_session_enabled = true
 # The site's exact origin: web requests must carry it as Origin, and CORS answers only it; read by the api server.
 web_origin = "https://tickr.bot"
 # `aud` of the site's grants (tickr-auth [grant] web_audience): only POST /web/session accepts it, never POST /session;

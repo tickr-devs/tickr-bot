@@ -108,8 +108,9 @@ def test_a_socket_outside_the_reader_s_group_is_refused_and_removed(server):
     assert not server.path.exists()
 
 
-def test_the_switch_is_off_and_the_socket_path_is_checked(cfg):
-    assert not cfg.sync.enabled
+def test_the_shipped_switch_is_on_and_the_socket_path_is_checked(cfg):
+    assert config.load(config.Path(config.__file__).parents[3] / "config" / "auth.toml"
+                       ).sync.enabled
     raw = config.tomllib.loads(config.Path(config.__file__).parents[3].joinpath(
         "config", "auth.toml").read_text("utf-8"))
     for key, value, cause in (("socket_dir", "run/sync", "socket_dir"),

@@ -311,10 +311,12 @@ def cfg(tmp_path):
     return config.load(ROOT / "config" / "bot.toml", root=tmp_path)
 
 
-def test_the_switch_is_off_in_the_shipped_config_and_its_numbers_are_checked(cfg, tmp_path):
-    assert settings_from_config(cfg).auth_sync is None
-    on = replace(cfg, api=replace(cfg.api, auth_sync_enabled=True))
-    sync = settings_from_config(on).auth_sync
+def test_the_shipped_config_reconciles_with_tickr_auth_and_its_numbers_are_checked(cfg,
+                                                                                    tmp_path):
+    assert settings_from_config(replace(cfg, api=replace(cfg.api, auth_sync_enabled=False))
+                                ).auth_sync is None
+    sync = settings_from_config(cfg).auth_sync  # on as shipped, with tickr-auth the issuer
+    assert cfg.api.remote_signin_require_version and cfg.api.revoke_port
     assert sync.checkpoint == tmp_path / cfg.run.data_dir / "auth-sync.json"
     assert sync.freshness == s.Freshness(120, 30)
     assert sync.poll_seconds == 20

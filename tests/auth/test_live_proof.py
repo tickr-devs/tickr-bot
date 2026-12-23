@@ -153,7 +153,7 @@ def test_with_live_off_both_routes_are_absent(live, cfg):
 @pytest.mark.parametrize(("change", "match"), [
     ({"live": {"proof_audience": "https://api.tickr.bot"}}, "audience"),
     ({"live": {"proof_audience": "https://api.tickr.bot/web"}}, "audience"),
-    ({"live": {"enabled": True}}, "web_enabled"),
+    ({"live": {"enabled": True}, "grant": {"web_enabled": False}}, "web_enabled"),
     ({"live": {"proof_lifetime_seconds": 61}}, "proof_lifetime_seconds"),
 ])
 def test_the_live_profile_stays_apart_from_the_grants(tmp_path, change, match):

@@ -294,6 +294,7 @@ def test_an_answer_that_is_not_http_is_a_failed_delivery(cfg):
 def test_sign_in_cannot_be_on_without_revoke_delivery(tmp_path):
     raw = tomllib.loads(CONFIG.read_text("utf-8"))
     raw["passkey"]["enabled"] = True
+    raw["revoke"]["enabled"] = False
     with pytest.raises(config.ConfigError, match="revoke"):
         config.parse(raw, tmp_path)
     raw["revoke"]["enabled"] = True
