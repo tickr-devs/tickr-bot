@@ -50,6 +50,7 @@ def serve(factors, rsa_key):  # noqa: F811
     def start(cfg):
         web = replace(cfg, grant=replace(cfg.grant, web_enabled=True),
                       live=replace(cfg.live, enabled=True),
+                      broker=replace(cfg.broker, enabled=True),
                       email=replace(cfg.email, enabled=True),
                       recovery=replace(cfg.recovery, enabled=True))
         svc = server.Service.build(web, store, grant.signer(rsa_key, web.grant),
@@ -126,6 +127,9 @@ def test_the_shipped_list_lets_the_site_run_every_ceremony(serve, cfg):
         body = {"client": "tickr-web"} if named == "sign-in" else {"purpose": named}
         if named == "live-on":
             body = {"purpose": named, "client": "tickr-web", "binding": BINDING}
+        if named == "broker-key":
+            body = {"purpose": named, "client": "tickr-web",
+                    "request": {"action": "read", "environment": "sandbox"}}
         assert _call(port, "POST", "/passkey/challenge", body, SITE)[0] == 200, named
 
 

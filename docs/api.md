@@ -471,7 +471,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/settings/rollback` | Body `{"version": <n>, "base": [...], "biometric_confirmed": true\|false}`. Sets every key changed after version `n` (0: before the first) back to its value at `n`, through the same rules and answers as apply; `404` without version `n`. |
 | GET | `/settings/history` | `200` `settings-history-v1`: every journaled settings version, oldest first; `503` when the history file is unreadable. |
 | GET | `/jobs` | `200` `jobs-v1`: the bot's scheduled work for the Settings jobs strip (read-only; see GET /jobs below). |
-| GET | `/system` | `200` `system-v1`: the apps' System card: the broker and stream links, the latest preflight (the 03:30 morning check), model training progress, the trained model's switch and state (`model`), and the machine's own services (on a Mac the watchdog with its restarts and the no-sleep hold), read-only (see GET /system below). |
+| GET | `/system` | `200` `system-v1`: the apps' System card: the broker and stream links, the latest preflight (the 03:30 morning check), model training progress and the trained model's switch and state (`model`), read-only (see GET /system below). |
 | GET | `/readiness` | `200` `readiness-v1`: the Production readiness view: `trading_gate()` of every configured environment without switching to it, the owner authorization record field by field, and the readiness checklist (read-only, informs only; see GET /readiness below). |
 | GET | `/alerts` | `200` `alerts-v1`: the notification settings: each owner-facing channel and whether the latest preflight proved it works, and every alert kind with its group, whether it is locked on, and the channels it goes to (see Notification settings below). |
 | PUT | `/alerts/routing` | Body `{"kind": "<alert kind>", "channel": "telegram"\|"push", "on": true\|false}`, or a non-empty array of such objects. Changes those cells of the owner's alert routing, all or nothing (every change is checked first, then one write): `200` `alerts-v1`; `400 bad_request` for an unknown kind or channel, the same cell twice in one array (cause `repeated-cell: ...`) or another body; `409 conflict` for a locked kind turned off (cause `locked-kind: ...`) or a routing file that cannot be used. Changes are checked in order and the first bad one is refused (a change out of shape in an array: cause `bad-change: ...`); a refusal writes nothing, and in an array its cause names that change's position (`change <n>:`, from 0; not for an empty array or an unusable file). Not a bot command. |
@@ -674,10 +674,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   `nightly_stopped_before_open`, and any other as `nightly_refused` {detail} (the whole text);
 - the System card: `no_broker_read`, `no_preflight_record`, `preflight_record_unreadable`
   {error}, `no_training_job`, `training_progress_unreadable` {error}, `no_host_services`,
-  `watchdog_journal_unreadable` {error}, `sleep_check_failed` {error}, `sleep_check_exited`
-  {code}; the watchdog's restart causes `restart_command_exited` {code},
-  `restart_command_failed` {error}, `restart_refused_operator_stop` (any other is
-  `unrecognized`: show the text);
+  `watchdog_journal_unreadable` {error} (the readiness check);
 - the bot's status and account files: `no_status_file`, `status_file_invalid` {detail},
   `status_from_future`, `account_file_invalid` {detail}, `past_day_reconciliation`,
   `past_day_status`, `broker_read_other_day` {day}, `status_other_day` {day};
@@ -921,7 +918,8 @@ own). Null: a choice is accepted. Apps show their own words per code, never the 
 
 **choose-account** is refused with that cause, or when the handle is not in the latest list, or
 its account is not `tradable`. Otherwise the bot writes the choice file (`[environments.<name>]
-account_choice_file`, the handle only, mode 0600). When the account is already in use nothing
+account_choice_file`, the handle and, for a key entered on the site, that key's number, mode
+0600). When the account is already in use nothing
 more happens. Else the bot sets the fence `account-changing` (no new entry on the old account)
 and writes its own restart request (`runtime/restartrequest.py`, cause `account-chosen`); the
 next start reads the list and names the chosen account in every request, so nothing read or
@@ -938,7 +936,8 @@ open trade or a live order, those are on the chosen account, which no request ca
 start is refused, never carried on against the configured account. The operator then puts the
 key that reaches that account back, or closes the position in the broker's app and deletes the
 choice file. The bot never moves to another account by itself while a choice
-exists. Without a choice file the account is the one the connection's `account_variable` names.
+exists. Without a choice file, or with one made under another broker key, the account is the one
+the connection's `account_variable` names.
 
 The watchdog, `require-flat` and the manual commands resolve the same account as the run. A
 chosen account missing from the list, or a list that cannot be read, is a failed read for them
@@ -982,7 +981,7 @@ the cause.
   owner's and left out, docs/decisions.md), AND no fence says otherwise: quantity mismatch,
   resurrected, unknown send outcome, order missing, unknown order status, over-protected.
   `mismatch` lists those fences' causes (`name: cause; ...`), or one plain sentence when only
-  the comparison fails. `resurrected` is an operator fence that stays until it is cleared, so
+  the comparison fails. `resurrected` stays until two reconciles after its trade closed, so
   `mismatch` may describe something the broker has already resolved.
 - Balances come from the latest successful balance read (`GET /trading/assets/balances/get`,
   docs/webull-facts.md), made on the bot's own display-read thread every
@@ -1084,8 +1083,8 @@ configured environment, bucketed by the New York date of their journal time. Dis
   reconcile rows that name it, the `unprotected-position` alerts about it, one per channel, also
   one journaled after the clear) are one occurrence from the fence's set (which may be an
   earlier date) to its clear; an `unprotected_position` occurrence ends at its trade's close
-  when that comes first (an operator fence such as `stop-rejected` stays until it is cleared by
-  hand); a run of reconcile rows that disagree with
+  when that comes first (an operator fence such as `stop-rejected` stays until two reconciles
+  after the close); a run of reconcile rows that disagree with
   no fence named is one, from its first row to the next row that does not; every other fault
   row is one. `ended_at` is null when the end is not in the journal (still set, or the kind has
   none). `symbol` is the trade's or order's the occurrence is about, null when the journal
@@ -1490,8 +1489,7 @@ reads and writes nothing for it.
 ### GET /system (read-only)
 
 The apps' System card. Code: `src/tickr/api/system.py`. Nothing is written for it and the bot
-reads nothing for it. Portable parts come first, which any machine running the bot has; the
-machine's own services follow under `host`, so a bot on a server keeps the rest of the card.
+reads nothing for it.
 
 - `bot_state`, `status_stale`: as in GET /jobs.
 - `broker_link`: the bot's last successful broker read (`status.freshness.last_broker_read_at`)
@@ -1522,23 +1520,8 @@ machine's own services follow under `host`, so a bot on a server keeps the rest 
   <ISO time with offset>, "cause": <text when failed, else null>}`, `done` at most `total`.
   `job` is shown as written. Null with `training_cause` when no job writes it, or it is out of
   shape (refused, never guessed).
-- `host`: the machine's own services, `[api] system_services`. `"none"`: null with `host_cause`.
-  `"mac"` (`kind`), from launchd's jobs:
-  - `watchdog`: from its journal (`[runtime] watchdog_journal_file`). `started_day`: the New
-    York date of its latest start (compare with today and the launchd time in GET /jobs);
-    `last_check_at`, `last_check_read` (the broker read worked) and `last_check_flat` (nothing
-    open, null when the read failed) of its latest broker check after the flatten time.
-    `restarts`: its attempts to start a down bot job, newest first, at most `[api]
-    system_restart_rows` of `restart_count`: `outcome` `started`, `failed` (the command failed)
-    or `refused` (it would not start it, e.g. the operator stopped the bot), `early` (the
-    restart for an entry resting while the bot was down), `open_trades` (null on a refusal),
-    `cause`. A journal that cannot be read gives `cause` with no rows.
-  - `sleep`: the no-sleep hold the bot and watchdog jobs each keep with caffeinate while they
-    run. `[api] sleep_check_command` (`pmset -g assertions`) is run with `[api]
-    sleep_check_timeout_seconds`; `holds` counts caffeinate processes holding
-    PreventUserIdleSystemSleep or PreventSystemSleep (`held` or `not_held`; nothing else of the
-    output is kept). `unknown` with `cause` when the command fails. A hold is expected while
-    the bot runs.
+- `host`: always null, with `host_cause` `no_host_services`: the keys stay because apps of this
+  version require them.
 - `model` (added after version 1 shipped; null from an older API): the trained model.
   `enabled` is `[model] enabled` and `bundle` `[model] bundle` (null when none is chosen), as
   the API loaded them. `state`: `off` while `enabled` is false (nothing is loaded, the strategy
@@ -2604,7 +2587,7 @@ preconditions to every command.
   time, price, fees or an order type the bot knows, or one listed twice, or with a price
   of zero or below or negative fees. A `stop-rejected:<trade>` fence is cleared with the close
   only when it was set after the mismatch (stops refused for shares already sold); one set
-  before stays for the operator. A partial hand sale (the broker still
+  before clears after two more reconciles. A partial hand sale (the broker still
   holds some) is refused too. The apps ask it on a position whose
   `quantity-mismatch:<trade>` fence says the broker holds 0.
 - **stop-bot**: a graceful stop, obeyed only when the bot is flat. The bot writes its stop
@@ -2692,7 +2675,7 @@ preconditions to every command.
   `stopped-by-operator`, `tickr run` refuses (exit 3) and `tickr status` says so. To trade
   again: `tickr clear-stop` or Start; nothing else removes it, whatever the day or the number of
   restarts, and the same holds for entry-stop and its `off`. A start refused only by the marker
-  raises no failure alert; the watchdog's `operator-hold` reminds of a stop or an entry-stop once
+  raises no failure alert; the watchdog's `operator-hold` reminds of a stop, an entry-stop or `stops-refused` once
   a trading day. After `tickr clear-stop`, wait for the next scheduled start, or press Start in the apps. `tickr resume` and `tickr exit`
   still work while the marker exists.
 - **emergency**: the apps' "Close all" (the positions header, backlog V4). Two steps in this

@@ -15,12 +15,12 @@ from urllib.parse import urlsplit
 # dispatch table must name exactly these).
 ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in",
           "/password/set", "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start",
-          "/passkey/register/finish", "/live/proof", "/email/request", "/email/sign-in",
-          "/recovery/register/start", "/recovery/register/finish", "/recovery/codes",
-          "/recovery/request")
+          "/passkey/register/finish", "/live/proof", "/broker/grant", "/email/request",
+          "/email/sign-in", "/recovery/register/start", "/recovery/register/finish",
+          "/recovery/codes", "/recovery/request")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
 CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on",
-                      "recovery-codes")
+                      "recovery-codes", "broker-key")
 
 
 class ConfigError(ValueError):
@@ -130,6 +130,14 @@ class LiveConfig:
 
 
 @dataclass(frozen=True)
+class BrokerConfig:
+    enabled: bool
+    grant_audience: str
+    grant_lifetime_seconds: int
+    read_lifetime_seconds: int
+
+
+@dataclass(frozen=True)
 class RevokeConfig:
     enabled: bool
     url: str
@@ -214,6 +222,7 @@ class AuthConfig:
     limits: LimitsConfig
     revoke: RevokeConfig
     live: LiveConfig
+    broker: BrokerConfig
     email: EmailConfig
     recovery: RecoveryConfig
     sync: SyncConfig
@@ -257,8 +266,8 @@ def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
     sections = {"server": ServerConfig, "store": StoreConfig, "passkey": PasskeyConfig,
                 "secrets": SecretsConfig, "password": PasswordConfig, "totp": TotpConfig,
                 "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig,
-                "revoke": RevokeConfig, "live": LiveConfig, "email": EmailConfig,
-                "recovery": RecoveryConfig, "sync": SyncConfig}
+                "revoke": RevokeConfig, "live": LiveConfig, "broker": BrokerConfig,
+                "email": EmailConfig, "recovery": RecoveryConfig, "sync": SyncConfig}
     extra = sorted(set(raw) - set(sections))
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -329,6 +338,14 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError("[live] enabled: a Live proof is for the site, which needs web_enabled")
     if cfg.live.proof_lifetime_seconds > cfg.grant.lifetime_seconds:
         raise ConfigError("[live] proof_lifetime_seconds: at most [grant] lifetime_seconds")
+    if cfg.broker.grant_audience in (cfg.grant.audience, cfg.grant.web_audience,
+                                     cfg.live.proof_audience):
+        raise ConfigError("[broker] grant_audience: must differ from every other audience")
+    if cfg.broker.enabled and not cfg.grant.web_enabled:
+        raise ConfigError("[broker] enabled: a broker grant is for the site, which needs "
+                          "web_enabled")
+    if cfg.broker.grant_lifetime_seconds > cfg.grant.lifetime_seconds:
+        raise ConfigError("[broker] grant_lifetime_seconds: at most [grant] lifetime_seconds")
     if cfg.passkey.origin != f"https://{cfg.passkey.rp_id}":
         raise ConfigError("[passkey] origin: must be https://<rp_id>")
     if cfg.password.min_length > cfg.password.max_length:

@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import ROUND_DOWN, Decimal
@@ -131,6 +131,11 @@ class Fence(StrEnum):
     OVER_PROTECTED = "over-protected"
     UNPROTECTED_TIMEOUT = "unprotected-timeout"
     STOP_REJECTED = "stop-rejected"
+    # The broker refused, or never showed working, the stops of `[orders]
+    # stops_refused_trades_limit` trades in a row: each further entry would be bought and sold at
+    # once. It never clears itself; the operator's
+    # entry-stop-off (or clear-fence) does. Apart from ENTRY_STOP, the operator's own pause.
+    STOPS_REFUSED = "stops-refused"
     EXIT_REFUSED = "exit-refused"
     CANCEL_UNKNOWN = "cancel-unknown"
     CANCEL_FAILED = "cancel-failed"
@@ -156,7 +161,8 @@ class Fence(StrEnum):
     # and an entry or close does not excuse a quantity mismatch. Clears on the next good read.
     DETAIL_UNREADABLE = "detail-unreadable"
     # The watchdog started this run early for a resting entry (runtime/watchdog.py): the run
-    # protects, cancels and flattens, but takes no new entry until the operator clears it.
+    # protects, cancels and flattens, but takes no new entry until the broker's reads show no
+    # entry working and every position protected (`_settle_fences`).
     WATCHDOG_STARTED = "watchdog-started"
     # The data disk has less than [runtime] min_free_disk_mb free (or its free space is
     # unknown): the bot could not record its orders durably much longer, so no new entry until
@@ -208,9 +214,12 @@ class Fence(StrEnum):
 # How the cause of an entry-stop set by a close-and-stop begins; the command id follows.
 CLOSING_HOLD = "close-and-stop "
 
-# Fences that need the operator to look before entries resume; all others clear themselves
+# Fences that alert at once and that the operator may clear by command. Each also clears itself:
+# with its trade's close (CLEARED_BY_CLOSE) or once the broker's reads show nothing is left of it
+# (`Engine._settle_fences`), except STOPS_REFUSED, which waits for the operator; all others clear
 # when their condition is gone.
-OPERATOR_FENCES = frozenset({Fence.STOP_REJECTED, Fence.EXIT_REFUSED, Fence.CANCEL_FAILED,
+OPERATOR_FENCES = frozenset({Fence.STOP_REJECTED, Fence.STOPS_REFUSED,
+                             Fence.EXIT_REFUSED, Fence.CANCEL_FAILED,
                              Fence.RESURRECTED, Fence.UNPROTECTED_TIMEOUT,
                              Fence.REPLACE_UNRESOLVED, Fence.EXIT_NOT_FILLED,
                              Fence.MARKET_CLOSED, Fence.WATCHDOG_STARTED})
@@ -218,10 +227,22 @@ OPERATOR_FENCES = frozenset({Fence.STOP_REJECTED, Fence.EXIT_REFUSED, Fence.CANC
 # (Detail shows every order of it ended and the positions read holds none of it): their alert
 # has gone out, and what they wait on (a close that may still sell, shares held past the close
 # cutoff) is gone. Left set, one slow fill would block every entry until someone types
-# `tickr clear-fence` on the server. The operator fences that point at the broker refusing our
-# orders (stop-rejected, exit-refused, unprotected-timeout) stay: the next trade would meet the
-# same refusal.
+# `tickr clear-fence` on the server.
 CLEARED_BY_CLOSE = (Fence.EXIT_NOT_FILLED, Fence.MARKET_CLOSED)
+# Operator fences about an order the broker refused, kept or may still hold: a close in our
+# records alone does not settle them, two open-orders reads after it do (`_settle_fences`).
+# EXIT_REFUSED needs no count of its own (as `_failed_stop_row` keeps): the bot sends no further
+# close while it is set, so the shares leave only through a working broker stop (the normal risk,
+# and a stop the broker took) or by hand, never bought and sold at once. When the stop is refused
+# too, STOP_REJECTED has already counted the trade.
+_SETTLED_BY_TRADE = frozenset({Fence.STOP_REJECTED, Fence.EXIT_REFUSED,
+                               Fence.UNPROTECTED_TIMEOUT})  # keyed by trade
+_SETTLED_BY_ORDER = frozenset({Fence.CANCEL_FAILED, Fence.RESURRECTED,
+                               Fence.REPLACE_UNRESOLVED})  # keyed by order
+
+# Counter of the trades in a row that got no working stop: the broker refused it after every
+# retry, or never showed it working in `[orders] max_unprotected_seconds`.
+REFUSED_TRADES = "refused-trades"
 
 _LEG_LETTER = {Leg.ENTRY: "e", Leg.STOP: "s", Leg.EXIT: "x"}
 # Key of the broker-read fence a failed open-orders read sets; only a reconcile clears it.
@@ -532,6 +553,7 @@ class Engine:
         # Whether the market stream is connected now (runtime.massive_feed); while it is not,
         # the market-feed-down fence blocks new entries. The default is always connected.
         self.market_live = market_live
+        self._settled_before: set[str] = set()  # `_settle_fences`: settled at the last reconcile
         self._handed_since: dict[str, datetime] = {}  # trade id -> its hand-over to REGULAR began
         # The enabled trading window open now (risk.timers.current_window), None outside all
         # of them. Not given: no window guard (tests that do not model the day).
@@ -688,15 +710,57 @@ class Engine:
         return bool(self.store.query("SELECT 1 FROM fences WHERE name = ?", (name,)))
 
     def clear_operator_fence(self, name: str) -> bool:
-        """Operator command: clear a fence that does not clear itself."""
+        """Operator command: clear an operator fence now, before (or, for STOPS_REFUSED,
+        because nothing else does) it clears itself."""
         if name.split(":", 1)[0] not in OPERATOR_FENCES:
             return False
         with self.store.transaction():
-            removed = self.store.execute("DELETE FROM fences WHERE name = ?", (name,))
-            if removed:
-                self.store.append("fence-cleared", {"by": "operator"}, key=name,
-                                  run_id=self.run_id)
-        return bool(removed)
+            return self._operator_unfence_row(name)
+
+    def _operator_unfence_row(self, name: str) -> bool:
+        """Inside a transaction: the operator clears this fence. False when it is not set."""
+        if not self.store.execute("DELETE FROM fences WHERE name = ?", (name,)):
+            return False
+        self.store.append("fence-cleared", {"by": "operator"}, key=name, run_id=self.run_id)
+        if name == Fence.STOPS_REFUSED:
+            self._set_refused_trades(0)
+        return True
+
+    # --- trades in a row that got no working stop -----------------------------------------
+
+    def _refused_trades(self) -> int:
+        rows = self.store.query("SELECT value FROM counters WHERE name = ?", (REFUSED_TRADES,))
+        return rows[0]["value"] if rows else 0
+
+    def _set_refused_trades(self, count: int) -> None:
+        self.store.execute("INSERT INTO counters(name, value) VALUES (?, ?) ON CONFLICT(name) "
+                           "DO UPDATE SET value = excluded.value", (REFUSED_TRADES, count))
+
+    def _failed_stop_row(self, fence: Fence, trade_id: str, cause: str) -> None:
+        """Inside a transaction: this trade got no working stop (`fence`: STOP_REJECTED or
+        UNPROTECTED_TIMEOUT). The trade counts once, and the last of `[orders]
+        stops_refused_trades_limit` such trades with no accepted stop in between sets the
+        stops-refused fence. A trade whose shares the broker does not hold as recorded
+        (QUANTITY_MISMATCH: sold by hand) says nothing about the broker's stops: not counted."""
+        counted = any(self.store.journal("fence-set", f"{name}:{trade_id}", newest=1)
+                      for name in (Fence.STOP_REJECTED, Fence.UNPROTECTED_TIMEOUT))
+        self._fence_row(fence, trade_id, cause)
+        if counted or self._has_fence(Fence.QUANTITY_MISMATCH, trade_id):
+            return
+        count = self._refused_trades() + 1
+        self._set_refused_trades(count)
+        if count >= self.config.orders.stops_refused_trades_limit:
+            self._fence_row(Fence.STOPS_REFUSED, "",
+                            f"{self.broker_name} refused or never confirmed the stops of {count} "
+                            "trades in a row; no new entry until the operator allows entries again")
+
+    def _note_stop_accepted(self, row: OrderRow, state: OrderState) -> None:
+        """Inside a transaction: a read shows this stop at the broker for the first time, so the
+        broker takes stops and the trades in a row without one start again from none."""
+        accepted = (*_WORKING, OrderState.FILLED)
+        if (row.leg is Leg.STOP and state in accepted and row.broker_state not in accepted
+                and self._refused_trades()):
+            self._set_refused_trades(0)
 
     def resolve_order(self, client_order_id: str) -> str | None:
         """Operator command, bot stopped (`tickr resolve-order`; backlog T19): end an order
@@ -866,8 +930,7 @@ class Engine:
                 "broker_client_order_id": fill.client_order_id},
                 key=cid, run_id=self.run_id)
         # Stops refused only after the shares were gone are explained by the sale: cleared.
-        # One set before the broker showed the sale stays for the operator (`clear-fence`):
-        # the next trade could meet the same refusal.
+        # One set before the broker showed the sale waits for `_settle_fences`.
         since = {r["name"]: r["set_at_epoch"] for r in self.store.query(
             "SELECT name, set_at_epoch FROM fences WHERE name IN (?, ?)",
             (f"{Fence.QUANTITY_MISMATCH}:{trade_id}", f"{Fence.STOP_REJECTED}:{trade_id}"))}
@@ -898,8 +961,8 @@ class Engine:
         the rest of that week. A trade keeps known money only when no order of it is resolved:
         none was live, and our records show its shares sold or its entry never filled.
         Operator fences (a stop the broker refused, a replace or cancel not confirmed, a
-        resurrected order) stay for `tickr clear-fence`: they point at the broker refusing our
-        orders, which the next trade could meet too."""
+        resurrected order) stay until `_settle_fences` finds nothing left of them at the
+        broker, or `tickr clear-fence`."""
         if not self.store.query("SELECT 1 FROM trades WHERE trade_id = ?", (trade_id,)):
             return f"{trade_id}: not a trade of ours"
         trade = self.trade(trade_id)
@@ -988,20 +1051,21 @@ class Engine:
             self._set_fence(fence, "", cause)
 
     def watchdog_started_fence(self, cause: str) -> None:
-        """Block new entries after an early watchdog start; only the operator clears it."""
+        """Block new entries after an early watchdog start, until `_settle_fences` clears it."""
         self._set_fence(Fence.WATCHDOG_STARTED, "", cause)
 
     def entry_stop_row(self, on: bool, cause: str) -> None:
         """Operator entry-stop, inside the caller's transaction (the command is journaled in
-        the same one). Survives restarts; touches no other fence. One the operator asks for takes
-        over a close-and-stop's own (`end_closing_hold` then leaves it)."""
+        the same one). Survives restarts. One the operator asks for takes over a close-and-stop's
+        own (`end_closing_hold` then leaves it). Off allows entries again, so it also clears the
+        stops-refused fence, which waits for exactly that; it touches no other fence."""
         if on:
             if not cause.startswith(CLOSING_HOLD):
                 self.end_closing_hold()
             self._fence_row(Fence.ENTRY_STOP, "", cause)
-        elif self.store.execute("DELETE FROM fences WHERE name = ?", (str(Fence.ENTRY_STOP),)):
-            self.store.append("fence-cleared", {"by": "operator"}, key=str(Fence.ENTRY_STOP),
-                              run_id=self.run_id)
+            return
+        self._operator_unfence_row(str(Fence.ENTRY_STOP))
+        self._operator_unfence_row(str(Fence.STOPS_REFUSED))
 
     def end_closing_hold(self) -> None:
         """Inside the caller's transaction: clear the entry-stop if a close-and-stop set it for
@@ -1661,6 +1725,7 @@ class Engine:
                 "average_fill_price": detail.average_fill_price}, key=cid, run_id=self.run_id)
             if detail.state is OrderState.REJECTED:
                 self._count_rejection(row)
+            self._note_stop_accepted(row, detail.state)
         elif conflict is None and self._held_proof_due(row, detail):
             self.store.append(ORDER_HELD, {
                 "state": detail.state, "raw_status": detail.raw_status,
@@ -2139,6 +2204,7 @@ class Engine:
                     "filled_quantity": listed.filled_quantity,
                     "average_fill_price": listed.average_fill_price, "source": "open-orders"},
                     key=row.client_order_id, run_id=self.run_id)
+                self._note_stop_accepted(row, listed.state)
 
     def _note_moved(self, held: dict[str, Decimal]) -> None:
         """Record each open trade's symbol whose broker position differs from what Detail
@@ -2984,8 +3050,9 @@ class Engine:
         orders = self.config.orders
         if trade.stop_failures > orders.stop_retry_attempts:
             if not self._has_fence(Fence.STOP_REJECTED, trade.trade_id):
-                self._set_fence(Fence.STOP_REJECTED, trade.trade_id,
-                                "protective stop refused after retries; exiting")
+                with self.store.transaction():
+                    self._failed_stop_row(Fence.STOP_REJECTED, trade.trade_id,
+                                          "protective stop refused after retries; exiting")
                 self.request_exit(trade.trade_id, "stop-rejected")
             return
         if (trade.last_stop_failure_at is not None and self.clock() - trade.last_stop_failure_at
@@ -3220,7 +3287,8 @@ class Engine:
                             f"the {self.broker_name} app")
                 else:
                     text = f"no verified stop for {int(age)} s; exiting"
-                self._set_fence(Fence.UNPROTECTED_TIMEOUT, trade.trade_id, text)
+                with self.store.transaction():
+                    self._failed_stop_row(Fence.UNPROTECTED_TIMEOUT, trade.trade_id, text)
 
     def _exit_step(self, trade: TradeRow, entry: OrderRow, stops: list[OrderRow],
                    exits: list[OrderRow], held: Decimal | None, expected: Decimal) -> None:
@@ -3374,9 +3442,10 @@ class Engine:
     # --- stop replace (probe F5) --------------------------------------------------------------
 
     def replace_intent(self, stop: OrderRow, stop_price: Decimal, facts: dict[str, Any]) -> None:
-        """Durable BEFORE the replace request: the intent, and an operator fence that only a
-        confirmed result (`replace_confirmed`) or the operator clears, so a crash or an
-        unknown outcome leaves entries blocked until someone has looked."""
+        """Durable BEFORE the replace request: the intent, and an operator fence that a
+        confirmed result (`replace_confirmed`), the operator, or the settled end of the trade
+        (`_settle_fences`) clears, so a crash or an unknown outcome leaves entries blocked while
+        a stop at an unknown price may still sell."""
         cid = stop.client_order_id
         with self.store.transaction():
             self.store.append("replace-intent", {"from": stop.stop_price, "to": stop_price,
@@ -3606,9 +3675,55 @@ class Engine:
             if fence == Fence.FOREIGN_ORDER and cid not in broker_ids:
                 self._clear_fence(Fence.FOREIGN_ORDER, cid)
         self._mark_unlisted(broker_ids)
+        self._settle_fences(open_orders)  # before the step: a trade closed now waits for new reads
         self.step()
         if self._has_fence(Fence.BROKER_READ) or self._positions is None:
             return False
         self.broker_view = BrokerView(tuple(self._positions), tuple(open_orders))
         self._clear_fence(Fence.STARTUP_RECONCILE)
         return True
+
+    def _settle_fences(self, open_orders: Sequence[OrderDetail]) -> None:
+        """Clear the operator fences whose cause is gone at the broker, so entries resume without
+        a command. `open_orders` is this reconcile's read. A fence is settled when:
+
+        - `cancel-failed`: its order ended;
+        - `stop-rejected`, `exit-refused`, `unprotected-timeout`, `resurrected`,
+          `replace-unresolved`: its trade is closed (every order of it ended, none of its shares
+          held) and no working SELL in its symbol is unknown to us (a stop a replace may have
+          left behind would sell shares nobody holds);
+        - `watchdog-started`: no entry works and no other fence is set, those of manual trades
+          aside: every position is protected and every order explained.
+
+        It clears on the second reconcile in a row that finds it settled: Webull may list an
+        order one read late."""
+        ours = self.orders_by_id(o.client_order_id for o in open_orders if o.client_order_id)
+        unknown_sells = {o.symbol for o in open_orders
+                         if o.side is Side.SELL and o.client_order_id not in ours}
+        names = self.fences()
+        settled = {name for name in names if self._settled(name, names, unknown_sells)}
+        for name in sorted(settled & self._settled_before):
+            fence, _, key = name.partition(":")
+            with self.store.transaction():
+                self._unfence_row(Fence(fence), key)
+        self._settled_before = settled
+
+    def _settled(self, name: str, names: Collection[str], unknown_sells: set[str]) -> bool:
+        base, _, key = name.partition(":")
+        if base == Fence.WATCHDOG_STARTED:
+            return (not any(n.partition(":")[0] not in (Fence.WATCHDOG_STARTED,
+                                                        Fence.FOREIGN_POSITION,
+                                                        Fence.FOREIGN_ORDER) for n in names)
+                    and not any(o.leg is Leg.ENTRY for o in self.live_orders()))
+        if base in _SETTLED_BY_ORDER:
+            row = self.orders_by_id([key]).get(key)
+            if row is None:
+                return False
+            if base == Fence.CANCEL_FAILED:
+                return not row.live
+            key = row.trade_id
+        elif base not in _SETTLED_BY_TRADE:
+            return False
+        rows = self.store.query("SELECT state, symbol FROM trades WHERE trade_id = ?", (key,))
+        return (bool(rows) and rows[0]["state"] == TradeState.CLOSED
+                and rows[0]["symbol"] not in unknown_sells)

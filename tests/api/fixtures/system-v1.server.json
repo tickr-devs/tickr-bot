@@ -21,7 +21,7 @@
   "training": null,
   "training_cause": "no training job is reporting",
   "host": null,
-  "host_cause": "no machine services on this host ([api] system_services = none)",
+  "host_cause": "no machine services on this host",
   "api_version": 1,
   "model": {
     "enabled": true,

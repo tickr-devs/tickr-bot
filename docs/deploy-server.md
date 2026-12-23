@@ -523,7 +523,6 @@ change ends hosting on the Mac (its launchd jobs no longer work with it):
 - `[api] start_bot_command = ["python", "-m", "tickr.runtime", "--config",
   "/app/config/bot.toml", "request-start", "--cause", "start-bot"]` (above, "Bot start on the
   server");
-- `[api] system_services = "none"` with `sleep_check_command = []` (no launchd, no caffeinate);
 - `[api] training_progress_file = "training-progress.json"` under the data folder (no training
   job runs on the server: "no training job is reporting").
 

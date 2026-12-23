@@ -2271,75 +2271,6 @@ class TrainingV1:
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
 
 
-class RestartOutcome(StrEnum):
-    STARTED = "started"  # the bot job was started
-    FAILED = "failed"  # the start command failed: `cause`
-    REFUSED = "refused"  # the watchdog would not start it (an operator stop ...): `cause`
-
-
-@dataclass(frozen=True)
-class WatchdogRestartV1:
-    """One watchdog restart attempt from its journal. `early`: the restart for an entry resting
-    while the bot was down (before the flatten restart time); `open_trades` as the database
-    showed them, null on a refusal."""
-
-    at: datetime
-    outcome: RestartOutcome
-    early: bool
-    open_trades: int | None
-    cause: str | None
-
-    cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
-
-
-@dataclass(frozen=True)
-class WatchdogV1:
-    """The watchdog launchd job, from its journal ([runtime] watchdog_journal_file).
-    `started_day`: the New York date of its latest start; `last_check_*`: its latest broker
-    check (after the flatten time): whether the read worked and found nothing open.
-    `restarts`: newest first, at most [api] system_restart_rows of `restart_count`. `cause` when
-    the journal cannot be read (everything else is then null or empty)."""
-
-    started_day: date | None
-    last_check_at: datetime | None
-    last_check_read: bool | None
-    last_check_flat: bool | None
-    restarts: tuple[WatchdogRestartV1, ...]
-    restart_count: int
-    cause: str | None
-
-    cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
-
-
-class SleepState(StrEnum):
-    HELD = "held"  # a caffeinate no-sleep assertion is held
-    NOT_HELD = "not_held"
-    UNKNOWN = "unknown"  # the check could not run: `cause`
-
-
-@dataclass(frozen=True)
-class SleepV1:
-    """The Mac's no-sleep hold: the bot and watchdog jobs each run caffeinate beside them.
-    `holds`: caffeinate processes holding one, null when unknown."""
-
-    state: SleepState
-    holds: int | None
-    cause: str | None
-
-    cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
-
-
-@dataclass(frozen=True)
-class HostV1:
-    """Services of the machine the bot runs on, apart from the portable bot ([api]
-    system_services). `kind` "mac": launchd's watchdog job and caffeinate. Another machine kind
-    would be another key set, so clients show this block only for a kind they know."""
-
-    kind: str
-    watchdog: WatchdogV1
-    sleep: SleepV1
-
-
 class ModelState(StrEnum):
     OFF = "off"  # [model] enabled = false: nothing is loaded, the strategy decides
     NOT_LOADED = "not_loaded"  # enabled, no bundle loaded yet (sent once the bot records loads)
@@ -2365,10 +2296,9 @@ class ModelV1:
 
 @dataclass(frozen=True)
 class SystemV1:
-    """GET /system: the System card. Portable parts first (the broker and stream links, the latest
-    preflight, model training), then `host` with the machine's own services, null with
-    `host_cause` on a machine without them. Each part null with its cause when its source is
-    missing or unreadable. `bot_state` and `status_stale` as in GET /jobs."""
+    """GET /system: the System card: the broker and stream links, the latest preflight, model
+    training. Each part null with its cause when its source is missing or unreadable. `bot_state`
+    and `status_stale` as in GET /jobs."""
 
     served_at: datetime
     bot_state: BotState | None
@@ -2378,7 +2308,7 @@ class SystemV1:
     morning_check_cause: str | None
     training: TrainingV1 | None
     training_cause: str | None
-    host: HostV1 | None
+    host: None  # no machine services are reported; the key stays for apps that require it
     host_cause: str | None
     api_version: int = _const(API_VERSION)
     # The trained model's switch and state. Added after v1 shipped (2026-11-25); null from an
@@ -4176,6 +4106,10 @@ def _decode(where: str, raw: Any, hint: Any, meta: Any = None) -> Any:
         if not isinstance(raw, bool):
             raise ContractError(f"{where}: expected true/false, got {raw!r}")
         return raw
+    if hint is type(None):
+        if raw is not None:
+            raise ContractError(f"{where}: expected null, got {raw!r}")
+        return None
     if hint is int:
         if isinstance(raw, bool) or not isinstance(raw, int):
             raise ContractError(f"{where}: expected an integer, got {raw!r}")
@@ -4292,6 +4226,8 @@ def _schema(hint: Any, meta: Any = None) -> dict[str, Any]:
     if meta is not None and "const" in meta:
         kind = "string" if isinstance(meta["const"], str) else "integer"
         return {"type": kind, "const": meta["const"]}
+    if hint is type(None):  # a retired key kept for the apps
+        return {"type": "null"}
     if hint is bool:
         return {"type": "boolean"}
     if hint is int:

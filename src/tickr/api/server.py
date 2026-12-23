@@ -316,7 +316,7 @@ class ApiSettings:
     after: AfterSettings  # prices after, overshoot (day-v1) and what-if (skipped-v1)
     jobs: JobsSettings  # GET /jobs: schedule, database and calendar
     schedule: ScheduleSettings  # GET /status schedule: the bot's timer and the calendar
-    system: SystemSettings  # GET /system: link, preflight record, training, machine services
+    system: SystemSettings  # GET /system: links, preflight record, training, model
     readiness: ReadinessSettings  # GET /readiness: the readiness view
     alerts: AlertsSettings  # GET /alerts and PUT /alerts/routing: the notification settings
     lab: LabReplaySettings  # GET and POST /lab/replay: the Lab's simulated replay

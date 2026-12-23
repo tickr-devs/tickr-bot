@@ -38,6 +38,7 @@ password and TOTP are off.
 | `/auth/v1/passkey/register/start` | `{proof}` | `200 {registration, options}` (WebAuthn creation options) |
 | `/auth/v1/passkey/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 | `/auth/v1/live/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[live] enabled`) |
+| `/auth/v1/broker/grant` | `{credential}` | `200 {grant, expires_in, read_grant, read_expires_in}` (site only, `[broker] enabled`; a `read` gets the last two) |
 | `/auth/v1/email/request` | `{email, client}` | `200 {ceremony, expires_in}` (every address alike, `[email] enabled`) |
 | `/auth/v1/email/sign-in` | `{ceremony, code}` | `200 {pending, second_step: "totp", expires_in}` |
 | `/auth/v1/recovery/register/start` | `{secret}` | `200 {registration, options}` (`[recovery] enabled`) |
@@ -86,6 +87,17 @@ a proof: an RS256 token signed with the grant key but of its own type (header `t
 `[live] proof_lifetime_seconds`. The bot's `signin.check` refuses it as a grant and
 `signin.check_live_proof` refuses every grant. A proof turns nothing on: the bot compares its
 binding with the intent it issued, spends that intent once and decides at its own commit point.
+
+Broker grant (off while `[broker] enabled` is false; both parts then answer 404): the site asks for
+a challenge with `{"purpose": "broker-key", "client", "request"}`. `request` is one of
+`{action: "read", environment}`, `{action: "create", environment, generation, envelope}`,
+`{action: "select", environment, generation, attempt}` and `{action: "remove", environment,
+generation, mode}` (docs/broker-keys.md). It is validated and kept with the challenge, and
+`/broker/grant` signs it from there, so the passkey check covers exactly what the grant says. The
+rules on who may ask are those of the Live proof. A change comes with a second grant that only
+reads and lives `[broker] read_lifetime_seconds`, so the page can follow the change without
+another passkey check. The credentials worker checks each grant (`tickr.api.brokergrant`); the
+bot's sign-in and Live checks refuse it.
 
 The password routes answer only with both `[password] enabled` and `[totp] enabled`; the
 enrolment routes with their own switch.

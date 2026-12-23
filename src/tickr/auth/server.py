@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from tickr.api import authlimit
-from tickr.auth import emailcode, flows, grant, passkey, recovery, recoverycodes
+from tickr.auth import emailcode, flows, grant, keygrant, passkey, recovery, recoverycodes
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
 from tickr.auth.passkey import LIVE_ROLE
@@ -238,6 +238,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                                              and service.factors is not None,
                                              self._register_finish),
                 "/live/proof": (cfg.passkey.enabled and cfg.live.enabled, self._live_proof),
+                "/broker/grant": (cfg.passkey.enabled and cfg.broker.enabled,
+                                  self._broker_grant),
                 "/email/request": (email_on, self._email_request),
                 "/email/sign-in": (email_on, self._email_sign_in),
                 "/recovery/register/start": (recovery_on, self._recovery_start),
@@ -270,7 +272,16 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 raise Answer(HTTPStatus.FORBIDDEN, {"error": "forbidden_origin"})
             client = body.get("client", "")
             binding = body.get("binding", "")
-            if purpose == passkey.LIVE:
+            if purpose == passkey.BROKER:
+                # Only the site asks, for its own client and one well-formed request, which is
+                # kept with the challenge and signed from there.
+                if not cfg.broker.enabled:
+                    raise Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                binding = keygrant.bound(body.get("request"))
+                wanted = (self._from_site and self._client_ok(client)
+                          and set(body) == {"purpose", "client", "request"}
+                          and binding is not None)
+            elif purpose == passkey.LIVE:
                 # Only the site asks, for its own client and one binding the bot issued; the
                 # binding is checked again by the bot against the intent it holds.
                 if not cfg.live.enabled:
@@ -425,22 +436,55 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def _proof(self, signed: passkey.SignedIn) -> Answer:
             now = datetime.now(UTC)
             account = signed.account
-            with service.store.ceremony() as work:
-                if account.role != LIVE_ROLE or signed.client not in cfg.grant.web_clients \
-                        or not _binding_ok(signed.binding):
-                    work.journal(now, "live_proof_refused", account.id, "not the owner's site")
-                    raise Refusal(passkey.REFUSED, "not the owner's site", account.id)
-                if flows.current(work, account.id, account.security_version) is None:
-                    work.journal(now, "live_proof_refused", account.id, "account changed")
-                    raise Refusal(passkey.REFUSED, "account changed")
-                if work.revoke_pending(account.id):
-                    work.journal(now, "live_proof_refused", account.id, "revocation pending")
-                    raise Refusal(REVOCATION_PENDING, "revocation pending")
-                work.journal(now, "live_proof_signed", account.id, "ok")
+            self._owner_confirmed(signed, "live_proof", now,
+                                  well_formed=_binding_ok(signed.binding))
             proof, lifetime = service.signer.live_proof(cfg.live, account.id, signed.client,
                                                         signed.binding, now,
                                                         account.security_version)
             return Answer(HTTPStatus.OK, {"proof": proof, "expires_in": lifetime})
+
+        def _broker_grant(self, body: dict[str, Any], address: str) -> Answer:
+            """A broker grant for the one request the owner just confirmed with a fresh
+            user-verified passkey, and a grant to watch what comes of it. Only the site asks;
+            the credentials worker checks the grant against the key it holds."""
+            self._shape(body, {"credential"})
+            if not self._from_site:
+                raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
+            return self._guarded(address, lambda: self._key_grants(passkey.sign_in(
+                service.store, cfg.passkey, body["credential"], purpose=passkey.BROKER,
+                account_allowed=self._budget("passkey"))))
+
+        def _key_grants(self, signed: passkey.SignedIn) -> Answer:
+            now = datetime.now(UTC)
+            request = keygrant.unbound(signed.binding)
+            self._owner_confirmed(signed, "broker_grant", now, request["action"])
+
+            def sign(wanted: dict[str, Any]) -> tuple[str, int]:
+                return service.signer.broker_grant(cfg.broker, signed.account.id, wanted, now)
+            read, read_lifetime = sign({"action": keygrant.READ,
+                                        "environment": request["environment"]})
+            answer = {"read_grant": read, "read_expires_in": read_lifetime}
+            if request["action"] != keygrant.READ:
+                answer["grant"], answer["expires_in"] = sign(request)
+            return Answer(HTTPStatus.OK, answer)
+
+        def _owner_confirmed(self, signed: passkey.SignedIn, event: str, now: datetime,
+                             note: str = "ok", well_formed: bool = True) -> None:
+            """Refuses unless the owner account confirmed from the site, at its current security
+            version and with no revoke waiting; either way it is in the journal."""
+            account = signed.account
+            with service.store.ceremony() as work:
+                if account.role != LIVE_ROLE or signed.client not in cfg.grant.web_clients \
+                        or not well_formed:
+                    work.journal(now, f"{event}_refused", account.id, "not the owner's site")
+                    raise Refusal(passkey.REFUSED, "not the owner's site", account.id)
+                if flows.current(work, account.id, account.security_version) is None:
+                    work.journal(now, f"{event}_refused", account.id, "account changed")
+                    raise Refusal(passkey.REFUSED, "account changed")
+                if work.revoke_pending(account.id):
+                    work.journal(now, f"{event}_refused", account.id, "revocation pending")
+                    raise Refusal(REVOCATION_PENDING, "revocation pending")
+                work.journal(now, f"{event}_signed", account.id, note)
 
         def _shape(self, body: dict[str, Any], keys: set[str]) -> None:
             if set(body) != keys or ("client" in keys and not self._client_ok(body["client"])):
