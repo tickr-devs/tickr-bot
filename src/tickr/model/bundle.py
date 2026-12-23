@@ -206,9 +206,13 @@ def read_bundle(folder: Path | str) -> Bundle:
     training = data["training"]
     if not isinstance(training, dict):
         raise ModelRefused("manifest_keys", "training is not an object")
+    feature_code = data["feature_code"]
+    if (not isinstance(feature_code, dict)
+            or not all(isinstance(v, str) for v in feature_code.values())):
+        raise ModelRefused("manifest_keys", "feature_code is not an object of texts")
     return Bundle(folder, name, version, _text(data, "lightgbm"), tuple(names), tuple(heads),
                   training, disclosed, policy, manifest_sha256,
-                  dict(data["feature_code"] or {}))
+                  dict(feature_code))
 
 
 def open_bundle(folder: Path | str) -> Bundle:
