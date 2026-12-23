@@ -162,26 +162,3 @@ class Position:
     market_value: Decimal | None = None
     unrealized_profit_loss: Decimal | None = None
     day_profit_loss: Decimal | None = None
-
-
-class TradabilityState(StrEnum):
-    """Whether a symbol may be opened now (backlog T8), as the broker adapter reads its
-    broker's own answers: OPEN, the three states that refuse with their own cause, a status
-    known to mean not tradable, or UNKNOWN (missing, unknown or unreadable: refused)."""
-
-    OPEN = "OPEN"
-    HALTED = "HALTED"
-    CLOSE_ONLY = "CLOSE_ONLY"
-    DENIED = "DENIED"
-    NOT_TRADABLE = "NOT_TRADABLE"
-    UNKNOWN = "UNKNOWN"
-
-
-@dataclass(frozen=True)
-class Tradability:
-    """The broker adapter's answer for opening one symbol now. `detail` is the broker's own
-    words behind the state, for the refusal's record (None when it says nothing more)."""
-
-    symbol: str
-    state: TradabilityState
-    detail: str | None = None

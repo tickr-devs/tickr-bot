@@ -1,4 +1,4 @@
-"""Live layer-1 features: at the end of each minute m, the 191-column rows of the cohort.
+"""Live layer-1 features: at the end of each minute m, the feature rows of the cohort.
 
 Prep only: the model stays off and nothing here reaches the order path. No bot loop calls this
 module; a test harness (tests/model/test_live.py) or a later runner drives `LiveFeatures.close`.
@@ -59,12 +59,17 @@ uses only what had arrived by that instant (a minute closed before its end refus
   through `TrainingInputs` (fetching them is not in scope), each record with its receipt as
   `full` INPUTS requires (a record received after the cutoff is left out; anything the
   training's cut would still remove refuses `future_input`).
-- features: the training's `cut_inputs` and `assemble` (`LiveContext.assemble_rows`) on the
-  rows of m.
+- without those folders (`inputs` None): the rows carry `full.SERVED_GROUPS` only (bars, lists,
+  market, cross, hist, tk, tk2: what the bot's own stream feeds), by `LiveContext.assemble_ticks`
+  from the last minutes of the tick table (`features.tick_windows`),
+  equal to the same columns of the full rows; nothing of the company, Benzinga or fl groups is
+  read or looked for. This is the path of a model that reads none of them.
+- features, with them: the training's `cut_inputs` and `assemble`
+  (`LiveContext.assemble_rows`) on the rows of m.
   They read the whole tick table so far, the reference and Benzinga folders and the facts file
   at every minute (pinned code, not edited here): that cost is measured, not avoided.
 
-REFUSALS (hard rule 7): every row of the cohort is either served with all 191 values or refused
+REFUSALS (hard rule 7): every row of the cohort is either served with all its values or refused
 with one cause, never filled. The tick causes are the snapshot's (`TickSnapshot.refusal`), named
 as live.py names them: `tick_no_initial_state` and `tick_backfill_incomplete` are
 `backfill_missing` (the snapshot's cause as the detail), `tick_gap` stays `tick_gap` (the
@@ -112,7 +117,7 @@ from tickr.config import Config, live_wait_seconds
 from tickr.model import features
 from tickr.model import ticks as feed
 from tickr.model.errors import ModelRefused
-from tickr.model.features import full, incremental, ticks
+from tickr.model.features import full, incremental, tick_windows, ticks
 
 INPUT_NAMES = ("reference", "benzinga", "fl_facts")
 # the snapshot's causes (TickSnapshot.refusal) that live.py names `backfill_missing`
@@ -157,7 +162,7 @@ class Refusal:
 
 @dataclass
 class MinuteResult:
-    """One closed minute: the served rows (`sym` and the 191 features, training order and types),
+    """One closed minute: the served rows (`sym` and the features, training order and types),
     the refused symbols with one cause each, and the wall time of each step (seconds)."""
 
     minute: int
@@ -212,8 +217,9 @@ class LiveFeatures:
 
     def __init__(self, cfg: Config, context: full.LiveContext, state: features.DayState,
                  types: set[str] | None, bars: Any, store: feed.TickStore,
-                 stream: feed.TickStream, backfill: feed.TickBackfill, inputs: TrainingInputs,
-                 tick_dir: Path, clock: Callable[[], int] = time.time_ns) -> None:
+                 stream: feed.TickStream, backfill: feed.TickBackfill,
+                 inputs: TrainingInputs | None, tick_dir: Path,
+                 clock: Callable[[], int] = time.time_ns) -> None:
         day = context.day
         self.context = context
         self.day, self.state, self.types = day, state, types
@@ -239,6 +245,8 @@ class LiveFeatures:
         self.pending: dict[str, dict[str, dict[int, dict[str, Any]]]] = {
             kind: {} for kind in feed.KINDS}
         self.carry: tuple[Any, Any] | None = None
+        # the tick groups without `inputs`
+        self.tail = tick_windows.windows(context.code, cfg.model.tick_enter_symbols)
         self.lost: str | None = None  # why the tick state is gone (every later close refuses)
 
     @property
@@ -309,6 +317,8 @@ class LiveFeatures:
             seconds["convert"] = time.perf_counter() - t0
             t0 = time.perf_counter()
             self._append(minute, rows.assign(**{full.RECEIPT_COLUMN: received}))
+            if self.inputs is None:
+                self.tail.add(rows, minute, [s for s in entering if s not in self.broken])
         except ModelRefused as exc:
             self.lost = f"{exc.cause} at minute {minute}"
             raise
@@ -320,18 +330,23 @@ class LiveFeatures:
 
         t0 = time.perf_counter()
         refused = self._refusals(cohort, snap)
-        paths = {n: self.inputs.path(n, self.day) for n in INPUT_NAMES}
+        paths = ({} if self.inputs is None
+                 else {n: self.inputs.path(n, self.day) for n in INPUT_NAMES})
         absent = [n for n, p in paths.items() if p is None]
         served = [s for s in cohort if s not in refused]
         if absent:
             refused.update({s: Refusal("input_missing", ", ".join(absent)) for s in served})
             served = []
-        out = pd.DataFrame(columns=["sym", *ctx.names])
+        out = pd.DataFrame(columns=["sym", *(full.served_features() if self.inputs is None
+                                             else ctx.names)])
         if served:
-            given = full.FullInputs(self.tick_file, paths["reference"], paths["benzinga"],
-                                    paths["fl_facts"])
             try:
-                out = ctx.assemble_rows(table, minute, self.state, given, cutoff)
+                if self.inputs is None:
+                    out = ctx.assemble_ticks(table, minute, self.tail)
+                else:
+                    given = full.FullInputs(self.tick_file, paths["reference"],
+                                            paths["benzinga"], paths["fl_facts"])
+                    out = ctx.assemble_rows(table, minute, self.state, given, cutoff)
             except ModelRefused as exc:
                 refused.update({s: Refusal(exc.cause, exc.detail) for s in served})
                 served = []
