@@ -1188,9 +1188,15 @@ backfill_wait_seconds = 5
 # history can be sent, in seconds, above 0. More = a history sent later within the wait; less = more idle wakes; a chosen
 # number, not measured; read by config.load and tickr.model.serve.
 backfill_look_seconds = 0.05
-# How often the model's process, while it waits for a minute to end, sends the history requests of symbols whose first
-# stream rows have come, in seconds, above 0. More = a new symbol's history arrives later; less = more idle wakes; a
-# chosen number, not measured; read by config.load and tickr.model.serve.
+# How long the model makes no scores after a drop of the stream while the missing bars of the whole market and the
+# missing ticks of its symbols are fetched by REST, in seconds, at least 0. When it is over and bars are still missing,
+# the model's day ends (stream_gap_unrepaired). More = a longer drop is survived, and more minutes without exits by the
+# model; a chosen number, not measured; read by config.load and tickr.model.serve.
+stream_gap_hold_seconds = 600
+# How often the model's process, while it waits, sends the history requests of symbols whose first stream rows have come
+# and looks whether a drop's hole is filled, in seconds, above 0. More = a new symbol's history and the first minute
+# after a drop come later; less = more idle wakes; a chosen number, not measured; read by config.load and
+# tickr.model.serve.
 history_step_seconds = 1
 # Stream text the bot may hold for the model's process (tickr.model.relay) when that process reads slower than Massive
 # sends; above it the model is cut off for the run (feed_behind) and the bot goes on without it, so a slow model never

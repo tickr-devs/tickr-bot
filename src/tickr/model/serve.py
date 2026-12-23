@@ -18,6 +18,9 @@ closed minute with one `Score` a symbol, and the bot decides (`tickr.runtime.mod
   it holds (`held`), also at a minute they are no candidates of (`LiveFeatures.close`) when it was
   trained on such rows (`Bundle.held_rows`; else `not_in_cohort`). A symbol the features refused
   has its cause and no probability.
+- When the stream drops, the closes wait while REST fetches what it did not deliver: the bars of
+  the whole market and the ticks of the converted symbols (`LiveFeatures.mend`). One close then
+  catches up. `[model] stream_gap_hold_seconds` later bars still missing end the day.
 - A failure ends the process for the day with one cause; it never restarts itself.
 
 THE PREVIOUS SESSION. The published minute file of yesterday may not be there before 04:00. When
@@ -97,7 +100,9 @@ class DayScores:
         self.exits = exits
         self.end_minute = end_minute
         self.held = held
-        self.step = float(cfg.model.history_step_seconds)  # the histories wait for no mark
+        self.patience = float(cfg.model.stream_gap_hold_seconds)
+        self._holding: float | None = None  # since when the closes wait for a drop's repair
+        self.step = float(cfg.model.history_step_seconds)  # what waits for no mark of the bot's
 
     def _ready_ns(self, minute: int) -> int:
         return self.live._end(minute) + self.wait_ns
@@ -120,10 +125,31 @@ class DayScores:
             if self.stream.failed is not None:
                 raise self.stream.failed
             minute = self.due()
-            if minute is not None:
+            if minute is not None and not self._hold():
                 began = time.monotonic()
                 scores = self.score(minute)
                 send(self.live._end(minute - 1), scores, time.monotonic() - began)
+
+    def _hold(self) -> bool:
+        """Whether the closes wait: the stream dropped and what it did not deliver is not there
+        yet (`LiveFeatures.mend`). Then the newest minute is closed, the ones before it only
+        converted. At most `[model] stream_gap_hold_seconds`: after that a market with holes ends
+        the model's day, and symbols that miss ticks alone start again from their histories."""
+        if self.live.mend():
+            self._holding = None
+            return False
+        now = time.monotonic()
+        if self._holding is None:
+            self._holding = now
+            log.warning("model: the stream left a hole, no scores until it is repaired")
+        if now - self._holding < self.patience:
+            self.stream.wait_mark(self.stream.mark_ns + int(self.step * NS_PER_SECOND), self.step)
+            return True
+        cause = self.live.bars_refusal()
+        if cause is not None:
+            raise ModelRefused("stream_gap_unrepaired", cause)
+        self._holding = None
+        return False
 
     def score(self, minute: int) -> dict[str, Score]:
         held = self.held()
@@ -190,9 +216,9 @@ def build(cfg: Config, calendar: SessionCalendar, market_day: MarketDay, stream:
     splits = reference.splits(first.isoformat(), today.isoformat())
     state = features.history(earlier_days(cfg, calendar, today), splits, today.isoformat(), types)
     backfill = TickBackfill(cfg, store)
-    live = LiveFeatures(cfg, context, state, types, StreamTape(tape, stream), store, stream,
+    live = LiveFeatures(cfg, context, state, types, StreamTape(tape, stream, types), store, stream,
                         backfill, None, _tick_dir(cfg), clock=lambda: stream.mark_ns,
-                        histories=Histories(backfill.initial, store.seen,
+                        histories=Histories(backfill.initial, backfill.since, store.seen,
                                             cfg.model.backfill_workers,
                                             float(cfg.model.backfill_look_seconds),
                                             clock=lambda: stream.mark_ns))

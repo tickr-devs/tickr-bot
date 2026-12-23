@@ -46,6 +46,9 @@ class Live:
     def tend(self):
         self.tended += 1
 
+    def mend(self):
+        return True  # the stream never dropped
+
     def _end(self, minute):
         return (minute + 1) * MINUTE
 

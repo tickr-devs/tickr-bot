@@ -369,3 +369,31 @@ def test_the_feature_read_is_one_consistent_read_of_the_day() -> None:
     clock.at = PRE_OPEN + timedelta(days=1)
     turned, before, revision = bars.feature_read("2026-12-08", 0, 2**62)
     assert turned == [] and before == 0 and revision == 2
+
+
+def test_the_whole_market_is_repaired_once_and_a_failed_read_leaves_only_its_symbol() -> None:
+    """Bars live at 04:00: the bot's start is no hole of the day, a later drop is one until every
+    symbol asked for, traded or not, was read for it."""
+    bars, rest, clock = make(PRE_OPEN - timedelta(minutes=30))
+    clock.at = PRE_OPEN + timedelta(minutes=2)
+    both(bars, rest, "AAA", PRE_OPEN, 1.0, ns(PRE_OPEN) + 61 * NS)
+    assert bars.market_refusal() == "bars_gap"
+    bars.void_until(ns(PRE_OPEN))
+    assert bars.market_refusal() is None
+    down, back = PRE_OPEN + timedelta(minutes=2), PRE_OPEN + timedelta(minutes=4)
+    bars.down(ns(down), "ConnectionError")
+    rest.put("BBB", PRE_OPEN + timedelta(minutes=2), 3.0)
+    assert bars.repair_market(["AAA", "BBB"]) == "bars_gap" and rest.calls == []
+    bars.gap(ns(down), ns(back), "ConnectionError")
+    both(bars, rest, "AAA", back, 2.0, ns(back) + 61 * NS)
+    clock.at = back + timedelta(minutes=2)
+    rest.failing = {"BBB"}
+    assert bars.repair_market(["AAA", "BBB"]) == "bars_backfill_failed"
+    assert bars.market_refusal() == "bars_gap"
+    rest.failing = set()
+    assert bars.repair_market(["AAA", "BBB"]) is None and bars.market_refusal() is None
+    span = (ms(PRE_OPEN), ms(back))
+    assert sorted(rest.calls) == [("AAA", *span), ("BBB", *span), ("BBB", *span)]
+    assert [b.close for b in bars.bars(["BBB"], 5, session=ScreenerSession.PRE)] == [D("3.0")]
+    bars.down(ns(clock.at), "ConnectionError")
+    assert bars.market_refusal() == "bars_gap"

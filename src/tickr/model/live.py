@@ -95,9 +95,11 @@ events stay in the converter's carry and in the 30-minute windows:
 - any snapshot refusal of an entered symbol (`tick_gap`: a stream gap recorded by TickStream
   for the symbol or the whole market, open or unfilled at the cutoff; the others above);
 - `tick_late`: a version of an event in a minute already converted arrived after that close;
-- `bar_gap`: the minute-bar stream had a gap today (neither source can say which minutes; on
-  the tape: the stream's bars were not live since 04:00, or the stream refuses its bars; a REST
-  repair is per symbol and does not count).
+- `bar_gap`: the minute-bar stream had a gap today (on the bot's tape: the stream refuses its
+  bars, or a hole since 04:00 is not repaired by REST for the whole market).
+With `histories` (the model's process) a stream gap is not sticky: `mend` fetches what was missed
+before the next close, and a symbol it cannot prove complete leaves the conversion and enters
+again with its whole day (`_leave`).
 Per minute:
 - `input_missing`: a training-format input folder or file is not there;
 - `feature_code_refused` (or the training code's own cause): the pinned builder refused;
@@ -118,10 +120,12 @@ converter's carry is not persisted.
 from __future__ import annotations
 
 import datetime
+import logging
 import os
 import tempfile
+import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -138,6 +142,8 @@ INPUT_NAMES = ("reference", "benzinga", "fl_facts")
 BACKFILL_CAUSES = ("tick_no_initial_state", "tick_backfill_incomplete")
 # the snapshot's causes a backfill from midnight can cure for a symbol not entered yet
 BACKFILL_CURES = (*BACKFILL_CAUSES, "tick_gap")
+# of these an entered symbol recovers with its whole day again, when `histories` fetch it
+GAP_CAUSES = ("tick_gap", "tick_coverage_unverified", "backfill_missing")
 TICK_CAUSES = ("backfill_missing", "tick_gap", "tick_late", "tick_not_subscribed",
                "tick_coverage_unverified", "tick_conflict")
 PART_GLOB = "part-*.parquet"
@@ -145,6 +151,8 @@ QUOTE_SIDE_COLUMNS = ("bid_price", "bid_size", "ask_price", "ask_size")
 NS_PER_SECOND = 10**9
 NS_PER_MICROSECOND = 10**3
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+
+log = logging.getLogger(__name__)
 
 
 class TrainingInputs(Protocol):
@@ -191,6 +199,7 @@ class MinuteResult:
 class _Symbol:
     since: int  # wall-clock ns the subscription was asked (TickStream.add)
     entered: int | None = None  # the table minute whose close entered it in the conversion
+    left: int | None = None  # the cutoff (ns) it left the conversion at: its day starts again
 
 
 class BarStream(Protocol):
@@ -204,12 +213,16 @@ class BarStream(Protocol):
 class StreamTape:
     """The bot's bar tape (`tickr.runtime.massive_bars.StreamBars`, read through
     `incremental.BarTape`) with the shared stream that fills it. The tape holds every bar of
-    the day only when the stream's bars subscription live at the cutoff was acknowledged at or
-    before the day's 04:00 and nothing waits in the stream's lanes (`refusal`): a later start or
-    any drop that day means bars the stream never delivered, and a REST repair is per symbol."""
+    the day only when nothing waits in the stream's lanes and its bars subscription live at the
+    cutoff was acknowledged at or before the day's 04:00, or every hole since then was repaired by
+    REST for the whole market (`refusal`). `symbols`: that market, the stock types the table reads;
+    without them a hole stays for the day."""
 
-    def __init__(self, tape: incremental.BarTape, stream: BarStream) -> None:
+    def __init__(self, tape: Any, stream: BarStream,
+                 symbols: Iterable[str] | None = None) -> None:
         self.tape, self.stream = tape, stream
+        self.symbols = None if symbols is None else sorted(symbols)
+        self._repair: threading.Thread | None = None
 
     def feature_read(self, day: str, first_ms: int, end_ms: int,
                      symbols: Sequence[str] | None = None) -> tuple[Any, int, int]:
@@ -217,12 +230,33 @@ class StreamTape:
 
     def refusal(self, cutoff_ns: int, day_start_ns: int) -> str | None:
         """None when the tape holds the whole market's bars received by `cutoff_ns`, else the
-        stream's cause, or `bars_gap` when its bars were not live since `day_start_ns`."""
+        stream's cause, or `bars_gap` for a hole since `day_start_ns` that is not repaired."""
         cause = self.stream.bars_refusal(cutoff_ns)
         if cause is not None:
             return cause
         since = self.stream.bars_live_since(cutoff_ns)
-        return None if since is not None and since <= day_start_ns else "bars_gap"
+        if since is not None and since <= day_start_ns:
+            return None
+        return "bars_gap" if self.symbols is None else self.tape.market_refusal()
+
+    def mend(self, cutoff_ns: int, day_start_ns: int) -> bool:
+        """Whether the bars are whole or cannot become so; if neither, the repair runs in a thread
+        of its own: thousands of REST reads, sent as soon as the holes' last minutes are over."""
+        if self._repair is not None and self._repair.is_alive():
+            return False
+        if self.symbols is not None and self.stream.bars_live_since(day_start_ns) is not None:
+            self.tape.void_until(day_start_ns)  # a day without a bar yet has no hole either
+        if self.refusal(cutoff_ns, day_start_ns) is None or self.symbols is None:
+            return True
+        if self.stream.bars_refusal(cutoff_ns) is None:
+            self._repair = threading.Thread(target=self._mend, name="model-bars", daemon=True)
+            self._repair.start()
+        return False
+
+    def _mend(self) -> None:
+        cause = self.tape.repair_market(self.symbols)
+        if cause != "bars_gap":  # that one: the hole's last minute is not over yet
+            log.warning("model: the market's bars after the drop: %s", cause or "repaired")
 
 
 class LiveFeatures:
@@ -344,7 +378,7 @@ class LiveFeatures:
 
         t0 = time.perf_counter()
         entering = [s for s, info in self.symbols.items() if info.entered is None
-                    and s not in self.broken and snap.refusal(s) is None]
+                    and s not in self.broken and self._waits(snap, s) is None]
         if self.histories is None:
             self._backfill(snap)
         else:
@@ -367,6 +401,8 @@ class LiveFeatures:
         except ModelRefused as exc:
             self.lost = f"{exc.cause} at minute {minute}"
             raise
+        if self.histories is not None:  # who left just now is fetched at once, for the next close
+            self.histories.ask([s for s, i in self.symbols.items() if i.left == snap.cutoff_ns])
         self.closed = minute
         for s in entering:
             if s not in self.broken:
@@ -421,12 +457,61 @@ class LiveFeatures:
 
     def _curable(self, snap: feed.TickSnapshot) -> list[str]:
         """The tracked symbols not entered yet whose snapshot lacks what a history from midnight
-        gives: no initial state, or a closed gap unfilled."""
+        gives: no initial state, a closed gap unfilled, or its day again (`_leave`)."""
         return [s for s, info in self.symbols.items()
                 if s not in self.broken and info.entered is None
-                and snap.refusal(s) in BACKFILL_CURES
+                and (snap.refusal(s) in BACKFILL_CURES
+                     or (snap.refusal(s) is None and self._waits(snap, s) is not None))
                 and not any(g.up_ns is None
                             for g in snap.gaps.get(s, ()) + snap.gaps.get(feed.MARKET, ()))]
+
+    def bars_refusal(self) -> str | None:
+        """Why the bot's tape does not hold the whole market's bars now, None when it does."""
+        assert isinstance(self.bars, StreamTape)
+        return self.bars.refusal(self.clock(), self._end(-1))
+
+    def mend(self) -> bool:
+        """Before a close: True when nothing the stream did not deliver can still be fetched for
+        it, else False, and the fetches go on. The whole market's bars (`StreamTape.mend`), and of
+        each converted symbol the ticks since the last ones before the drop. A symbol without a
+        stream row of each kind since the drop, or whose fetch failed, is not waited for: it leaves
+        the conversion at the close and comes back with its whole day (`_leave`)."""
+        if self.histories is None or not isinstance(self.bars, StreamTape):
+            return True
+        now = self.clock()
+        whole = self.bars.mend(now, self._end(-1))
+        self.histories.step()
+        ended = self.histories.ended()
+        snap = self.store.snapshot(now, rows_too=False)
+        if not snap.gaps:
+            return whole
+        for s, info in self.symbols.items():
+            if info.entered is None or s in self.broken or s in self.histories.failed:
+                continue
+            down = any(g.up_ns is None for g in snap.gaps.get(s, ()))
+            if down or self.histories.unread(s, ended, now):
+                whole = False
+                continue
+            starts = snap.gap_starts(s)
+            if starts:
+                self.histories.ask_part(s, starts)
+                whole = whole and not self.store.seen(s)
+        return whole
+
+    def _waits(self, snap: feed.TickSnapshot, symbol: str) -> Refusal | None:
+        """Why `symbol`, not in the conversion, cannot enter it at this cutoff, None when it can:
+        the snapshot's refusal, or its converted rows are gone and its day is not here again."""
+        refusal = self._tick_refusal(snap, symbol)
+        left = self.symbols[symbol].left
+        if refusal is None and left is not None and not snap.whole_since(symbol, left):
+            return Refusal("backfill_missing", "tick_gap")
+        return refusal
+
+    def _leave(self, symbol: str, snap: feed.TickSnapshot) -> None:
+        """Take `symbol` out of the conversion: its rows so far are not proven complete, and those
+        converted are gone from the store. It enters again with its whole day from midnight."""
+        info = self.symbols[symbol]
+        info.entered, info.left = None, snap.cutoff_ns
 
     def _break(self, symbol: str, cause: str, detail: str = "") -> None:
         if symbol not in self.broken:
@@ -461,22 +546,39 @@ class LiveFeatures:
         return Refusal(cause)
 
     def _check_entered(self, snap: feed.TickSnapshot) -> None:
-        """Sticky refusals of the entered symbols the snapshot does not prove complete."""
+        """The entered symbols the snapshot does not prove complete: refused for the day, or with
+        `histories` out of the conversion until their day is here again after a gap."""
         for s, info in self.symbols.items():
             if info.entered is not None and s not in self.broken:
                 refusal = self._tick_refusal(snap, s)
-                if refusal is not None:
+                if refusal is None:
+                    continue
+                if self.histories is not None and refusal.cause in GAP_CAUSES:
+                    self._leave(s, snap)
+                else:
                     self._break(s, refusal.cause, refusal.detail)
 
     def _check_late(self, snap: feed.TickSnapshot) -> None:
         """An event of an entered symbol in a minute already converted refuses it `tick_late`
-        (the converted events themselves are settled: they are not in the snapshot)."""
+        (the converted events themselves are settled: they are not in the snapshot). A gap's window
+        starts at the last row the stream delivered: what it holds up to that row was converted
+        already and is no late event; what it holds after it is one, and the symbol starts again
+        (`_leave`). Another row of that same millisecond came with it: the close was later than the
+        minute's end, and the drop later than the close."""
         done = self._end(self.closed)
         entered = {s for s, info in self.symbols.items() if info.entered is not None}
         for kind in feed.KINDS:
             ts = feed.columns(kind).index("sip_timestamp")
-            for s in sorted({v[0] for v in snap.rows[kind] if v[ts] < done and v[0] in entered}):
-                self._break(s, "tick_late", kind)
+            late = {v[0]: False for v in snap.rows[kind] if v[ts] < done and v[0] in entered}
+            known = {s: snap.delivered_ns(s, kind) for s in late}
+            for v in snap.rows[kind]:
+                if v[0] in late and v[ts] < done and (v[-1] != feed.REST or v[ts] >= known[v[0]]):
+                    late[v[0]] = True
+            for s in sorted(s for s, found in late.items() if found):
+                if self.histories is not None and known[s]:
+                    self._leave(s, snap)
+                else:
+                    self._break(s, "tick_late", kind)
 
     def _settle(self, snap: feed.TickSnapshot, minute: int, entering: list[str]) -> None:
         """Releases from the store what this close converted, and everything of the symbols
@@ -488,16 +590,17 @@ class LiveFeatures:
                           snap.cutoff_ns)
 
     @staticmethod
-    def _take(snap: feed.TickSnapshot, kind: str, symbols: Iterable[str], end: int) -> Any:
-        """The snapshot's events of `symbols` before `end` as a flat-file frame; later events
-        wait in the store for their minute."""
+    def _take(snap: feed.TickSnapshot, kind: str, symbols: Iterable[str], end: int,
+              done: Mapping[str, int]) -> Any:
+        """The snapshot's events of `symbols` before `end`, and from `done[symbol]` on, as a
+        flat-file frame; later events wait in the store for their minute."""
         import pandas as pd
 
         cols = feed.columns(kind)[:-len(feed.EXTRA_COLUMNS)]
         ts = cols.index("sip_timestamp")
         held: dict[str, list[tuple[Any, ...]]] = {s: [] for s in symbols}
         for v in snap.rows[kind]:
-            if v[ts] < end and v[0] in held:
+            if v[0] in held and done.get(v[0], 0) <= v[ts] < end:
                 held[v[0]].append(v[:len(cols)])
         frame = pd.DataFrame([v for rows in held.values() for v in rows], columns=list(cols),
                              dtype=object)
@@ -517,8 +620,9 @@ class LiveFeatures:
         end = self._end(minute)
         alive = [s for s, info in self.symbols.items() if s not in self.broken
                  and (info.entered is not None or s in joiners)]
-        trades = self._take(snap, "trades", alive, end)
-        quotes = self._take(snap, "quotes", alive, end)
+        done = {s: self._end(self.closed) for s in alive if s not in joiners}
+        trades = self._take(snap, "trades", alive, end, done)
+        quotes = self._take(snap, "quotes", alive, end, done)
         old_t, old_q = self.carry if self.carry is not None else (trades.iloc[:0],
                                                                   quotes.iloc[:0])
         old_t = old_t[old_t.ticker.isin(alive)]
@@ -573,7 +677,7 @@ class LiveFeatures:
             if s in self.broken:
                 refused[s] = self.broken[s]
             elif self.symbols[s].entered is None:  # not proven complete at this cutoff yet
-                waiting = self._tick_refusal(snap, s)
+                waiting = self._waits(snap, s)
                 if waiting is not None:
                     refused[s] = waiting
         tick_bad = sorted(s for s in cohort if s in refused and refused[s].cause in TICK_CAUSES)
