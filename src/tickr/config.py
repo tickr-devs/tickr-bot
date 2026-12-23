@@ -586,12 +586,14 @@ class MassiveConfig:
     news_probe_earnings_lookback_days: int
     news_probe_dir: str
     arrival_dir: str
+    arrival_log_enabled: bool
     arrival_flush_seconds: Decimal
     arrival_loop_seconds: Decimal
     arrival_tail_seconds: int
     arrival_report_points_seconds: tuple[Decimal, ...]
     stream_day_dir: str
     revision_report_quantiles: tuple[Decimal, ...]
+    security_types_dir: str
     profile_cache_dir: str
     profile_security_types: dict[str, str]
     profile_unknown_refresh_seconds: Decimal

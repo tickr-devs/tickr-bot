@@ -25,6 +25,7 @@ from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
 from tickr.data.base import MarketData, QuoteSource
 from tickr.data.massive_lists import MassiveScreeners, StreamTotals
 from tickr.data.massive_profiles import MassiveProfiles
+from tickr.data.security_types import TypesLog
 from tickr.engine.core import GONE_CLOSED, ORDER_OBSERVED, ORDER_RESOLVED, Engine, EntryRefused
 from tickr.engine.manual import (
     CLOSE_WAITS,
@@ -45,6 +46,7 @@ from tickr.lock import (
 from tickr.model.stream import GapBarSink
 from tickr.risk.timers import current_window
 from tickr.runtime import stopmarker
+from tickr.runtime.bar_arrivals import BarArrivals
 from tickr.runtime.extended_watch import ExtendedWatchFeed
 from tickr.runtime.massive_bars import StreamBars
 from tickr.runtime.massive_feed import MassiveFeed
@@ -161,10 +163,11 @@ def _configured_broker(cfg: config_module.Config) -> Broker:
 
 @dataclass(frozen=True)
 class RunAdapters:
-    """What `tickr run` talks to: the broker, market data, and a stream lifecycle of the market
-    data's own (the demo's and the tests' fakes). `on_feed`, when set, gives the run's market
-    data on the run's Massive feed (`runtime.massive_market`: every quote from that stream);
-    without it `market` is used as it is (one of the two is set)."""
+    """What `tickr run` talks to: the broker, market data, and the start and stop of what runs
+    beside the Massive feed (the arrival record; the demo's and the tests' own streams).
+    `on_feed`, when set, gives the run's market data on the run's Massive feed
+    (`runtime.massive_market`: every quote from that stream); without it `market` is used as it
+    is (one of the two is set)."""
 
     broker: Broker
     market: MarketData | None
@@ -188,24 +191,27 @@ def _configured_run_adapters(cfg: config_module.Config,
                              on_token_pending: Callable[[], None]) -> RunAdapters:
     broker = registry.adapter(cfg).bot_adapters(cfg, on_token_pending)
     profiles = MassiveProfiles(cfg, now=NOW)
-    # the one pair of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
-    # the lists' whole-market totals, both in the stream's bars slot
+    # the one set of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
+    # the lists' whole-market totals, in the stream's bars slot with the arrival record
     built: list[tuple[StreamBars, GuardedTotals]] = []
+    arrivals = BarArrivals(cfg, on_stream_error) if cfg.massive.arrival_log_enabled else None
 
     def stream_bars(calendar: SessionCalendar) -> GapBarSink:
         built.append((StreamBars(cfg, calendar, known_by(profiles)),
                       GuardedTotals(StreamTotals(cfg, calendar), on_stream_error)))
-        return BarSinks(*built[-1])
+        return BarSinks(*built[-1], *(() if arrivals is None else (arrivals,)))
 
     def on_feed(feed: MassiveFeed) -> MarketData:
         if len(built) != 1:  # run builds exactly one bars sink, before it builds the feed
             raise RuntimeError(f"on_feed needs one stream_bars sink, has {len(built)}")
         bars, totals = built[0]
-        lists = DayLists(cfg, MassiveScreeners(cfg, totals), now=NOW)
+        lists = DayLists(cfg, MassiveScreeners(
+            cfg, totals, record=TypesLog(cfg, now=NOW, on_error=on_stream_error)), now=NOW)
         return MassiveMarket(cfg, lists, profiles, bars, feed, now=NOW,
                              on_error=on_stream_error)
 
-    return RunAdapters(broker, None, _nothing, _nothing, display_reads=broker,
+    return RunAdapters(broker, None, _nothing if arrivals is None else arrivals.start,
+                       _nothing if arrivals is None else arrivals.stop, display_reads=broker,
                        key_endings=registry.adapter(cfg).app_key_endings(cfg),
                        on_feed=on_feed,
                        stream_bars=stream_bars)

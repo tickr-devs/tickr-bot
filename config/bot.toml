@@ -1412,11 +1412,17 @@ news_probe_earnings_lookback_days = 7
 # tickr.model.newsprobe.
 news_probe_dir = "massive/news-probe"
 # Folder, relative to [run] data_dir, of the feed-arrival captures of `tickr probe-feed-arrival` (one sub-folder per New
-# York date, one gzip JSONL file per run): every Massive minute bar with its receipt time, for measurement only; read
-# by tickr.model.arrival.
+# York date, one gzip JSONL file per run) and of the running bot's own captures (arrival_log_enabled): every Massive
+# minute bar with its receipt time, for measurement only; read by tickr.model.arrival.
 arrival_dir = "massive/arrival"
+# true: the running bot records when each minute bar reached it, on its own stream connection, in arrival_dir (the
+# record a training row needs to use only bars the live bot had in hand); false: it does not. About 24 bytes a bar on
+# synthetic bars, so an estimated 50 MB a day at 2 million bars (not measured on a live day); no decision depends on
+# it; read by tickr.runtime.bar_arrivals through tickr.cli.
+arrival_log_enabled = true
 # Seconds between two flushes of the open capture to disk (a crash loses at most this much); a convenience pace of the
-# recorder, no decision depends on it; read by tickr.model.arrival.
+# recorder, no decision depends on it; the running bot writes its waiting bars at the same pace; read by
+# tickr.model.arrival and tickr.runtime.bar_arrivals.
 arrival_flush_seconds = 5
 # Seconds of the recorder's main loop between two checks for the end of the day; a convenience pace; read by
 # tickr.model.arrival.
@@ -1439,6 +1445,11 @@ stream_day_dir = "massive/stream_days"
 # Benzinga delay (receipt - last_updated, receipt - report time, receipt - published); a description of the measured
 # distribution, never a guard (`--out` writes every value); read by tickr.model.revisions.
 revision_report_quantiles = [0.5, 0.9, 0.99]
+# Folder, relative to [run] data_dir, of the dated stock types: the active tickers of stock_types with their type,
+# exchange and company ids, as the lists' once-a-day read of Massive returned them, one gzip JSON file per read whose
+# rows changed (<date>T<HHMMSS>.json.gz); kept forever, because Massive's table answers with today's types only; read by
+# tickr.data.security_types.
+security_types_dir = "massive/security_types"
 # Folder, relative to [run] data_dir, of the instrument profiles cache (tickr.data.massive_profiles): every active
 # stocks ticker of Massive's /v3/reference/tickers, downloaded once per New York day into <folder>/YYYY-MM-DD.json; a
 # file of an earlier day is deleted when today's is written; read by tickr.data.massive_profiles.
