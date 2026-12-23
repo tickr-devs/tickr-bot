@@ -141,7 +141,7 @@ def test_with_the_model_off_the_active_strategy_values_are_the_model_part():
 
 
 def model_on(tmp_path: Path, bundle: str) -> config.Config:
-    model = dataclasses.replace(CFG.model, enabled=True, bundle=bundle)
+    model = dataclasses.replace(CFG.model, enabled=True, bundle=bundle, exit_bundle=bundle)
     return dataclasses.replace(CFG, model=model, root=tmp_path)
 
 

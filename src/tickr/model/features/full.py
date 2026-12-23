@@ -14,10 +14,9 @@ CODE IN A CONTEXT). `minute_rows` is `table_rows` (the minute's cohort and table
 `assemble_rows` (the cut and `assemble`), each with the minute's bounds and receipt cutoff, for
 a live caller that needs the cohort before the ticks are converted.
 
-Computable here, not live: nothing at runtime calls this module yet and `tickr.model.bundle`
-serves only `LIVE_GROUPS`. SERVED_GROUPS (the table groups with the two tick groups) need only the
-bot's own stream; COMPUTABLE_GROUPS adds the groups that need the company, Benzinga and fl files
-below, which no feed fills.
+SERVED_GROUPS (the table groups with the two tick groups) need only the bot's own stream and
+are the groups `tickr.model.bundle` accepts. COMPUTABLE_GROUPS adds the groups that need the
+company, Benzinga and fl files below, which no feed fills.
 
 WITHOUT THE COMPANY, NEWS AND FL FILES. `LiveContext.assemble_ticks` gives the SERVED_GROUPS of
 a minute equal to `assemble_rows`, value for value, and opens none of those files (their reading,
@@ -167,7 +166,7 @@ from typing import Any
 from tickr.calendar import NEW_YORK, MarketDay
 from tickr.model import features as base
 from tickr.model.errors import ModelRefused
-from tickr.model.features import calendar_ext, tick_windows
+from tickr.model.features import calendar_ext, tick_windows, ticks
 
 # md5 of every pinned file of the feature builder (l1features-set7e/md5-code.txt, the same as the
 # set 6 job folder; wm2tk_l1.py is the text l1feat.modules writes from wm2tk.py e480668b).
@@ -413,6 +412,7 @@ def _builder(day: str | None) -> SimpleNamespace:
     every file of FULL_PINS and PINS, the feature-only table code, wm2tk_l1.py = TKPATCH applied
     to wm2tk.py, the builder's settings read by its own reader, and the group map equal to the
     training's."""
+    base.refuse_missing_libraries("numpy", "pandas", "numba")
     texts = _pinned_texts()
     table = _table(texts)
     w = table["wm2_l1f"]
@@ -515,6 +515,13 @@ def served_features() -> list[str]:
 
 def _served(groups: dict[str, list[str]]) -> list[str]:
     return [c for g, cs in groups.items() if g in SERVED_GROUPS for c in cs]
+
+
+def tick_digests() -> dict[str, str]:
+    """The md5 of the code behind the tick groups, checked when it is loaded: what a bundle that
+    reads them was trained with, besides the table code (`tickr.model.features.PINS`)."""
+    return {**{n: FULL_PINS[n] for n in ("wm2tk_l1.py", "l1tk2.py")},
+            ticks.CONVERTER_FILE: ticks.CONVERTER_MD5}
 
 
 def _session_minutes(market_day: MarketDay) -> tuple[int, ...]:
