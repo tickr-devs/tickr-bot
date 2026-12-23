@@ -306,6 +306,13 @@ def test_live_model_counts_must_be_at_least_one(tmp_path, key, value):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize("key", ["relay_max_waiting_bytes", "relay_mark_seconds"])
+def test_the_model_relay_needs_a_bound_and_a_pace(tmp_path, key):
+    text = re.sub(rf"(?m)^{key} = \S+", f"{key} = 0", BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=key):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize(("key", "value"), [("entry_level", '"1.5"'),
                                           ("entry_stop_fraction", '"0"'), ("exit_head", '""')])
 def test_config_load_refuses_a_bad_model_level_or_head(tmp_path, key, value):
@@ -1016,6 +1023,65 @@ def test_a_pending_change_closes_even_an_authorized_live_gate(live):
     _authorize_key(live)
     _write(live, pending="replace")
     assert _code(live) == "credentials_changing"
+
+
+def _protects(cfg: config.Config) -> bool:
+    return config.trading_gate(cfg, protective=True).open
+
+
+@pytest.mark.parametrize(("overrides", "protects"), [
+    ({}, True),
+    ({"pending": "replace"}, True),
+    ({"pending": "replace", "generation": 4}, True),  # the bot still runs 3
+    ({"generation": 4}, True),
+    ({"pending": "remove_when_flat"}, True),
+    ({"format": 2}, True),
+    ({"pending": "remove_now"}, False),
+    ({"pending": "remove_now", "generation": 0}, False),
+    ({"pending": "remove_when_flat", "generation": 0}, False),
+    ({"generation": 0}, False),
+])
+def test_positions_stay_protected_until_the_owner_takes_the_key_out(paper, overrides, protects):
+    _write(paper, **overrides)
+    assert _protects(paper) is protects
+
+
+def test_a_lost_or_damaged_state_leaves_positions_protected(paper):
+    assert not config.trading_gate(paper).open
+    assert _protects(paper)
+    _write(paper)
+    (paper.root / paper.run.data_dir / STATE).write_text("{", "utf-8")
+    assert not config.trading_gate(paper).open
+    assert _protects(paper)
+
+
+@pytest.mark.parametrize("running", [None, "", "x", "0", "-3", "\u0663"])
+def test_a_process_that_does_not_know_its_key_protects_nothing(paper, monkeypatch, running):
+    _write(paper, pending="replace")
+    variable = paper.environment.generation_variable
+    if running is None:
+        monkeypatch.delenv(variable)
+    else:
+        monkeypatch.setenv(variable, running)
+    assert not _protects(paper)
+
+
+def test_a_protective_send_still_needs_trading_enabled(paper):
+    _write(paper, pending="replace")
+    env = replace(paper.environment, trading_enabled=False)
+    off = replace(paper, environments={**paper.environments, paper.environment_name: env})
+    assert not _protects(off)
+
+
+def test_a_protective_live_send_needs_the_authorization_of_the_running_key(live):
+    _write(live, pending="replace", generation=4, account_digest="cd" * 32)
+    assert not _protects(live)  # no authorization at all
+    _authorize_key(live)
+    assert _protects(live)
+    assert not config.trading_gate(live).open
+    (live.root / live.environment.authorization_file).unlink()
+    _authorize_key(live, generation=4)
+    assert not _protects(live)
 
 
 @pytest.mark.parametrize(("old", "new", "match"), [

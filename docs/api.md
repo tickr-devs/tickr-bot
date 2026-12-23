@@ -228,6 +228,15 @@ can always sign a busy one out. The apps send it as plain HTTP with the bearer t
 /session`; the site's page sends it on its live socket while `/devices` is in `[api]
 web_read_routes`, never over HTTP. The sign-in authority gate applies.
 
+The account's onboarding marks (`api/onboarding.py`): `GET /account/onboarding` answers
+`onboarding-v1` `{"tour_seen_at": time or null}`, when the caller's tickr.bot account finished or
+skipped the first-run tour; `POST /account/onboarding/tour-seen` with body `{}` sets it to now
+once (a repeat keeps the first time) and answers the same document. One mark per account, shared
+by its apps and its browser sessions; display state only, kept in the API's `[api]
+onboarding_file`, never in the sign-in store. `409` for a caller that is not a bound sign-in,
+`503` for an unreadable mark file. Both go on the live socket; the site's page may read the mark
+and set it there while `/account/onboarding` is in `[api] web_read_routes`.
+
 Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
 web_session_enabled` is false). The site signs in at tickr-auth with a web client and redeems the
 grant, whose audience is `[api] web_signin_audience` (POST /session refuses it, and this route
@@ -255,8 +264,8 @@ Turning sign-in on: tickr.bot's grant key (RSA 3072, RS256) is shipped at `remot
 `https://tickr.bot/api/app/grant-key.pem` (there is no JWKS); `tests/api/test_signin.py` checks
 that its RFC 7638 thumbprint is the `kid` of tickr.bot's grants. A new key on the site means a new
 file here, its thumbprint in that test, and a restart. Make sure the watchdog runs:
-it relays every `device-session` and `auth-authority` alert from the alerts feed to Telegram (the API holds no
-credential variable, so it cannot send one itself). Then set `remote_signin_accounts` to the owner's tickr.bot
+it relays every alert the API raises from the alerts feed to Telegram (the API holds no credential
+variable, so it cannot send one itself). Then set `remote_signin_accounts` to the owner's tickr.bot
 account id (`sub`). With accounts listed and no usable key file the API refuses to start. The key
 is read from the checkout the running code is loaded from (`tickr.version.CODE_ROOT`, `/app` in the
 release image, which carries `config/`), never from the data root, so it ships with the code of
@@ -388,8 +397,9 @@ opens the socket with its session cookie, which the browser sends by itself; no 
 bearer token. It may read and watch only `[api] web_read_routes`, and its writes are `POST
 /web/session/active` (204), sent when the owner opens the page, comes back to it or signs in,
 never on its own: it moves the session's idle end; and, while `/devices` is among its reads,
-`DELETE /devices` (signing the account's other devices out only gives access up). Every other
-request is a 404 reply. A browser
+`DELETE /devices` (signing the account's other devices out only gives access up); and, while
+`/account/onboarding` is among its reads, `POST /account/onboarding/tour-seen` (a display mark,
+no access). Every other request is a 404 reply. A browser
 does not tell its page why an upgrade was refused, so a refused session, an unavailable check and
 a spent failure budget accept the upgrade and close it at once: 4401 (sign in), 4503 and 4429 (try
 later). The page's sockets count against the same caps as the apps', but never keep an app out: with
