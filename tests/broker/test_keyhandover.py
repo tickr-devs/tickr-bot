@@ -35,14 +35,15 @@ def handover(folder):
     return Handover(folder, "paper", NAMES, folder.stat().st_gid)
 
 
-def _start(tmp_path, folder, name="paper.env", key_names=KEY_NAMES):
+def _start(tmp_path, folder, names=("paper.env",), key_names=KEY_NAMES, show=SHOW):
     """What a container's job sees: the env file holds an older key."""
     env_file = tmp_path / "env"
     env_file.write_text("T_APP_KEY='old'\nT_APP_SECRET='old'\nT_ACCOUNT='old'\n")
     return subprocess.run(
-        ["sh", str(ENTRYPOINT), "sh", "-c", SHOW], capture_output=True, text=True, check=False,
+        ["sh", str(ENTRYPOINT), "sh", "-c", show], capture_output=True, text=True, check=False,
         env={"PATH": "/usr/bin:/bin", "TICKR_ENV_FILE": str(env_file),
-             "TICKR_KEY_FILES": str(folder / name), "TICKR_KEY_NAMES": key_names})
+             "TICKR_KEY_FILES": ",".join(str(folder / name) for name in names),
+             "TICKR_KEY_NAMES": key_names})
 
 
 def test_the_start_reads_exactly_the_key_that_was_handed_over(handover, folder, tmp_path):
@@ -68,6 +69,25 @@ def test_after_a_withdrawal_no_key_at_all_reaches_the_start(handover, folder, tm
     done = _start(tmp_path, folder)
     assert done.returncode == 0 and "no broker key was handed over" in done.stderr
     assert done.stdout.splitlines() == ["unset"] * 5  # the env file's older key neither
+
+
+@pytest.mark.parametrize("first_there", [True, False])
+def test_each_environments_key_is_loaded_whether_the_other_is_there_or_not(
+        handover, folder, tmp_path, first_there):
+    other = Names(*(name.replace("T_", "O_") for name in astuple(NAMES)))
+    if first_there:
+        handover.give(3, KEY)
+    Handover(folder, "other", other, folder.stat().st_gid).give(
+        7, StoredKey(KEY.candidate, "ACC-9", "TOKEN-9"))
+    done = _start(tmp_path, folder, ("paper.env", "other.env"),
+                  ",".join(astuple(NAMES) + astuple(other)), SHOW + "; " + SHOW.replace("T_", "O_"))
+    lines = done.stdout.splitlines()
+    assert done.returncode == 0 and lines[5:] == [
+        KEY.candidate.app_key, KEY.candidate.app_secret, "ACC-9", "TOKEN-9", "7"]
+    if first_there:
+        assert (lines[2:5], done.stderr) == (["ACC-1", "TOKEN-1", "3"], "")
+    else:
+        assert lines[:5] == ["unset"] * 5 and f"{folder / 'paper.env'} is missing" in done.stderr
 
 
 @pytest.mark.parametrize("names", ["", "T_APP_KEY,1X", "T_APP_KEY,X;id"])
