@@ -1220,6 +1220,15 @@ live_wait_after_minute_seconds = ""
 # on chunks of at most 500 tickers, tickr.model.features.incremental); 1 = in the bot's own process, no worker. A count
 # of processes, at least 1; read by config.load and tickr.model.live.
 live_table_workers = 1
+# Stream text the bot may hold for the model's process (tickr.model.relay) when that process reads slower than Massive
+# sends; above it the model is cut off for the run (feed_behind) and the bot goes on without it, so a slow model never
+# takes the bot's memory. Bytes: 67108864 = 64 MiB. A chosen bound, not measured on the live feed; read by config.load
+# and tickr.model.relay.
+relay_max_waiting_bytes = 67108864
+# How often the bot tells the model's process up to which receipt it has everything (a minute is closed only after
+# such a mark), in seconds. More = later scores, less = more messages between the processes; read by config.load and
+# tickr.model.relay.
+relay_mark_seconds = 0.1
 # Entry heads of the model (tickr.model.decide): ENT = the product of these heads' probabilities, as the training's
 # evaluation reads entries (p_enthit x p_entup); names of heads in the entry bundle's manifest; read by
 # tickr.model.decide.
