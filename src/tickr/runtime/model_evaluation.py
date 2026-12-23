@@ -169,6 +169,8 @@ class ModelEvaluator:
             if not self._decide(self._minute):
                 return  # an order needs the loop; the rest of the minute waits
             self._minute = None
+            if busy(self.engine) is not None:
+                return  # the minute's last decision left an order: the next minute waits
 
     def _lists(self, market: CandidateSource, now: datetime) -> None:
         """The lists' discovery once a minute, as beside a strategy; outside the regular session
@@ -198,9 +200,11 @@ class ModelEvaluator:
         first = [scored.scores.get(s) or Score(s, minute, refused="no_row") for s in sorted(held)]
         day = scored.bar_start.astimezone(NEW_YORK).date().isoformat()
         if day != self._day:
-            self._decider, self._day = self._make(), day
+            decider = self._make()
             for row in self.engine.store.journal(MODEL_CROSSING, day):
-                self._decider.crossed[row.body["symbol"]] = row.body["minute"]
+                decider.crossed[row.body["symbol"]] = row.body["minute"]
+            # Only now: a failed read decides nothing and is tried again at the next minute.
+            self._decider, self._day = decider, day
         assert self._decider is not None
         rank = self._decider.entry_score
         rest = sorted((s for s in scored.scores.values() if s.symbol not in held),

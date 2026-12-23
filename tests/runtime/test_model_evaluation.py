@@ -149,6 +149,19 @@ def test_the_best_crossing_goes_first_and_the_rest_wait_for_its_protection(tmp_p
     assert row.body["symbols"] == {"ENTER": 2, "ent": 1} and row.body["seconds"] == 1.5
 
 
+def test_a_queued_minute_waits_for_the_protection_of_the_last_entry_before_it(tmp_path):
+    rig = Rig(tmp_path)
+    rig.now = BAR + M1 + timedelta(seconds=40)
+    rig.minute(BAR, AAA=(0.3, 0.0))
+    rig.minute(BAR + M1, BBB=(0.9, 0.0))
+    rig.tick()
+    assert [t.symbol for t in rig.engine.trades()] == ["AAA"]
+    assert len(rig.store.journal(MODEL_MINUTE)) == 1  # the first minute itself is closed
+    rig.fill(rig.engine.trades()[0])
+    rig.tick()
+    assert [t.symbol for t in rig.engine.trades()] == ["AAA", "BBB"]
+
+
 def test_a_held_position_exits_on_the_exit_head_before_any_entry(tmp_path):
     rig = Rig(tmp_path)
     rig.minute(AAA=(0.3, 0.0))
@@ -225,6 +238,26 @@ def test_a_restart_remembers_the_days_crossings_and_a_new_day_forgets_them(tmp_p
     again.minute(BAR + timedelta(days=1), AAA=(0.3, 0.0))
     again.tick()
     assert [t.symbol for t in again.engine.trades()] == ["AAA"]
+
+
+def test_a_failed_read_of_the_days_crossings_decides_nothing_and_is_tried_again(
+        tmp_path, monkeypatch):
+    rig = Rig(tmp_path)
+    rig.minute(AAA=(0.3, 0.0))
+    rig.now = BAR + 2 * M1  # late: spent without a trade
+    rig.tick()
+    again = Rig(tmp_path, store=rig.store)
+    again.now = NOW + 2 * M1
+    with monkeypatch.context() as patch:
+        def broken(*a, **k):
+            raise OSError("disk")
+        patch.setattr(again.store, "journal", broken)
+        again.minute(BAR + 2 * M1, AAA=(0.9, 0.0))
+        with pytest.raises(OSError):
+            again.tick()
+    again.minute(BAR + 2 * M1, AAA=(0.9, 0.0))
+    again.tick()
+    assert again.engine.trades() == []
 
 
 def test_the_shipped_empty_levels_enter_nothing(tmp_path):
