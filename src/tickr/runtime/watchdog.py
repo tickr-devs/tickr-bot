@@ -906,12 +906,12 @@ class Watchdog:
         no account to check."""
         return key_change.no_key(self.config) and not held(self._database)
 
-    def _another_key(self, now: datetime) -> bool:
+    def _another_key(self) -> bool:
         """The bot's trades may be on another account than the one this process reads: the bot
         reported another key, or no key while its database shows something held."""
         if not self.config.environment.credential_state_file:
             return False
-        bot = key_change.bot_generation(self.config, now)
+        bot = key_change.bot_generation(self.config)
         if bot is None:
             return held(self._database)
         return bot != key_change.running_generation(self.config)
@@ -937,7 +937,7 @@ class Watchdog:
         left = ([f"position {p.symbol} {p.quantity}" for p in positions]
                 + [f"order {o.client_order_id} {o.symbol} {o.side} {o.order_type}"
                    for o in orders])
-        if not left and self._another_key(now):
+        if not left and self._another_key():
             cause = "the bot last ran with another broker key than the watchdog"
             self.journal.write(CHECK, {"at": now.isoformat(), "broker_read": False,
                                        "cause": cause})

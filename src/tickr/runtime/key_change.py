@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from tickr.broker import keyhandover, keyreport
@@ -69,11 +69,10 @@ def key_moved(config: Config) -> bool:
         and handed_generation(config) not in (None, running_generation(config))
 
 
-def bot_generation(config: Config, now: datetime) -> int | None:
+def bot_generation(config: Config) -> int | None:
     """The generation of the key the bot reported last, however long ago: a bot that is down left
     its positions on that key's account. None: no report since the server started."""
-    report = keyreport.read(Path(config.broker_keys.report_dir), config.environment_name, now,
-                            timedelta.max)
+    report = keyreport.last(Path(config.broker_keys.report_dir), config.environment_name)
     return None if report is None else report.generation
 
 

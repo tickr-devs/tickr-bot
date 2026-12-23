@@ -191,15 +191,17 @@ class _FlatAccount:
         return []
 
 
+@pytest.mark.parametrize("age", [  # the bot may be down since, or report during the broker read
+    timedelta(hours=5), timedelta(seconds=-2)])
 @pytest.mark.parametrize(("bot", "trade", "alarm"), [
     (3, False, False), (3, True, False), (2, True, True), (2, False, True),
     (None, True, True), (None, False, False)])
 def test_a_flat_account_counts_only_when_the_bot_ran_with_the_same_key(
-        cfg, tmp_path, monkeypatch, bot, trade, alarm):
+        cfg, tmp_path, monkeypatch, bot, trade, alarm, age):
     _started_with(monkeypatch, cfg, 3)
-    if bot is not None:  # hours ago: the bot may be down since
+    if bot is not None:
         keyreport.write(tmp_path / "report", keyreport.KeyReport(
-            cfg.environment_name, bot, True, 3, False, FIRST - timedelta(hours=5)))
+            cfg.environment_name, bot, True, 3, False, FIRST - age))
     if trade:
         _open_trade(data_paths(cfg)[0])
     recorder, (check,) = _checks(cfg, tmp_path, _FlatAccount)
