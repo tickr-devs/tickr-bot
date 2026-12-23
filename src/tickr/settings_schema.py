@@ -180,7 +180,11 @@ _NO = Loosens.NEVER
 # Platform settings that existed once. A value of one kept from the apps in the owner's settings
 # file is ignored (tickr.overrides), so removing a setting never keeps the bot from starting; a
 # change of one in the settings history is neither rolled back nor promoted (api.settingsapply).
-RETIRED = frozenset({"risk.entry_snapshot_interval_seconds"})
+RETIRED = frozenset({
+    "risk.entry_snapshot_interval_seconds",
+    "risk.symbol_cooldown_after_loss_enabled",
+    "risk.symbol_cooldown_minutes_after_loss",
+})
 
 RECORDS: tuple[Setting, ...] = (
     # Platform [risk], config/bot.toml.
@@ -253,14 +257,6 @@ RECORDS: tuple[Setting, ...] = (
             "Cuánto puede adelantarse el reloj del proveedor al nuestro antes de rechazar una "
             "cotización.",
             _PROTECT, _UP, minimum=D(0)),
-    Setting(_P, "risk.symbol_cooldown_after_loss_enabled", Kind.BOOL, Unit.SWITCH, "risk.cooldown",
-            "Pause new entries in a symbol after a losing trade in it today.",
-            "Pausar nuevas entradas en un símbolo tras una operación perdedora en él hoy.",
-            _PROTECT, _DOWN),
-    Setting(_P, "risk.symbol_cooldown_minutes_after_loss", Kind.INT, Unit.MINUTES, "risk.cooldown",
-            "Length of that pause, from the losing trade's close.",
-            "Duración de esa pausa, desde el cierre de la operación perdedora.",
-            _PROTECT, _DOWN, minimum=D(1)),
     Setting(_P, "risk.max_entry_rest_bars", Kind.INT, Unit.BARS, "risk.entries",
             "Longest a resting limit entry may work, in completed one-minute bars.",
             "Tiempo máximo que puede estar activa una entrada límite en espera, en barras de un "

@@ -11,7 +11,7 @@ Per strategy identity (name + version + role):
   (one position per symbol, as live). For an observer, an ENTER repeating a signal (same New
   York day, symbol, setup and trigger) that already made a simulated trade is
   `skipped_same_signal`: an observer holds no position, so it answers ENTER on every bar its
-  signal stays valid, where live the symbol pause or the open position would stop a second
+  signal stays valid, where live the open position would stop a second
   entry. The active strategy's ENTERs are not deduplicated. R per trade; USD only for ENTERs with a
   recorded whole quantity (gross: slippage in, commissions out);
 - every ENTER as simulated (`ObserverReport.enters`, read by GET /observers for its trades;

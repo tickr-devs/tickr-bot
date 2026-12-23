@@ -11,7 +11,7 @@ rounding can never push the real planned loss over a limit.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
 
 from tickr.calendar import CalendarRefused, MarketDay, ny_date_of
@@ -50,8 +50,6 @@ class AdmissionLimits:
     """The day's trading windows and the extended windows' own entry limits (`[session]`)."""
     active_strategy: str
     """Only decisions tagged with this strategy name may be admitted."""
-    symbol_cooldown_minutes_after_loss: int | None
-    """None = cooldown turned off (`symbol_cooldown_after_loss_enabled = false`)."""
     max_entry_rest_bars: int
     """Longest a resting limit entry (`Decision.rest_bars`) may work, in bars."""
     extended_hours_strategies: frozenset[str]
@@ -89,9 +87,6 @@ class AdmissionLimits:
             session=session,
             active_strategy=(MODEL_STRATEGY if config.model.enabled
                              else config.strategy.active),
-            symbol_cooldown_minutes_after_loss=(
-                risk.symbol_cooldown_minutes_after_loss
-                if risk.symbol_cooldown_after_loss_enabled else None),
             max_entry_rest_bars=risk.max_entry_rest_bars,
             extended_hours_strategies=frozenset(config.strategy.extended_hours_strategies),
             max_weekly_loss_usd=risk.max_weekly_loss_usd,
@@ -161,9 +156,6 @@ class AdmissionInputs:
     Manual trades are ignored."""
     working_entries: int
     """The bot's own entries working in any symbol, against `max_working_entries`."""
-    symbol_last_loss_at: datetime | None
-    """When the latest trade in the decision's symbol that closed today (New York date) at a
-    loss, or with an unknown result, closed; None = no such trade today."""
     decision: Decision
     limit_price: Decimal | None
     """Final entry LIMIT price that will be sent (tick-rounded); None = not computed."""
@@ -330,20 +322,6 @@ def _check_own_state(i: AdmissionInputs, lim: AdmissionLimits) -> Admission | No
     if i.working_entries >= lim.max_working_entries:
         return _refuse(C.WORKING_ENTRY_LIMIT_REACHED,
                        f"{i.working_entries} entries working, limit {lim.max_working_entries}")
-    return _check_cooldown(i, lim)
-
-
-def _check_cooldown(i: AdmissionInputs, lim: AdmissionLimits) -> Admission | None:
-    """Per-symbol pause after a loss (part of check 4); may be turned off in config."""
-    loss_at = i.symbol_last_loss_at
-    if lim.symbol_cooldown_minutes_after_loss is not None and loss_at is not None:
-        if not _aware(loss_at):
-            return _refuse(C.CLOCK_INVALID, "losing trade close time is not an aware datetime")
-        until = loss_at + timedelta(minutes=lim.symbol_cooldown_minutes_after_loss)
-        if i.now < until:
-            return _refuse(C.SYMBOL_COOLDOWN,
-                           f"{i.decision.symbol} closed at a loss at {loss_at.isoformat()}; "
-                           f"no entry before {until.isoformat()}")
     return None
 
 
@@ -601,7 +579,7 @@ SIMULATED_CHECKS = (
 )
 """The checks a simulation (the model's dollar exam, a backtest on stored model answers) runs
 through `admit_simulated`: the platform's rules on the trading window, the position and
-working-entry limits, one trade per symbol, the pause after a loss, the decision and its order
+working-entry limits, one trade per symbol, the decision and its order
 prices, size and the daily loss ceiling. The same functions as `CHECKS`, in the same order,
 never a copy."""
 

@@ -389,7 +389,7 @@ is built in v1.
   applied to Production). Status: report merged (old repo #808); waits for real fills.
 - **M5** Webull support questions: is there a documented Sandbox calendar endpoint; which real-time
   entitlement applies to Sandbox L1 (old #080). Status: questions doc merged (#814); the owner sends them.
-- **T11** Loss locks: weekly loss ceiling and a stop-out streak lock, beyond v1's per-symbol pause.
+- **T11** Loss locks: weekly loss ceiling and a stop-out streak lock.
   Status: merged off; both are owner settings (0 = off), switched on in the apps.
   Moved from v1 (built, switched off) on 2026-11-28.
 - **X2** Risk as percent of equity. Status: merged off; the three percents are owner settings (0 = off),

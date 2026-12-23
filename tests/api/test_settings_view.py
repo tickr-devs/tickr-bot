@@ -139,7 +139,7 @@ def test_a_draft_reports_when_each_change_applies_and_which_needs_face_id(served
     (schema.PLATFORM, "risk.max_daily_loss_usd", "1e3", "WRONG_TYPE"),
     (schema.PLATFORM, "risk.max_quote_age_seconds", "1" * 40 + ".5", "WRONG_TYPE"),
     (schema.PLATFORM, "risk.max_daily_loss_usd", "50.5", "OFF_STEP"),
-    (schema.PLATFORM, "risk.symbol_cooldown_after_loss_enabled", "yes", "WRONG_TYPE"),
+    (schema.PLATFORM, "session.premarket_enabled", "yes", "WRONG_TYPE"),
     (schema.PLATFORM, "risk.planned_loss_percent", "-0.5", "BELOW_MINIMUM"),
     (schema.PLATFORM, "risk.planned_loss_percent", "0.55", "OFF_STEP"),
     (schema.PLATFORM, "risk.planned_loss_percent", "100.1", "ABOVE_MAXIMUM"),
