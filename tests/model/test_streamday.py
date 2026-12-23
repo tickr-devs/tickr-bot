@@ -76,7 +76,7 @@ def test_a_run_stopped_before_the_end_keeps_no_day(tmp_path, creds):
 def kept_scenario(tmp_path):
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
     path, flat, expect, corrected = ta.scenario(tmp_path)
-    built = streamday.build([path], ta.DAY)
+    built = streamday.build([path], ta.DAY, cfg.massive.arrival_tail_seconds)
     streamday.write(cfg, built)
     return cfg, built, flat, expect, corrected
 
@@ -133,7 +133,7 @@ def test_the_compare_command_prints_per_session(tmp_path, capsys):
 
 def test_a_day_without_captures_and_a_folder_outside_refuse(tmp_path):
     with pytest.raises(ModelRefused) as exc:
-        streamday.build([], ta.DAY)
+        streamday.build([], ta.DAY, 0)
     assert exc.value.cause == "capture_missing"
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
     for value in ("", ".", "/abs", "../up"):

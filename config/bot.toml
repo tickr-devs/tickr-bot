@@ -1397,8 +1397,9 @@ arrival_flush_seconds = 5
 # tickr.model.arrival.
 arrival_loop_seconds = 1
 # Seconds the recorder keeps listening after the calendar's extended close, for the last minute's bars and their
-# corrections, before it ends by itself; a convenience span of the measurement, not a measured value; read by
-# tickr.model.arrival.
+# corrections, before it ends by itself; a day built from the stream is whole only when the stream delivered until then,
+# so a drop or a stop of the bot within it refuses the day as the model's previous session. A convenience span, not a
+# measured value; read by tickr.model.arrival and, through tickr.model.serve, by tickr.model.streamday.
 arrival_tail_seconds = 300
 # Seconds after a minute's end at which `tickr report-feed-arrival` counts what had arrived (columns of the report:
 # 5 is the label's entry offset). REPORT ONLY: no guard, wait or freshness limit reads these; read by
