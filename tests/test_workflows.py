@@ -80,7 +80,7 @@ def test_only_the_review_holds_the_merge_app():
 
 def test_the_halves_of_the_suite_leave_no_test_folder_out():
     text = (WORKFLOWS / "ci.yml").read_text("utf-8")
-    first, rest = re.findall(r"^      (?:model|others): (.+)$", text, re.M)
+    first, rest = re.findall(r"^      (?:long|others): (.+)$", text, re.M)
     root, *ignored = rest.split()
     assert root == "tests"
     # tests/auth runs in its own environment, in the last step of the second half.
