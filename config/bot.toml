@@ -1987,7 +1987,8 @@ max_request_bytes = 8192
 # read and written by the credentials worker.
 store_dir = "/srv/tickr-keys/store"
 # Folder in memory the active key is handed to the bot's start through (absolute; setgid, the bot's group, never
-# mounted into the API's container); written by the credentials worker.
+# mounted into the API's container); written by the credentials worker, loaded by the container's start, and read by
+# runtime/key_change.py in the running bot (the generation's line only: which key the next start would load).
 handover_dir = "/run/tickr-keys/handover"
 # Folder in memory where the bot reports which key it runs (absolute, never mounted into the API's container);
 # written by the bot, read by the credentials worker.
