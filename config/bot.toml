@@ -774,7 +774,7 @@ devices_enabled = true
 # from signing it out. 10: the owner signs a handful of devices out one by one at most; the limit bounds a looping or
 # scripted caller, it does not stop one ?others=1 call; read by the api server (api/devicelist.py SignOutBudget).
 device_sign_out_limit = 10
-# Sliding window of device_sign_out_limit, seconds; also the longest an account over the limit waits. 600 s (10 min),
+# Sliding window of device_sign_out_limit, seconds; also the longest a sign-in over the limit waits. 600 s (10 min),
 # as remote_auth_window_seconds; read by the api server.
 device_sign_out_window_seconds = 600
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
