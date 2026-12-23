@@ -172,7 +172,7 @@ trades), on the phone away from the Mac, with no `tickr demo` running and no net
   afterwards). Through `[recording] cycle` of the live loop (cycle 1: the day's last
   position is closed by then, so the cycle starts and ends flat), every `[api] poll_seconds` of simulated time (3 s, the
   apps' status poll; 200 frames) the bot is held while the demo's own API is asked for everything
-  the apps read: status, account, pending commands, jobs, journal, settings, config, advisor, Lab
+  the apps read: status, account, pending commands, jobs, journal, settings, config, readiness, advisor, Lab
   replay, the day list and the day, flow, watching, observers, skipped, symbols, fast movers, performance over
   `[recording] performance_days`, and per symbol of the day its decisions and bars; once a minute
   its charts in every range and interval the apps offer; once, the past days with their trades'
