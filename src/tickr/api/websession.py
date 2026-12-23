@@ -22,10 +22,11 @@ the browser preflights it; CORS answers only that origin. The page reads over th
 (GET /live, api/live.py): the browser sends the cookie with the upgrade, and because a WebSocket
 takes no header of the page's own, the exact Origin, which no page can choose, is what keeps
 other sites out. That socket reads and watches only the GET routes in `[api] web_read_routes`
-and runs nothing but ACTIVE_ROUTE and, while it reads /devices, DELETE /devices (signing the
-account's other devices out): Live trading and commands are never reachable from a web
-session. A web session's secret is never accepted as a bearer token, and an app's bearer token
-never opens a web route.
+and runs nothing but ACTIVE_ROUTE; while it reads /devices, DELETE /devices (signing the
+account's other devices out); and while it reads /account/onboarding, POST
+/account/onboarding/tour-seen (marking the account's first-run tour seen). Live trading and
+commands are never reachable from a web session. A web session's secret is never accepted as a
+bearer token, and an app's bearer token never opens a web route.
 """
 
 from __future__ import annotations

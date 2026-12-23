@@ -763,12 +763,17 @@ web_activity_write_seconds = 300
 web_cors_max_age_seconds = 600
 # GET paths a browser session may read and watch on the live socket; nothing else (no command, no Live, no settings
 # change) is reachable with the cookie, but DELETE /devices (sign the account's other devices out) on that socket when
-# "/devices" is listed; read by the api server.
-web_read_routes = ["/status", "/account", "/devices", "/journal", "/events"]
+# "/devices" is listed, and POST /account/onboarding/tour-seen (mark the account's tour seen) when "/account/onboarding"
+# is; read by the api server.
+web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/account/onboarding"]
 # Whether a signed-in device may list its account's devices and sign others out (GET and DELETE /devices,
 # api/devicelist.py); off answers 404. The model, system and app a device reports at sign-in are kept either way; read by
 # the api server at start.
 devices_enabled = true
+# File of each account's first-run tour mark (GET /account/onboarding, POST /account/onboarding/tour-seen,
+# api/onboarding.py), relative to data_dir: display state shared by the site and the apps, never access, so it is kept
+# here and not in the sign-in store; read and written by the api server.
+onboarding_file = "onboarding.json"
 # DELETE /devices calls (sign one device out, or every other one) one sign-in may make per device_sign_out_window_seconds,
 # count; a call over it is refused 429 sign_out_rate_limited with Retry-After. Every call counts, whatever its answer.
 # Counted per calling sign-in, so a stolen sign-in that spends its own calls never blocks the owner's other devices
