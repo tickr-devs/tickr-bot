@@ -159,7 +159,8 @@ place, and the observers do not run. Before the switch:
    bundle it was evaluated with; another pair refuses (`bundles_not_a_pair`). To change a rule, make
    a new version. Change versions, and switch the model on, while the bot holds nothing: a trade
    that another version or a strategy opened, or a manual one, gets no exit from the model, and
-   while it is open the model enters nothing. The owner is told, `model-version-held` in the journal
+   while it is open the model enters nothing. The owner is told, the apps' status shows
+   `model_version_open` (docs/api.md), `model-version-held` in the journal
    names the trades; their stops and the flatten stay. New files under the same names need a restart
    (`bundles_changed`).
 3. `[model] live_wait_after_minute_seconds` is set from a measurement on the live stream, and
@@ -171,7 +172,8 @@ place, and the observers do not run. Before the switch:
 
 `config.load` refuses the switch and names each empty key. A bundle that does not verify, or has no
 rules, leaves the bot without entries: `strategy-not-loaded` in the journal has the cause. A failure
-during the day is journaled as `model-scores-failed` with its cause and alerted; open positions stay
+during the day is journaled as `model-scores-failed` with its cause, alerted and shown in the apps'
+status (`model_no_scores`); open positions stay
 under their stops and the flatten. To switch the model off: `enabled = false` and a restart,
 while the bot holds nothing: the active strategy decides the exits of what is open.
 

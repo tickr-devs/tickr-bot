@@ -78,6 +78,8 @@
   "daily_money_unknown",
   "entries_not_wired",
   "entry_stop",
+  "model_no_scores",
+  "model_version_open",
   "no_session_today",
   "outside_regular_session",
   "own_trade_open",

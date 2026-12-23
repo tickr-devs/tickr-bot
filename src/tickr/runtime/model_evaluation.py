@@ -158,6 +158,16 @@ class ModelEvaluator:
         self._failed: str | None = None  # the last cause journaled of no scores or no decider
         self._refused: str | None = None  # why the day has no decider
 
+    @property
+    def no_scores(self) -> str | None:
+        """Why the model gives no scores now, None while it works (for the status)."""
+        return self.scores.failed or self._refused
+
+    @property
+    def other_version_open(self) -> tuple[str, ...]:
+        """The symbols whose open trades stop the model's entries (for the status)."""
+        return tuple(sorted(self._others))
+
     def _journal(self, kind: str, body: dict[str, object], key: str | None = None) -> None:
         with self.engine.store.transaction():
             self.engine.store.append(kind, body, key=key, run_id=self.engine.run_id)
@@ -173,7 +183,7 @@ class ModelEvaluator:
         if symbols or self._minute is None:  # the last minute still needs its quotes
             market.model_symbols = symbols
         self._look_at_versions()
-        failed = self.scores.failed or self._refused
+        failed = self.no_scores
         if failed is not None and failed != self._failed:
             self._journal(SCORES_FAILED, {"cause": failed})
             self.alert(f"the model gives no scores today, no entries: {failed}")

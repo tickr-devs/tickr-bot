@@ -1028,11 +1028,15 @@ class Service:
                                   f"Active strategy not loaded: {self.entries_off}")
         if self.evaluator is None:
             return NOT_WIRED
+        if self.evaluator.no_scores is not None:
+            return api.EntryBlock("model_no_scores",
+                                  f"The model gives no scores: {self.evaluator.no_scores}")
         return self._ordinary_block()
 
     def _ordinary_block(self) -> api.EntryBlock | None:
         """Why admission refuses every entry right now although nothing is wrong: no session,
-        outside the entry window, or our own open trades take every position slot. Reported
+        outside the entry window, a trade another model version opened is still open, or our own
+        open trades take every position slot. Reported
         with `attention = False` so the apps can say "not now" without a warning. The answers
         are admission's own (its session check and its count of slots in use), so
         the status cannot say "allowed" while admission refuses. A calendar that cannot
@@ -1050,6 +1054,12 @@ class Service:
             return api.EntryBlock("strategy_not_extended",
                                   f"The active strategy does not trade the {found.kind}.",
                                   attention=False, params={"window": str(found.kind)})
+        if self.evaluator is not None and self.evaluator.other_version_open:
+            symbols = ", ".join(self.evaluator.other_version_open)
+            return api.EntryBlock("model_version_open",
+                                  "The model opens nothing until the trades it did not open are "
+                                  f"closed: {symbols}.",
+                                  attention=False, params={"symbols": symbols})
         if entries.slots_in_use(self.engine) >= self._entry_config().risk.max_open_positions:
             return api.EntryBlock(api.OWN_TRADE_OPEN, "The bot already has a trade open.",
                                   attention=False)

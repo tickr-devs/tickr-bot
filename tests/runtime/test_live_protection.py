@@ -62,6 +62,8 @@ class Alerts:
 
 
 class Evaluator:
+    no_scores, other_version_open = None, ()  # no model decides
+
     def __init__(self, desk) -> None:
         self.desk = desk
 
