@@ -1197,7 +1197,9 @@ tick_groups = 24
 # last quote weigh to the minute end, as in the training's whole-day tick file whenever the stock quotes again that
 # day; false = the plain prefix (that quote weighs 0). The parity experiment uses it and
 # keeps it out of the raw capture, carried state, counts and next minute; the open-day report measures the final-quote
-# approximation before any activation, so it stays off here with the model; read by tickr.model.live.
+# approximation before any activation, so it stays off here with the model. false also refuses a configured bundle that
+# reads a tick feature (live_marker_quote_off): it was trained with the marker's weights. Read by tickr.model.live and
+# tickr.model.bundle.
 live_marker_quote = false
 # Seconds after a minute's end before tickr.model.live may close that minute (late bars, trades, quotes and REST pages
 # still arriving), written as text, e.g. "2.5". Not measured yet: it awaits the arrival measurement of PR #796, so it
