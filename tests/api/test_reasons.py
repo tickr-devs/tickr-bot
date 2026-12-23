@@ -615,7 +615,7 @@ CAUSE_WRITERS = (
     ("api/jobs.py", "NIGHTLY_NEVER_RAN", ()),
     ("api/jobs.py", "_session", ()), ("api/jobs.py", "_nightly", ("NightlyFetchJobV1",)),
     ("api/jobs.py", "_from_database", ("BackupJobV1",)),
-    ("backtest/nightly.py", "run_nightly", ("BacktestError",)),
+    ("backtest/nightly.py", "run_nightly", ("InTradingDay",)),
     ("backtest/nightly.py", "refuse_unfit_settings", ("=pair", "=cause")),
     ("backtest/nightly.py", "_check_disk", ("BacktestError",)),
     ("backtest/nightly.py", "_pool_end", ("BacktestError",)),

@@ -256,7 +256,7 @@ def _connected(worker, desk):
     assert worker.adopted(1)
 
 
-def _never_asked() -> bool:
+def _never_asked(_change: int) -> bool:
     raise AssertionError("the broker must not be asked")
 
 
@@ -288,10 +288,10 @@ def test_a_removal_when_flat_waits_for_the_broker(worker, desk, state):
     _connected(worker, desk)
     worker.advance_removal(_never_asked)  # no removal is under way
     worker.remove(desk.grant("remove", generation=1, mode="when_flat"), NOW)
-    worker.advance_removal(lambda: False)
+    worker.advance_removal(lambda _change: False)
     assert (state.read().generation, state.read().pending) == (1, "remove_when_flat")
     assert not worker.adopted(1)  # a restart while it waits does not end it
-    worker.advance_removal(lambda: True)
+    worker.advance_removal(lambda _change: True)
     assert (state.read().generation, state.read().pending) == (0, "remove_when_flat")
     worker.advance_removal(_never_asked)
     assert worker.adopted(0)
@@ -364,7 +364,7 @@ def test_no_removal_starts_while_a_new_key_waits_for_the_bot(
 def test_a_removal_that_already_took_the_key_out_is_not_hastened(worker, desk, state):
     _connected(worker, desk)
     worker.remove(desk.grant("remove", generation=1, mode="when_flat"), NOW)
-    worker.advance_removal(lambda: True)
+    worker.advance_removal(lambda _change: True)
     before = state.read()
     with pytest.raises(KeyStateRefused, match="changed since"):
         worker.remove(desk.grant("remove", generation=1, mode="now"), NOW)
@@ -380,7 +380,7 @@ def test_a_removal_repeated_after_a_restart_changes_nothing(worker, desk, state,
     with pytest.raises(KeyStateRefused):
         restarted.remove(token, NOW)
     assert state.read() == before
-    worker.advance_removal(lambda: True)
+    worker.advance_removal(lambda _change: True)
     assert worker.adopted(0)
     _select(restarted, desk, _offered(restarted, desk))
     assert restarted.adopted(state.read().generation)

@@ -279,6 +279,84 @@ def test_a_night_out_of_time_keeps_its_finished_steps_and_the_next_one_goes_on(t
     assert (second.first_day, second.last_day) == ("2026-11-16", "2026-11-16")
 
 
+class _Limited(FakeHistory):
+    """Minute reads refused with HTTP 429 once `allowed` were answered."""
+
+    def __init__(self, base: FakeHistory, allowed: int) -> None:
+        super().__init__(base.pages, base.daily, base.minutes)
+        self.allowed = allowed
+
+    def minute_bars(self, symbols, end, count):
+        if not self.allowed:
+            self.requests += 1
+            raise HistoryReadFailed("minutes", "HTTP 429", True, limited=True)
+        self.allowed -= 1
+        return super().minute_bars(symbols, end, count)
+
+
+# The whole start in one step, each symbol written as soon as it is read.
+ONE_SYMBOL_WAVES = replace(SETTINGS, symbols_per_wave=1, nightly_max_new_sessions=4)
+
+
+@pytest.mark.parametrize("seeded", [True, False])
+def test_a_night_ended_by_the_request_limit_keeps_what_it_read(tmp_path, seeded):
+    folder = seed(tmp_path) if seeded else None
+    root = tmp_path / "nightly"
+    # One symbol (NEW) is read whole, the next is refused until the night gives up.
+    whole = _listed(source())
+    night(tmp_path / "whole", whole, at(NEW_DAY, 20), ONE_SYMBOL_WAVES, folder)
+    new_reads = sum(c[:2] == ("minutes", ("NEW",)) for c in whole.calls)
+    with pytest.raises(BacktestError, match="HTTP 429"):
+        night(tmp_path, _Limited(_listed(source()), new_reads), at(NEW_DAY, 20),
+              ONE_SYMBOL_WAVES, folder)
+    assert not (root / nightly.CURRENT).exists() and not (root / nightly.STAGING).exists()
+    # A start inside the trading day is refused and loses nothing.
+    with pytest.raises(BacktestError, match="trading day"):
+        night(tmp_path, source(), at(date(2026, 11, 17), 10), ONE_SYMBOL_WAVES, folder)
+    # The next try, later that night, reads only the rest and ends with the same data.
+    rest = _listed(source())
+    outcome = night(tmp_path, rest, at(NEW_DAY, 23), ONE_SYMBOL_WAVES, folder)
+    assert outcome.last_day == NEW_DAY.isoformat()
+    assert {c[:2] for c in rest.calls if c[0] == "minutes"} == {("minutes", ("UP",))}
+    assert not any(c[0] == "instruments" for c in rest.calls)
+    assert sorted(p.name for p in root.iterdir()) == [nightly.CURRENT, nightly.OUTCOME]
+
+    def files(top):
+        return {p.relative_to(top): p.read_bytes() for p in top.rglob("*") if p.is_file()}
+
+    assert files(root / nightly.CURRENT) == files(tmp_path / "whole" / "nightly" /
+                                                  nightly.CURRENT)
+
+
+def test_an_unfinished_step_of_another_universe_is_read_anew(tmp_path):
+    folder = seed(tmp_path)
+    with pytest.raises(BacktestError, match="HTTP 429"):
+        night(tmp_path, _Limited(source(), 0), at(NEW_DAY, 20), seed_folder=folder)
+    # The seed is fetched again under the same name, with a new listing.
+    fetch._write_lines(folder / fetch.UNIVERSE_FILE,
+                       [{"symbol": s} for s in ("ADDED", "NEW", "OLD", "UP")])
+    history = source()
+    history.daily["ADDED"] = [replace(b, symbol="ADDED") for b in history.daily["NEW"]]
+    history.minutes["ADDED"] = [replace(b, symbol="ADDED") for b in history.minutes["NEW"]]
+    night(tmp_path, history, at(NEW_DAY, 23), seed_folder=folder)
+    pool = read_pool(tmp_path / "nightly" / nightly.CURRENT / "pool.csv")
+    assert ("ADDED", NEW_DAY) in {(e.symbol, e.session_date) for e in pool}
+
+
+def test_an_unfinished_step_is_finished_first_when_more_sessions_are_missing(tmp_path):
+    folder = seed(tmp_path)
+    with pytest.raises(BacktestError, match="HTTP 429"):
+        night(tmp_path, _Limited(source(), 0), at(NEW_DAY, 20), seed_folder=folder)
+    history = source()
+    following = date(2026, 11, 17)
+    for symbol, bars in history.daily.items():
+        bars.append(daily_bar(symbol, following, "11", "11", "11", "11", "1000000"))
+    outcome = night(tmp_path, history, at(following, 20), seed_folder=folder)
+    assert (outcome.first_day, outcome.last_day) == ("2026-11-16", "2026-11-17")
+    # The daily bars of the 16th were kept: only the 17th's are read.
+    assert [c[2] for c in history.calls if c[0] == "daily"] == [at(date(2026, 11, 18), 0)]
+
+
 def test_a_long_gap_is_closed_in_steps(tmp_path):
     folder = seed(tmp_path)
     write_pool([entry(date(2026, 11, 6), "OLD")], folder / "pool.csv")

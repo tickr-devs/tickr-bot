@@ -76,6 +76,21 @@ secret store into memory and is never on that disk, so a disk or a snapshot of i
 key. A file is written once. Older files are deleted only after the key to keep has
 been opened; a removal deletes them all.
 
+## The worker process
+
+`python -m tickr.broker.keyprocess serve` (`broker/keyprocess.py`, `[broker_keys]`) serves every
+environment whose `credential_state_file` is named, each with its own socket, store folder and
+state. `new-keys` makes its three secrets, `public-key` prints the key the site pins, `set-up`
+makes an environment's first state once.
+
+Beside answering requests it works in rounds: it asks Webull about a key being checked, takes a
+key out once its removal is due, keeps the handover file equal to the committed key and ends a
+change. It believes only the running bot's own report (`broker/keyreport.py`,
+`runtime/key_report.py`), written to a folder the API does not mount: which generation the bot
+runs, whether it read the account, and whether the account is flat by a broker read made after
+that very change closed entries. A missing or old report leaves a new key pending. For a removal
+it means that nothing runs the key any more.
+
 ## From the store to the bot
 
 The worker writes the committed key to `<environment>.env` in a folder in the server's memory
@@ -112,6 +127,7 @@ settled.
 
 ## Not yet done
 
-The worker process that runs the socket, its private key and data key on the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
-changes in `GET /broker`, the restart that applies a key, and the page itself. Before any of it is
-switched on, the whole path gets a security review of its own.
+The worker's container on the server, the bot's run writing its report and restarting on a new
+key, the broker grant in tickr-auth, the API's relay on the page's live socket, pending changes in
+`GET /broker`, and the page itself. Before any of it is switched on, the whole path gets a security
+review of its own.

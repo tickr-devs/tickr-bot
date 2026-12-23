@@ -696,6 +696,34 @@ class OffsiteAlarmConfig:
 
 
 @dataclass(frozen=True)
+class BrokerKeysConfig:
+    """`[broker_keys]`: broker keys entered on the site (docs/broker-keys.md): the credentials
+    worker, and the folders the bot shares with it. An environment takes part when its
+    `credential_state_file` is named."""
+
+    grant_key_file: str
+    grant_audience: str
+    grant_max_lifetime_seconds: int
+    private_key_variable: str
+    data_key_variable: str
+    digest_key_variable: str
+    socket_dir: str
+    reader_uid: int
+    answer_timeout_seconds: int
+    socket_backlog: int
+    max_request_bytes: int
+    store_dir: str
+    handover_dir: str
+    report_dir: str
+    loop_seconds: int
+    approve_seconds: int
+    choose_seconds: int
+    handle_bytes: int
+    shown_digits: int
+    report_max_age_seconds: int
+
+
+@dataclass(frozen=True)
 class EnvironmentConfig:
     """`[environments.<name>]`: what an environment is, whatever its broker: the broker it
     trades with, the trading gate and the broker keys entered on the site. How the adapter
@@ -775,6 +803,7 @@ class Config:
     confidence_sizing: SizingConfig
     massive: MassiveConfig
     parity: ParityConfig
+    broker_keys: BrokerKeysConfig
     environments: dict[str, EnvironmentConfig]
     brokers: dict[str, BrokerProfileConfig]
     webull_connections: dict[str, WebullConnectionConfig]  # by environment name
@@ -822,6 +851,7 @@ _SECTIONS: dict[str, type] = {
     "confidence_sizing": SizingConfig,
     "massive": MassiveConfig,
     "parity": ParityConfig,
+    "broker_keys": BrokerKeysConfig,
 }
 
 
@@ -1003,6 +1033,27 @@ def build_section(name: str, table: Any, cls: type) -> Any:
 
 
 
+def check_broker_keys(keys: BrokerKeysConfig) -> None:
+    """Refuse values the credentials worker could not work with, whether or not it runs: a zero
+    wait asks the broker without a pause, a zero report age reads every report as absent."""
+    for name in ("grant_max_lifetime_seconds", "answer_timeout_seconds", "socket_backlog",
+                 "max_request_bytes", "loop_seconds", "approve_seconds", "choose_seconds",
+                 "handle_bytes", "shown_digits", "report_max_age_seconds"):
+        if getattr(keys, name) < 1:
+            raise ConfigError(f"[broker_keys] {name} must be at least 1")
+    if keys.report_max_age_seconds <= keys.loop_seconds:
+        raise ConfigError("[broker_keys] report_max_age_seconds must be above loop_seconds")
+    if keys.reader_uid < 1:
+        raise ConfigError("[broker_keys] reader_uid must be an account other than root")
+    for name in ("socket_dir", "store_dir", "handover_dir", "report_dir"):
+        if not Path(getattr(keys, name)).is_absolute():
+            raise ConfigError(f"[broker_keys] {name} must be an absolute path")
+    variables = (keys.private_key_variable, keys.data_key_variable, keys.digest_key_variable)
+    if not all(variables) or len(set(variables)) != len(variables):
+        raise ConfigError("[broker_keys] private_key_variable, data_key_variable and "
+                          "digest_key_variable must be three different names")
+
+
 EXTENDED_SESSIONS = ("premarket", "postmarket")
 
 
@@ -1170,6 +1221,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         # compose reads 0m as no limit at all, and a negative one refuses every compose command
         # (the bot's start too).
         raise ConfigError("[runtime] api_memory_limit_mb must be above 0")
+    check_broker_keys(built["broker_keys"])
     md: MarketDataConfig = built["market_data"]
     if md.stream_ticks_buffer < 1:
         raise ConfigError("[market_data] stream_ticks_buffer must be at least 1")
