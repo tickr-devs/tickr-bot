@@ -392,6 +392,9 @@ def documents() -> dict[str, object]:
                               T0 - timedelta(hours=3), T0 - timedelta(minutes=25), False),
             contract.DeviceV1("1a2b3c4d5e6f708192a3b4c5d6e7f809", None, None, None, None, None,
                               None, False))),
+        # The account finished the first-run tour; null while it has not.
+        "onboarding-v1": contract.OnboardingV1(tour_seen_at=T0 - timedelta(days=1)),
+        "onboarding-v1.not-seen": contract.OnboardingV1(tour_seen_at=None),
         "session-v1.step-up-key": SessionV1(
             access_token="example-access-not-a-secret_0123456789-abcdef",
             access_expires_in=900,

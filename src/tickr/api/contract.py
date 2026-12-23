@@ -940,6 +940,16 @@ class DevicesV1:
 
 
 @dataclass(frozen=True)
+class OnboardingV1:
+    """GET /account/onboarding and POST /account/onboarding/tour-seen (api/onboarding.py): when
+    the caller's account finished or skipped the first-run tour, UTC, or null while it has not.
+    One mark per account, shared by the site and every app; set once, never cleared."""
+
+    tour_seen_at: datetime | None
+    api_version: int = _const(API_VERSION)
+
+
+@dataclass(frozen=True)
 class SessionV1:
     """POST /session and POST /session/refresh on the remote port: a signed-in device's token
     pair (api/sessions.py). `access_token` is the bearer token until it expires; the app then
@@ -4001,6 +4011,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "paired-v1": PairedV1,
     "session-v1": SessionV1,
     "devices-v1": DevicesV1,
+    "onboarding-v1": OnboardingV1,
     "command-challenge-v1": CommandChallengeV1,
     "broker-v1": BrokerV1,
     "pending-commands-v1": PendingCommandsV1,

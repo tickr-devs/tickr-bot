@@ -301,7 +301,8 @@ lifecycle resource replaces it whole. The research bucket already has a rule mad
 Terraform that aborts unfinished multipart uploads after 7 days across the whole bucket, so this
 stack creates none and never touches the bucket's lifecycle. The read-only `s3-lifecycle-read.sh`
 (this folder) prints the configuration and says whether an enabled abort rule covers the pilot's
-prefixes (`l1/search/`, `scripts/l1/`, `jobs/train/`); the launcher checks the same at every paste.
+prefixes (`l1/search/`, `scripts/l1/`, `jobs/train/`, and for runs under the rebuilt store
+`Models/Entry/`, `Models/Exit/`, `scripts/train2/`); the launcher checks the same at every paste.
 Cost: the reaper is about 43,800 short invocations a month, inside the Lambda free tier and
 otherwise about $0.10 a month; each pass lists the heartbeat key and writes the heartbeat, one S3
 LIST and one PUT a minute, each 43,800 x $0.005 per 1000 = about $0.22 a month, plus one GET a
