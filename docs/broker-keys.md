@@ -23,7 +23,10 @@ environment, and today's keys come from the bot's env file.
    environment and key generation; for a new key it also names the envelope's digest.
 3. The API relays envelope and grant to the worker. It decides nothing about them.
 4. The worker checks the grant itself (`api/brokergrant.py`), spends it, opens the envelope and
-   starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders.
+   starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders
+   (`broker/webull/keycheck.py`). The broker's silence is no verdict: it is asked again until the
+   attempt's time is up. The token the owner approves meanwhile stays in memory
+   until step 6 and is stored with the key, so the bot starts with it and the owner approves once.
 5. The owner picks the account by a one-use handle, with a grant for that.
 6. The worker writes the change as pending, which closes entries, stores the key under a new
    generation and names it in the key state (`broker/keyworker.py`). The old key stays in the
@@ -65,11 +68,26 @@ key at the broker.
 ## The stored keys
 
 `broker/keystore.py` keeps one file per generation in a folder on the data disk that only the
-worker's account can enter. Each file is sealed with AES-256-GCM for its environment and
+worker's account can enter. A file holds the key pair,
+its account id and the approved access token (null where the broker checks none). Each file is
+sealed with AES-256-GCM for its environment and
 generation, so a file moved to another name does not open. The data key comes from the server's
 secret store into memory and is never on that disk, so a disk or a snapshot of it alone gives no
 key. A file is written once. Older files are deleted only after the key to keep has
 been opened; a removal deletes them all.
+
+## From the store to the bot
+
+The worker writes the committed key to `<environment>.env` in a folder in the server's memory
+(`broker/keyhandover.py`): the variables the env file would hold, the access token and the
+generation. The worker owns the folder and the bot's group may read it. The container entrypoint
+loads the file after the env file when `TICKR_KEY_FILES` names it, and drops what the env file
+says about the variables in `TICKR_KEY_NAMES`: with no file the job starts without any key. The API runs under the bot's
+account too, so its container does not get the folder.
+
+Without the file no generation is set and the trading gate stays closed. The adapter puts the
+token where the SDK looks for one, once per generation (`broker/webull/keytoken.py`), so a token
+Webull renewed later is kept and a token of an older key is not.
 
 ## The key state
 

@@ -67,6 +67,7 @@ BROKER_ACCOUNTS_SCHEMA_VERSION = 1
 
 INBOX = "inbox"
 PROCESSED = "processed"
+WITHDRAWN = "withdrawn"  # beside the inbox: taken out of it before the bot read them
 
 DECIMAL_PATTERN = r"^-?[0-9]+(\.[0-9]+)?$"
 TIME_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$"
@@ -190,7 +191,7 @@ class CommandKind(StrEnum):
     CANCEL_OWN_ORDERS = "cancel-own-orders"
     FLATTEN = "flatten"
     STOP_BOT = "stop-bot"  # graceful stop, only when flat; start refused until cleared
-    EMERGENCY = "emergency"  # entry-stop on, then cancel own orders, then flatten all
+    EMERGENCY = "emergency"  # the apps' Close all: cancel own orders, then flatten all
     # Turn trading on for a real-money environment's active key generation (broker-v1
     # `live_ready`). Queued only after a one-use challenge signed by the device's step-up key.
     LIVE_ON = "live-on"
@@ -704,6 +705,16 @@ class AccountOrder:
 
 
 @dataclass(frozen=True)
+class LimitAmounts:
+    """The dollar limits a new entry meets now: each the smaller of its USD setting and its
+    percent of the equity when that percent is on (`risk.*_percent`, 0 = off)."""
+
+    planned_loss_usd: Decimal
+    position_notional_cap_usd: Decimal
+    max_daily_loss_usd: Decimal
+
+
+@dataclass(frozen=True)
 class AccountV1:
     """What the bot's latest successful broker read of positions and open orders showed, and
     whether it agreed with the bot's records. Written by the bot, never by the API; no
@@ -732,6 +743,9 @@ class AccountV1:
     # Today's fills from the broker's order history, read with the balance; empty until read.
     fills_read_at: datetime | None = _added_later(None)
     fills: tuple[AccountFill, ...] = _added_later(())
+    # Added after v1 shipped: the dollar limits in force; null while a percent limit is on and
+    # no equity has been read, and from an older bot.
+    limits_in_force: LimitAmounts | None = _added_later(None)
     schema_version: int = _const(ACCOUNT_SCHEMA_VERSION)
 
 
@@ -1797,7 +1811,9 @@ class SettingsV1:
     quotes_poll_seconds: Decimal | None = _added_later(None)
     # Seconds after which the bot refuses a command as expired ([api] command_max_age_seconds):
     # how long the apps keep the Idempotency-Key of a send whose answer was lost, since a command
-    # queued under it can no longer run after that. Added after v1 shipped (2026-11-25); null
+    # queued under it can no longer run after that. The commands of `HELD_KINDS` (entry-stop on,
+    # stop-bot) can still run after it; the apps drop their key at the same age, because a second
+    # copy only asks for the same hold again. Added after v1 shipped (2026-11-25); null
     # from an older API, and then the apps keep no key.
     command_max_age_seconds: Decimal | None = _added_later(None)
     # Who decides entries: the active strategy's name and version from its strategy.toml, as the
@@ -4502,25 +4518,43 @@ def write_command(inbox: Path | str, command: CommandV1) -> Path:
 
 @dataclass(frozen=True)
 class InboxItem:
-    """One file in the inbox: a command to act on, or a refusal (bad file, expired, future)."""
+    """One file in the inbox: a command to act on (no refusal), or a refusal (bad file, expired,
+    future). A refusal with its command (superseded, withdrawn) is recorded as that command's
+    outcome."""
 
     path: Path
     command: CommandV1 | None
     refusal: str | None
+    # Why a command of `HELD_KINDS` would have been refused as too old; None when it is in time.
+    late: str | None = None
+
+
+# Commands that only hold trading back. They never expire: one sent while the bot was down or
+# restarting still takes effect when the bot next reads its inbox, so a pause or a stop is never
+# lost. Everything else is refused past its age, `entry-stop` off included.
+HELD_KINDS = frozenset({CommandKind.ENTRY_STOP_ON, CommandKind.STOP_BOT})
+COMMAND_SUPERSEDED = "superseded by a later entry-stop off"
+COMMAND_WITHDRAWN = "withdrawn before the bot read it: starts were allowed again"
 
 
 def read_commands(inbox: Path | str, now: datetime, max_age_seconds: Decimal) -> list[InboxItem]:
-    """Read every command file in the inbox, oldest request first; refusals come first.
+    """Read every command file in the inbox, oldest request first; refusals come first, and
+    also the commands `withdraw_stops` took out of it, as refusals with their command.
 
     The bot's contract for each item: journal it (command_id, kind, outcome or refusal) in one
-    transaction, act on it if it has a command, then `retire_command`. After a crash a retired-less
+    transaction, act on it if it has no refusal, then `retire_command`. After a crash a retired-less
     file is read again: a command_id already in the journal must be retired without acting.
+    A command of `HELD_KINDS` past its age is still returned, with `late` saying so, except an
+    entry-stop on that an expired entry-stop off requested later ends: neither is executed. Those
+    come before the off's refusal, so a crash between the two never leaves the on alone.
     """
     inbox = Path(inbox)
+    withdrawn = _withdrawn_commands(inbox)
     if not inbox.is_dir():
-        return []
+        return withdrawn
     refused: list[InboxItem] = []
     valid: list[InboxItem] = []
+    resumed: list[tuple[datetime, str]] = []  # the expired entry-stop offs
     for path in sorted(inbox.iterdir()):
         if not _COMMAND_FILE.match(path.name):
             continue  # temp files and anything else are not commands
@@ -4537,12 +4571,51 @@ def read_commands(inbox: Path | str, now: datetime, max_age_seconds: Decimal) ->
         elif age < 0:
             refused.append(InboxItem(path, None, f"requested {-age} s in the future"))
         elif age > max_age_seconds:
-            refused.append(InboxItem(
-                path, None, f"expired: requested {age} s ago (limit {max_age_seconds} s)"))
+            expired = f"expired: requested {age} s ago (limit {max_age_seconds} s)"
+            if command.kind in HELD_KINDS:
+                valid.append(InboxItem(path, command, None, late=expired))
+            else:
+                refused.append(InboxItem(path, None, expired))
+                if command.kind is CommandKind.ENTRY_STOP_OFF:
+                    resumed.append((command.requested_at, command.command_id))
         else:
             valid.append(InboxItem(path, command, None))
     valid.sort(key=lambda item: (item.command.requested_at, item.command.command_id))
-    return refused + valid
+    superseded = [item for item in valid
+                  if item.late is not None and item.command.kind is CommandKind.ENTRY_STOP_ON
+                  and any(off > (item.command.requested_at, item.command.command_id)
+                          for off in resumed)]
+    return (withdrawn
+            + [InboxItem(item.path, item.command, COMMAND_SUPERSEDED) for item in superseded]
+            + refused + [item for item in valid if item not in superseded])
+
+
+def withdraw_stops(inbox: Path | str) -> list[str]:
+    """Move every stop-bot still waiting in the inbox to `WITHDRAWN` beside it; their command
+    ids. The bot records each as refused when it next reads its inbox."""
+    inbox = Path(inbox)
+    target = inbox.parent / WITHDRAWN
+    moved: list[str] = []
+    for command in pending_commands(inbox):
+        if command.kind is not CommandKind.STOP_BOT:
+            continue
+        target.mkdir(parents=True, exist_ok=True)
+        name = f"{command.command_id}.json"
+        try:
+            os.replace(inbox / name, target / name)
+        except FileNotFoundError:
+            continue  # read by the bot meanwhile
+        moved.append(command.command_id)
+    if moved:
+        fsync_dir(target)
+        fsync_dir(inbox)
+    return moved
+
+
+def _withdrawn_commands(inbox: Path) -> list[InboxItem]:
+    folder = inbox.parent / WITHDRAWN
+    return [InboxItem(folder / f"{command.command_id}.json", command, COMMAND_WITHDRAWN)
+            for command in pending_commands(folder)]
 
 
 def pending_commands(inbox: Path | str) -> list[CommandV1]:

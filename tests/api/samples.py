@@ -19,6 +19,7 @@ from tickr.api.contract import (
     Fence,
     Freshness,
     Gate,
+    LimitAmounts,
     Position,
     ProtectionValue,
     RunFactsV1,
@@ -132,6 +133,7 @@ def account(read_at: datetime = T0, **overrides) -> AccountV1:
                            True, Decimal("100.3228"), Decimal("5.01965")),
                AccountFill("ap-0001-e", "ABCD", "BUY", "LIMIT", Decimal("10"), Decimal("12.34"),
                            read_at - timedelta(minutes=12), Decimal("0"), True)),
+        limits_in_force=LimitAmounts(Decimal("50"), Decimal("1000"), Decimal("5000")),
     )
     values.update(overrides)
     return AccountV1(**values)

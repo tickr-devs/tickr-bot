@@ -15,6 +15,7 @@ from tickr.api.history import trade_strategy
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
+from tickr.demo.world import cash_account
 from tickr.engine.core import Engine, Fence, Leg
 from tickr.observers.log import DecisionLog
 from tickr.research.records import load_records
@@ -517,6 +518,35 @@ def test_a_percent_limit_reads_the_equity_and_refuses_when_it_is_unknown(tmp_pat
     q = replace(quote(), provider_time=at, receipt_time=at)
     desk2 = desk.on_decision(decision(), bar_start=BAR, quote=q, now=at)
     assert desk2.admission == "taken", desk2.refusal_cause
+
+
+def test_an_entry_is_sized_into_the_percent_limits_admission_checks(tmp_path):
+    """The desk's config in force carries the dollar amounts of the latest equity; its admission
+    limits stay the percents."""
+    desk = Desk(tmp_path, FakeBroker(funds=cash_account(D(10_000))))
+    risk = replace(CFG.risk, planned_loss_percent=D("0.1"), position_notional_cap_percent=D(1))
+    desk.desk.adopt(risk, None)
+    assert desk.desk.in_force.risk == risk  # no equity yet: nothing to count from
+    desk.desk.refresh_equity(NOW)
+    sized = desk.desk.in_force.risk
+    equity = desk.desk.equity().usd
+    assert equity is not None
+    assert (sized.planned_loss_usd, sized.position_notional_cap_usd) == (
+        equity / 1000, equity / 100)
+    assert sized.max_daily_loss_usd == CFG.risk.max_daily_loss_usd  # its percent is off
+    assert desk.desk.limits.planned_loss_usd == CFG.risk.planned_loss_usd
+    desk.desk.refresh_equity(NOW)
+    assert desk.broker.balance_reads == 1  # one read per age
+    over = desk.decide(decision(quantity=D(100)))
+    assert over.admission == "refused"
+    fits = desk.decide(decision(quantity=sized.position_notional_cap_usd // D("10.10")))
+    assert fits.admission == "taken", fits.refusal_cause
+
+
+def test_with_every_percent_off_no_equity_is_read_for_sizing(tmp_path):
+    desk = Desk(tmp_path)
+    desk.desk.refresh_equity(NOW)
+    assert desk.broker.balance_reads == 0 and desk.desk.in_force.risk == CFG.risk
 
 
 def test_a_post_market_entry_is_cancelled_at_its_own_window_last_entry(tmp_path):
