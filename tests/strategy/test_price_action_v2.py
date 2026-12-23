@@ -32,6 +32,7 @@ from tickr.research.compare import DiffKind, decide, diff
 from tickr.strategy import price_action_v1 as v1
 from tickr.strategy import price_action_v2 as v2
 from tickr.strategy.base import PositionView, SymbolContext, Verdict
+from tickr.strategy.series import SymbolSeries
 from tickr.types import Bar
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -306,3 +307,40 @@ def test_replay_and_diff_against_v1():
     signal = old_trade.signal_bar_start
     assert (signal, Verdict.ENTER, Verdict.WATCH) in changed
     assert (new_trade.exit_time - v2.M1, Verdict.HOLD, Verdict.EXIT) in changed
+
+
+class _Rebuilding:
+    """The strategy given no kept series, so it builds one from the bars at every decision."""
+
+    def __init__(self, inner):
+        self.inner, self.name, self.version = inner, inner.name, inner.version
+
+    def evaluate(self, context):
+        assert context.series is None
+        return self.inner.evaluate(context)
+
+
+@pytest.mark.parametrize("module, folder", [(v1, "price-action-v1"), (v2, "price-action-v2")])
+def test_the_replay_s_kept_series_decides_as_one_rebuilt_every_bar(module, folder):
+    bars = {SYMBOL: [b for day in PRIOR_DAYS for b in _flat_day(day)[::5]] + _day()}
+    settings = load_settings(ROOT / "config" / "replay.toml", BOT_HISTORY)
+    clock = session_clock(ROOT / "config" / "bot.toml")
+    given = values(folder)
+    kept = decide(lambda: module.create(given), bars, settings, clock, SIZING)
+    rebuilt = decide(lambda: _Rebuilding(module.create(given)), bars, settings, clock, SIZING)
+    assert kept == rebuilt
+    assert Verdict.ENTER in {r.decision.verdict for r in kept}
+
+
+def test_the_replay_folds_each_bar_into_the_series_once(monkeypatch):
+    bars = [b for day in PRIOR_DAYS for b in _flat_day(day)[::5]]
+    folded = []
+    append = SymbolSeries.append
+    monkeypatch.setattr(SymbolSeries, "append",
+                        lambda self, bar: (folded.append(bar), append(self, bar))[1])
+    settings = load_settings(ROOT / "config" / "replay.toml", BOT_HISTORY)
+    result = replay(lambda: v1.create(values("price-action-v1")), {SYMBOL: bars}, settings,
+                    session_clock(ROOT / "config" / "bot.toml"), SIZING)
+    per_day = len(_flat_day(PRIOR_DAYS[0])[::5])
+    history = sum(min(i, BOT_HISTORY) for i in range(result.sessions)) * per_day
+    assert len(folded) == history + result.bars

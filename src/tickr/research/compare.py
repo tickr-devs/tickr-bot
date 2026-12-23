@@ -50,6 +50,7 @@ class _Recorder:
         self.sink = sink
         self.name = inner.name
         self.version = inner.version
+        self.series_needs = getattr(inner, "series_needs", None)
 
     def evaluate(self, context: SymbolContext) -> Decision:
         decision = self.inner.evaluate(context)

@@ -39,6 +39,7 @@ from tickr.strategy.base import (
     SymbolContext,
     Verdict,
 )
+from tickr.strategy.series import SymbolSeries
 from tickr.types import Bar, Quote
 
 LABEL = "simulated"
@@ -208,6 +209,11 @@ class _SessionReplay:
         self.trades: list[SimulatedTrade] = []
         self.signals: list[Signal] = []
         self.verdicts: dict[str, int] = {}
+        # Kept between bars as the bot keeps it, for a strategy that reads one: built once from
+        # the prior sessions, then each session bar folded in once (`_evaluate`).
+        needs = getattr(strategy, "series_needs", None)
+        self.series = (None if needs is None
+                       else SymbolSeries.of(symbol, self.history, prior, needs))
 
     def _signal(
         self, decision: Decision, bar_start: datetime, outcome: SignalOutcome, cause: str
@@ -325,6 +331,8 @@ class _SessionReplay:
                 quantity=SIMULATED_QUANTITY,
                 stop=self.open.decision.stop,
             )
+        if self.series is not None:
+            self.series.append(bar)
         context = SymbolContext(
             symbol=self.symbol,
             bars=self.history + self.bars[: index + 1],
@@ -334,6 +342,7 @@ class _SessionReplay:
             # Replay input is the recorded session itself: its bars are the whole session.
             session_open=self.session_clock.regular_open,
             sizing=self.sizing,
+            series=self.series,
         )
         decision = self.strategy.evaluate(context)
         _check_decision(self.strategy, self.symbol, decision)
