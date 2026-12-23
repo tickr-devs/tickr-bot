@@ -178,7 +178,8 @@ _DOWN = Loosens.LOWER
 _NO = Loosens.NEVER
 
 # Platform settings that existed once. A value of one kept from the apps in the owner's settings
-# file is ignored (tickr.overrides), so removing a setting never keeps the bot from starting.
+# file is ignored (tickr.overrides), so removing a setting never keeps the bot from starting; a
+# change of one in the settings history is neither rolled back nor promoted (api.settingsapply).
 RETIRED = frozenset({"risk.entry_snapshot_interval_seconds"})
 
 RECORDS: tuple[Setting, ...] = (

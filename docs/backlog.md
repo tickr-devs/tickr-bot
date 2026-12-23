@@ -305,13 +305,6 @@ Built and switched off, turned on in v2 once the owner gives the probe or the nu
   (old #158). A halt with a position open follows Q2. Status: merged off (old repo #800); the owner runs the probe, then the check is turned on. Before Production it also gates price-action-v3's spike setup, which
   enters right after a sharp move, where LULD pauses are most likely (review of #476).
   Moved from v1 (built, switched off) on 2026-11-28.
-- **X3** Limit-exit chase before a market exit. Old-tracker answer, reconfirm when it starts: SELL
-  LIMIT one tick through the bid, re-price every 10 s at most 6 times, never worse than 0.5 ATR from
-  the first reference, then MARKET in the regular session (old Q22, Q110). Needed by X4: outside the regular session
-  only limit orders work, so the exit has to chase; X4 step 2b builds its extended LIMIT exit on X3's
-  cancel-then-place re-pricing. Using the chase in the regular session instead of a MARKET close is
-  optional and not needed for X4. Status: dropped (2026-12-23), code removed: it was never
-  wired to live prices, and the extended sessions close by their own LIMIT exits.
 - **T10** Price collar: refuse an entry whose price is implausibly far from the last completed bar
   and the previous quote. Status: merged off (old repo #807); the owner picks the width.
   Moved from v1 (built, switched off) on 2026-11-28.
@@ -599,6 +592,10 @@ Answered (recorded in `docs/decisions.md`):
 
 Kept for the record; ids are never reused.
 
+- **X3** Limit-exit chase before a market exit: SELL LIMIT one tick through the bid, re-priced every
+  10 s at most 6 times, never worse than 0.5 ATR from the first reference, then MARKET in the regular
+  session (old Q22, Q110). Status: dropped (2026-12-23), code removed: it was never wired to live
+  prices, and the extended sessions close by their own LIMIT exits.
 - **R2** Walk-forward run as the standard evaluation, with a counter of how often each data set and
   hold-out was used. Status: merged into R15 and R16 (2026-11-19).
 - **R3** Parameter sweep and sensitivity report: result against each parameter moved by one step; a

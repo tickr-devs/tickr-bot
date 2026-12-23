@@ -131,7 +131,7 @@ def make(monkeypatch):
 
 
 class Mono:
-    """A monotonic clock (ns) that ticks by one per read and jumps when a test says so."""
+    """A monotonic clock (ns) that ticks by one per read."""
 
     def __init__(self):
         self.now = 0
@@ -141,10 +141,6 @@ class Mono:
         with self._lock:
             self.now += 1
             return self.now
-
-    def jump(self, ns):
-        with self._lock:
-            self.now += ns
 
 
 MONO = Mono()
@@ -189,8 +185,7 @@ def test_a_symbol_joining_later_is_its_own_acknowledged_request(make):
 
 @pytest.mark.parametrize("unacked", ["AM.*", "Q.AAPL"])
 def test_a_channel_never_acknowledged_is_refused(make, unacked):
-    server = Server([[AUTH]], unacked=[unacked], after=[[trade(), quote()]],
-                    idle=[lambda: MONO.jump(10**15)])  # long past any timeout: resend is off
+    server = Server([[AUTH]], unacked=[unacked], after=[[trade(), quote()]])
     stream, stop, _, store, _ = make([server])
     stream.add("AAPL")
     stream.run(stop)

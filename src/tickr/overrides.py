@@ -16,7 +16,8 @@ Only a platform setting of the settings schema may be here, with a value of its 
 bounds and on its step (`bounds`: the numbers of `[api] settings_schema_file`, as the API reads
 them). The API can write this file and is reachable from outside, so
 the loader decides this itself: any other key (the environment, trading authorization, a file name,
-a host) or an unusable value refuses the whole configuration, whoever wrote it.
+a host) or an unusable value refuses the whole configuration, whoever wrote it. Only a setting the
+bot no longer has (`settings_schema.RETIRED`) is left out instead.
 """
 
 from __future__ import annotations

@@ -271,12 +271,18 @@ def _settle(paths: SettingsPaths,
     return versions
 
 
+def _retired(change: SettingsVersionChangeV1) -> bool:
+    return change.owner == schema.PLATFORM and change.key in schema.RETIRED
+
+
 def _live_pending(versions: tuple[SettingsVersionV1, ...]) -> dict[tuple[str, str],
                                                                    tuple[int, int]]:
-    """(owner, key) -> (version, change index) of every pending change still to be written."""
+    """(owner, key) -> (version, change index) of every pending change still to be written, those of
+    settings the bot no longer has (`schema.RETIRED`) left out."""
     return {(c.owner, c.key): (v.version, i) for v in versions
             if v.state is SettingsVersionState.DONE
-            for i, c in enumerate(v.changes) if c.state is SettingChangeState.PENDING}
+            for i, c in enumerate(v.changes)
+            if c.state is SettingChangeState.PENDING and not _retired(c)}
 
 
 # ---------------------------------------------------------------- file edits
@@ -431,7 +437,8 @@ def _check_loads(paths: SettingsPaths, writes: list[_Write]) -> None:
 
 def _rollback_changes(versions: tuple[SettingsVersionV1, ...], target: int) -> tuple[Change, ...]:
     """The value of every key changed after version `target` as it was set at `target`: the
-    last change at or before it, else the value before the first later change."""
+    last change at or before it, else the value before the first later change. A setting the
+    bot no longer has (`schema.RETIRED`) is left out."""
     if target > len(versions):
         raise ApplyRefused("not_found", f"no version {target}: the latest is {len(versions)}")
     if target == len(versions):
@@ -444,7 +451,8 @@ def _rollback_changes(versions: tuple[SettingsVersionV1, ...], target: int) -> t
     for v in landed:
         if v.version > target:
             for c in v.changes:
-                wanted.setdefault((c.owner, c.key), c.before)
+                if not _retired(c):
+                    wanted.setdefault((c.owner, c.key), c.before)
     for v in landed:
         if v.version <= target:
             for c in v.changes:
