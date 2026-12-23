@@ -2901,8 +2901,8 @@ class Handler(BaseHTTPRequestHandler):
     def _no_guess(self, presented: str) -> bool:
         """Whether a blocked address may present this refresh token: one that names an unbound
         sign-in (its family is random, and a wrong secret ends the sign-in, so there is no second
-        try), or a bound sign-in's current one (there a wrong secret ends nothing, so it is a guess). False
-        when the device list cannot be read. The caller holds the pairing locks."""
+        try), or a bound sign-in's current one (there a wrong secret ends nothing, so it is a
+        guess). False when the device list cannot be read. The caller holds the pairing locks."""
         try:
             _, session = sessions.signed_in(load_devices(self.server.settings), presented)
         except (OSError, devices.DeviceFileError, sessions.RefreshRefused):
