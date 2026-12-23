@@ -131,8 +131,9 @@ class Fence(StrEnum):
     OVER_PROTECTED = "over-protected"
     UNPROTECTED_TIMEOUT = "unprotected-timeout"
     STOP_REJECTED = "stop-rejected"
-    # The broker refused the stops of `[orders] stops_refused_trades_limit` trades in a row: each
-    # further entry would be bought and sold at once. It never clears itself; the operator's
+    # The broker refused, or never showed working, the stops of `[orders]
+    # stops_refused_trades_limit` trades in a row: each further entry would be bought and sold at
+    # once. It never clears itself; the operator's
     # entry-stop-off (or clear-fence) does. Apart from ENTRY_STOP, the operator's own pause.
     STOPS_REFUSED = "stops-refused"
     EXIT_REFUSED = "exit-refused"
@@ -230,12 +231,15 @@ OPERATOR_FENCES = frozenset({Fence.STOP_REJECTED, Fence.STOPS_REFUSED,
 CLEARED_BY_CLOSE = (Fence.EXIT_NOT_FILLED, Fence.MARKET_CLOSED)
 # Operator fences about an order the broker refused, kept or may still hold: a close in our
 # records alone does not settle them, two open-orders reads after it do (`_settle_fences`).
+# EXIT_REFUSED needs no count of its own (as `_failed_stop_row` keeps): its trade stays open, and
+# blocks entries, until someone sells the shares by hand, so it cannot repeat unattended.
 _SETTLED_BY_TRADE = frozenset({Fence.STOP_REJECTED, Fence.EXIT_REFUSED,
                                Fence.UNPROTECTED_TIMEOUT})  # keyed by trade
 _SETTLED_BY_ORDER = frozenset({Fence.CANCEL_FAILED, Fence.RESURRECTED,
                                Fence.REPLACE_UNRESOLVED})  # keyed by order
 
-# Counter of the trades in a row whose stop the broker refused after every retry.
+# Counter of the trades in a row that got no working stop: the broker refused it after every
+# retry, or never showed it working in `[orders] max_unprotected_seconds`.
 REFUSED_TRADES = "refused-trades"
 
 _LEG_LETTER = {Leg.ENTRY: "e", Leg.STOP: "s", Leg.EXIT: "x"}
@@ -704,7 +708,8 @@ class Engine:
         return bool(self.store.query("SELECT 1 FROM fences WHERE name = ?", (name,)))
 
     def clear_operator_fence(self, name: str) -> bool:
-        """Operator command: clear a fence that does not clear itself."""
+        """Operator command: clear an operator fence now, before (or, for STOPS_REFUSED,
+        because nothing else does) it clears itself."""
         if name.split(":", 1)[0] not in OPERATOR_FENCES:
             return False
         with self.store.transaction():
@@ -719,7 +724,7 @@ class Engine:
             self._set_refused_trades(0)
         return True
 
-    # --- trades in a row whose stop the broker refused --------------------------------------
+    # --- trades in a row that got no working stop -----------------------------------------
 
     def _refused_trades(self) -> int:
         rows = self.store.query("SELECT value FROM counters WHERE name = ?", (REFUSED_TRADES,))
@@ -729,39 +734,31 @@ class Engine:
         self.store.execute("INSERT INTO counters(name, value) VALUES (?, ?) ON CONFLICT(name) "
                            "DO UPDATE SET value = excluded.value", (REFUSED_TRADES, count))
 
-    def _stop_rejected_row(self, trade_id: str) -> None:
-        """Inside a transaction: the broker refused this trade's stop after every retry. The
-        trade counts once, and the last of `[orders] stops_refused_trades_limit` such trades
-        with no accepted stop in between sets the stops-refused fence."""
-        counted = self.store.journal("fence-set", f"{Fence.STOP_REJECTED}:{trade_id}", newest=1)
-        self._fence_row(Fence.STOP_REJECTED, trade_id,
-                        "protective stop refused after retries; exiting")
-        if counted:
+    def _failed_stop_row(self, fence: Fence, trade_id: str, cause: str) -> None:
+        """Inside a transaction: this trade got no working stop (`fence`: STOP_REJECTED or
+        UNPROTECTED_TIMEOUT). The trade counts once, and the last of `[orders]
+        stops_refused_trades_limit` such trades with no accepted stop in between sets the
+        stops-refused fence. A trade whose shares the broker does not hold as recorded
+        (QUANTITY_MISMATCH: sold by hand) says nothing about the broker's stops: not counted."""
+        counted = any(self.store.journal("fence-set", f"{name}:{trade_id}", newest=1)
+                      for name in (Fence.STOP_REJECTED, Fence.UNPROTECTED_TIMEOUT))
+        self._fence_row(fence, trade_id, cause)
+        if counted or self._has_fence(Fence.QUANTITY_MISMATCH, trade_id):
             return
         count = self._refused_trades() + 1
         self._set_refused_trades(count)
         if count >= self.config.orders.stops_refused_trades_limit:
             self._fence_row(Fence.STOPS_REFUSED, "",
-                            f"{self.broker_name} refused the stops of {count} trades in a row; no "
-                            "new entry until the operator allows entries again")
+                            f"{self.broker_name} refused or never confirmed the stops of {count} "
+                            "trades in a row; no new entry until the operator allows entries again")
 
     def _note_stop_accepted(self, row: OrderRow, state: OrderState) -> None:
         """Inside a transaction: a read shows this stop at the broker for the first time, so the
-        broker takes stops and the refused trades in a row start again from none."""
+        broker takes stops and the trades in a row without one start again from none."""
         accepted = (*_WORKING, OrderState.FILLED)
         if (row.leg is Leg.STOP and state in accepted and row.broker_state not in accepted
                 and self._refused_trades()):
             self._set_refused_trades(0)
-
-    def _uncount_refused_trade(self) -> None:
-        """Inside a transaction: a counted refusal is explained by a hand sale of the shares,
-        so it says nothing about the broker's stops."""
-        count = self._refused_trades()
-        if not count:
-            return
-        self._set_refused_trades(count - 1)
-        if count == self.config.orders.stops_refused_trades_limit:
-            self._unfence_row(Fence.STOPS_REFUSED)
 
     def resolve_order(self, client_order_id: str) -> str | None:
         """Operator command, bot stopped (`tickr resolve-order`; backlog T19): end an order
@@ -940,7 +937,6 @@ class Engine:
         self._close_row(trade, SOLD_BY_HAND)
         if rejected is not None and mismatch is not None and rejected >= mismatch:
             self._unfence_row(Fence.STOP_REJECTED, trade_id)
-            self._uncount_refused_trade()
 
     def close_gone(self, trade_id: str) -> str | None:
         """Operator command, bot stopped (`tickr close-gone`): close an open trade whose
@@ -3053,7 +3049,8 @@ class Engine:
         if trade.stop_failures > orders.stop_retry_attempts:
             if not self._has_fence(Fence.STOP_REJECTED, trade.trade_id):
                 with self.store.transaction():
-                    self._stop_rejected_row(trade.trade_id)
+                    self._failed_stop_row(Fence.STOP_REJECTED, trade.trade_id,
+                                          "protective stop refused after retries; exiting")
                 self.request_exit(trade.trade_id, "stop-rejected")
             return
         if (trade.last_stop_failure_at is not None and self.clock() - trade.last_stop_failure_at
@@ -3288,7 +3285,8 @@ class Engine:
                             f"the {self.broker_name} app")
                 else:
                     text = f"no verified stop for {int(age)} s; exiting"
-                self._set_fence(Fence.UNPROTECTED_TIMEOUT, trade.trade_id, text)
+                with self.store.transaction():
+                    self._failed_stop_row(Fence.UNPROTECTED_TIMEOUT, trade.trade_id, text)
 
     def _exit_step(self, trade: TradeRow, entry: OrderRow, stops: list[OrderRow],
                    exits: list[OrderRow], held: Decimal | None, expected: Decimal) -> None:
@@ -3442,9 +3440,10 @@ class Engine:
     # --- stop replace (probe F5) --------------------------------------------------------------
 
     def replace_intent(self, stop: OrderRow, stop_price: Decimal, facts: dict[str, Any]) -> None:
-        """Durable BEFORE the replace request: the intent, and an operator fence that only a
-        confirmed result (`replace_confirmed`) or the operator clears, so a crash or an
-        unknown outcome leaves entries blocked until someone has looked."""
+        """Durable BEFORE the replace request: the intent, and an operator fence that a
+        confirmed result (`replace_confirmed`), the operator, or the settled end of the trade
+        (`_settle_fences`) clears, so a crash or an unknown outcome leaves entries blocked while
+        a stop at an unknown price may still sell."""
         cid = stop.client_order_id
         with self.store.transaction():
             self.store.append("replace-intent", {"from": stop.stop_price, "to": stop_price,

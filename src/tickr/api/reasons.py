@@ -153,8 +153,9 @@ _FENCE = {
     "stop-rejected": _shapes(
         ("stop_rejected_exiting", r"protective stop refused after retries; exiting")),
     "stops-refused": _shapes(
-        ("stops_refused", r"(?P<broker>.+?) refused the stops of (?P<trades>[0-9]+) trades in a "
-         r"row; no new entry until the operator allows entries again")),
+        ("stops_refused", r"(?P<broker>.+?) refused or never confirmed the stops of "
+         r"(?P<trades>[0-9]+) trades in a row; no new entry until the operator allows entries "
+         r"again")),
     "exit-refused": _shapes(
         ("exit_refused_no_stop", r"closing order refused and the stop was refused after every "
          r"retry: NO broker stop; close the position in the (?P<broker>.+?) app"),

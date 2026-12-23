@@ -97,7 +97,7 @@ open, its fence waits for the trade to close.
 | `over-protected` | More stops are working than shares held. | Nothing; the bot fixes it. |
 | `unprotected-timeout` | A position stayed without a verified stop too long; the bot sells it. | Nothing if it sells: clears once the trade is closed. |
 | `stop-rejected` | The broker refused the stop order. | See the `stop-rejected` alert; clears once the trade is closed. |
-| `stops-refused` | The broker refused the stops of `[orders] stops_refused_trades_limit` trades in a row. | You: check the broker, then run `entry-stop-off` (Resume in the app) or `tickr clear-fence stops-refused`. |
+| `stops-refused` | The broker refused, or never showed working, the stops of `[orders] stops_refused_trades_limit` trades in a row. | You: check the broker, then run `entry-stop-off` (Resume in the app) or `tickr clear-fence stops-refused`. |
 | `exit-refused` | The broker refused a closing order. | See the `exit-refused` alert: close by hand; clears once the trade is closed. |
 | `cancel-unknown` | A cancel had an unknown outcome. | Nothing; the bot reads the broker. |
 | `cancel-failed` | A cancel failed. | Look in the Webull app; clears once the order ended. |
@@ -247,7 +247,7 @@ risk). **Today** means look before the next session. **Info** means no action is
 | Code | Urgency | What it means and what you do |
 | --- | --- | --- |
 | `unprotected-position` | Now | A position has no stop at the broker. The bot tries to place one. If it stays, open the Webull app and protect or close the position. |
-| `stop-rejected` | Now | The broker refused the protective stop. Entries are blocked. Look in the Webull app and close the position or set a stop by hand. |
+| `stop-rejected` | Now | The broker refused the protective stop. Entries are blocked. Look in the Webull app and close the position or set a stop by hand. If the text says it happened on several trades in a row (fence `stops-refused`), there is nothing to close: check the broker, then run `entry-stop-off` (Resume in the app). |
 | `exit-refused` | Now | The broker refused a closing order; the stop is back in place. Look in the Webull app and close by hand if needed. |
 | `unknown-order-status` | Now | An order's outcome is unknown; the bot never resends. See [operations.md](operations.md#unknown-order-status-on-a-closing-order-or-stop). |
 | `foreign-exposure` | Today | A position or order the bot did not create is in the account. Entries are blocked in that symbol. Close or cancel it, or leave it. |

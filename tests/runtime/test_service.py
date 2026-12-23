@@ -182,7 +182,7 @@ def test_refused_stops_are_a_reason_of_their_own_until_entries_are_allowed(tmp_p
     limit = CFG.orders.stops_refused_trades_limit
     with bot.store.transaction():
         for n in range(limit):
-            bot.engine._stop_rejected_row(f"x{n}")
+            bot.engine._failed_stop_row(Fence.STOP_REJECTED, f"x{n}", "x")
             bot.engine._operator_unfence_row(f"{Fence.STOP_REJECTED}:x{n}")
     bot.service.state = api.BotState.RUNNING
     status = bot.service.status()

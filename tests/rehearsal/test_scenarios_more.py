@@ -10,6 +10,7 @@ The broker is `kit.ScriptedExchange`; nothing in src/ is changed.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 
@@ -245,7 +246,8 @@ def test_no_working_stop_exits_alerts_and_blocks_entries_until_settled(
     """Spec 9: a rejected stop is retried per config, then the position is exited; a stop that
     Detail never shows working is the same once `max_unprotected_seconds` pass. Either way the
     operator is alerted, and entries stay blocked until the trade is closed and the broker's reads
-    show nothing left of it; then the next signal is bought without a command."""
+    show nothing left of it; then the next signal is bought without a command. Here an unknown
+    working SELL of AAA is left at the broker over BBB's first signals."""
     r = Rehearsal(tmp_path, monkeypatch, start="09:43")
     ex = scripted(r)
     add(r, "AAA", "20", breakout("09:30", "09:45", "24.50"))
@@ -257,6 +259,17 @@ def test_no_working_stop_exits_alerts_and_blocks_entries_until_settled(
     else:
         ex.unverify_stops("AAA")
         fence, alert = "unprotected-timeout:t1", "unprotected-position"
+    shown, seen = ex.open_orders, {}
+
+    def left_behind():
+        order = replace(ex.orders[ex.of("AAA", OrderType.MARKET)[0].client_order_id],
+                        client_order_id="left-behind", order_type=OrderType.STOP_LOSS,
+                        state=OrderState.ACCEPTED, filled_quantity=D(0))
+        ex.open_orders = lambda: [*shown(), order]
+
+    r.at("09:45:20" if fault == "stop-refused" else "09:45:45", left_behind)  # just sold
+    r.at("09:57:30", lambda: seen.setdefault("fenced", r.status()))
+    r.at("09:58:10", lambda: setattr(ex, "open_orders", shown))
     assert r.run_until("10:04") == 0
 
     aaa, bbb = r.trades()
@@ -276,9 +289,12 @@ def test_no_working_stop_exits_alerts_and_blocks_entries_until_settled(
     assert alert in alert_kinds(r)
     assert [row.key for row in r.journal("fence-set")].count(fence) == 1
     assert fence not in fence_names(r)
-    settled = timedelta(seconds=float(r.config.orders.reconcile_interval_seconds))
-    assert (datetime.fromisoformat(bbb["opened_at"])
-            >= datetime.fromisoformat(aaa["closed_at"]) + settled)
+    block = seen["fenced"].entry_block
+    assert block is not None and block.cause == fence.split(":")[0].replace("-", "_")
+    entered = [d for d in r.decisions() if d["symbol"] == "BBB" and d["verdict"] == "ENTER"]
+    refused = [d for d in entered if d["admission"] == "refused"]
+    assert refused and entered[:len(refused)] == refused  # while the fence stood, none after
+    assert datetime.fromisoformat(bbb["opened_at"]) > at("09:58:10")
     assert len(ex.of("BBB", OrderType.LIMIT)) == 1
 
 

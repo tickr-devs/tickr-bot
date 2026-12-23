@@ -9,9 +9,9 @@ from decimal import Decimal as D
 import pytest
 
 from tickr.broker.fake import FakeBroker
-from tickr.engine.core import OPERATOR_FENCES, Fence, Leg, TradeState
+from tickr.engine.core import OPERATOR_FENCES, EntryRefused, Fence, Leg, TradeState
 from tickr.store import Store
-from tickr.types import OrderType, Side
+from tickr.types import OrderState, OrderType, Side
 
 from .test_engine import CFG, enter, has, legs, make, opened, run
 
@@ -194,25 +194,69 @@ def test_an_accepted_stop_ends_the_row_of_refusals(store):
     assert e.fences() == {}
 
 
+def test_stops_never_shown_working_in_a_row_block_entries_too(store):
+    """The stop is accepted for sending but Detail never shows it working: each such trade is
+    bought and sold at once like one with a refused stop."""
+    class NeverShown(FakeBroker):
+        def _row(self, order):  # Detail and the open-orders list alike
+            detail = super()._row(order)
+            if detail.order_type is OrderType.STOP_LOSS and not detail.state.terminal:
+                return replace(detail, state=OrderState.UNKNOWN, raw_status="WEIRD")
+            return detail
+
+    b = NeverShown()
+    e = make(store, b)
+    limit = CFG.orders.stops_refused_trades_limit
+    for n in range(limit):
+        assert not has(e, Fence.STOPS_REFUSED)
+        t = enter(e, "1")
+        b.fill(legs(e, t, Leg.ENTRY)[0].client_order_id, D(1), D(10))
+        for _ in range(60):
+            run(e, 1)
+            for o in legs(e, t, Leg.EXIT):
+                if b.orders[o.client_order_id].state is OrderState.ACCEPTED:
+                    b.fill(o.client_order_id, D(1), D(10))
+            if e.trade(t).state is TradeState.CLOSED:
+                break
+        assert e.trade(t).exit_requested == "unprotected-too-long"
+        assert e.trade(t).state is TradeState.CLOSED
+        assert e.reconcile() and e.reconcile()
+        assert e._refused_trades() == n + 1
+    assert set(e.fences()) == {str(Fence.STOPS_REFUSED)}
+    with pytest.raises(EntryRefused):
+        enter(e, "1")
+
+
 def test_a_trade_counts_once_though_its_fence_is_set_again(store):
     b, e, t = opened(store, "1")
     for _ in range(CFG.orders.stops_refused_trades_limit):
         with store.transaction():
-            e._stop_rejected_row(t)
+            e._failed_stop_row(Fence.STOP_REJECTED, t, "x")
         assert e.clear_operator_fence(f"{Fence.STOP_REJECTED}:{t}")
     assert e.fences() == {}
 
 
-def test_a_refusal_a_hand_sale_explains_does_not_count(store):
-    _, e, _ = opened(store, "1")
-    limit = CFG.orders.stops_refused_trades_limit
+def test_a_trade_counts_once_for_both_ways_to_have_no_stop(store):
+    _, e, t = opened(store, "1")
     with store.transaction():
-        for n in range(limit):
-            e._stop_rejected_row(f"x{n}")
-    assert has(e, Fence.STOPS_REFUSED)
+        e._failed_stop_row(Fence.STOP_REJECTED, t, "x")
+        e._failed_stop_row(Fence.UNPROTECTED_TIMEOUT, t, "x")
+    assert e._refused_trades() == 1
+
+
+def test_a_trade_whose_shares_were_sold_by_hand_does_not_count(store):
+    """Its stop is refused because nothing is held; an accepted stop of another trade before or
+    after changes nothing about it."""
+    _, e, t = opened(store, "1")
+    e._set_fence(Fence.QUANTITY_MISMATCH, t, "x")
     with store.transaction():
-        e._uncount_refused_trade()
+        for n in range(CFG.orders.stops_refused_trades_limit - 1):
+            e._failed_stop_row(Fence.STOP_REJECTED, f"x{n}", "x")
+        e._failed_stop_row(Fence.STOP_REJECTED, t, "x")
     assert not has(e, Fence.STOPS_REFUSED)
+    with store.transaction():
+        e._failed_stop_row(Fence.STOP_REJECTED, "last", "x")
+    assert has(e, Fence.STOPS_REFUSED)
 
 
 def test_every_other_operator_fence_clears_itself(store):
