@@ -86,9 +86,13 @@ class BarArrivals:
 
     # --- the file ---------------------------------------------------------------------------
 
+    @staticmethod
+    def _new_york(at_ns: int) -> datetime:
+        return datetime.fromtimestamp(at_ns / NS_PER_S, UTC).astimezone(NEW_YORK)
+
     def _open(self, at_ns: int) -> arrival.Capture:
         """The capture of the New York day of `at_ns`; a new day ends the file before it."""
-        start = datetime.fromtimestamp(at_ns / NS_PER_S, UTC).astimezone(NEW_YORK)
+        start = self._new_york(at_ns)
         day = start.date().isoformat()
         if self._capture is not None and day != self._day:
             self._end(at_ns, "day-end")
@@ -109,7 +113,9 @@ class BarArrivals:
             capture.close()
 
     def write(self) -> None:
-        """Write every waiting record (one failure ends the recording, see the module)."""
+        """Write every waiting record, then end the file of a day that is over: nothing arrives
+        in the night, and only the stop record says that the recorder ran past the last bar. One
+        failure ends the recording, see the module."""
         with self._file_lock:
             with self._lock:
                 records, self._waiting = self._waiting, []
@@ -118,6 +124,10 @@ class BarArrivals:
             try:
                 for at_ns, kind, fields in records:
                     self._open(at_ns).write(kind, {"w": at_ns, **fields}, mono=at_ns)
+                now = self.clock()
+                today = self._new_york(now).date().isoformat()
+                if self._capture is not None and self._day != today:
+                    self._end(now, "day-end")
                 if records and self._capture is not None:
                     self._capture.flush()
             except Exception as exc:  # noqa: BLE001 - the recording fails alone (module text)
