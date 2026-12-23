@@ -8,7 +8,11 @@ a bare `test`, `build`, `check` or `lint`, and no two workflows share one: a req
 """
 
 import re
+import subprocess
+import textwrap
 from pathlib import Path
+
+import pytest
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 # A job id: a key directly under the top-level `jobs:` (the workflows are indented by two spaces).
@@ -76,3 +80,48 @@ def test_only_the_review_holds_the_merge_app():
     holders = [path.name for path in sorted(WORKFLOWS.glob("*.yml"))
                if re.search(r"TICKR_MERGE_APP_(KEY|ID)", path.read_text(encoding="utf-8"))]
     assert holders == ["claude-review.yml"], holders
+
+
+def _ci_job(job: str) -> str:
+    """The text of one job of ci.yml, from its id to the next job's."""
+    text = (WORKFLOWS / "ci.yml").read_text("utf-8")
+    return re.search(rf"^  {job}:\n(?:(?:    .*)?\n)+", text, re.M).group()
+
+
+def test_the_halves_of_the_suite_leave_no_test_folder_out():
+    job = _ci_job("python-suite")
+    halves = dict(re.findall(r"^      (\w+): (tests.*)$", job, re.M))
+    # Both halves run, each with its own folders.
+    assert re.findall(r"^        part: \[(.+)\]$", job, re.M) == [", ".join(halves)]
+    assert list(halves) == ["long", "others"]
+    assert re.search(r"^      - run: uv run --no-sync pytest .*\$\{\{ env\[matrix\.part\] \}\}$",
+                     job, re.M)
+    root, *ignored = halves["others"].split()
+    assert root == "tests"
+    # tests/auth runs in its own environment, in the last step of the second half.
+    long = halves["long"].split()
+    assert {f"--ignore={folder}" for folder in [*long, "tests/auth"]} == set(ignored)
+    assert "--confcutdir=tests/auth tests/auth" in job
+    assert all((WORKFLOWS.parents[1] / folder).is_dir() for folder in long)
+
+
+@pytest.mark.parametrize("changes, repo_checks, suite, python, green", [
+    ("success", "success", "success", "true", True),
+    ("success", "success", "skipped", "false", True),
+    ("success", "success", "skipped", "true", False),
+    ("success", "success", "failure", "true", False),
+    ("success", "success", "cancelled", "true", False),
+    ("success", "success", "failure", "false", False),
+    ("success", "success", "cancelled", "false", False),
+    ("failure", "success", "skipped", "", False),
+    ("success", "failure", "success", "true", False),
+])
+def test_the_required_check_is_green_only_when_all_it_needs_is(
+        changes, repo_checks, suite, python, green):
+    block = _ci_job("python-tests").partition("        run: |\n")[2]
+    assert block
+    given = {"CHANGES": changes, "REPO_CHECKS": repo_checks, "SUITE": suite, "PYTHON": python}
+    # As GitHub runs a `run:` block: bash stops at the first command that fails.
+    ended = subprocess.run(["bash", "-e", "-c", textwrap.dedent(block)], env=given,
+                           capture_output=True, text=True)
+    assert (ended.returncode == 0) is green, ended.stdout + ended.stderr
