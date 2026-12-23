@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
+from dataclasses import replace
+from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
@@ -12,10 +15,12 @@ from tickr.broker.base import Refused
 from tickr.broker.webull import (
     GATE_CLOSED,
     Route,
+    WireResponse,
     broker_from_config,
     budget_from_config,
     settings_from_config,
 )
+from tickr.types import ComboRole, Side
 
 from .test_webull_broker import ScriptedTransport, limit_buy
 
@@ -71,4 +76,56 @@ def test_gate_follows_config(tmp_path, name):
     with pytest.raises(Refused) as exc:
         broker.place(limit_buy())
     assert exc.value.code == GATE_CLOSED
+    assert transport.sent == []
+
+
+def broker_during_a_key_change(tmp_path, monkeypatch, pending: str):
+    """The real adapter of an environment whose gate is open but for the key change `pending`."""
+    name = next(n for n, e in config.load(BOT).environments.items()
+                if e.trading_enabled and not e.requires_owner_authorization)
+    cfg = load_env(tmp_path, name)
+    env = replace(cfg.environment, credential_state_file="broker-state.json")
+    cfg = replace(cfg, environments={**cfg.environments, name: env})
+    state = cfg.root / cfg.run.data_dir / env.credential_state_file
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({"format": 1, "environment": name, "owner": "1", "generation": 3,
+                                 "issued": 4, "account_digest": "ab" * 32, "pending": pending}),
+                     "utf-8")
+    monkeypatch.setenv(env.generation_variable, "3")
+    ack = WireResponse(200, {"client_order_id": "ap-1", "order_id": "X"})
+    transport = ScriptedTransport(ack, ack, ack)
+    return broker_from_config(cfg, transport), transport
+
+
+def protective_sends(broker):
+    sell = replace(limit_buy(), side=Side.SELL)
+    return (lambda: broker.place(sell), lambda: broker.cancel("ap-1"),
+            lambda: broker.replace_stop_price("ap-1", D("1"), D("9")))
+
+
+def entry_sends(broker):
+    return (lambda: broker.place(limit_buy()),
+            lambda: broker.place_combo("ap-c", [(ComboRole.MASTER, limit_buy())]))
+
+
+def assert_refused(sends):
+    for send in sends:
+        with pytest.raises(Refused) as exc:
+            send()
+        assert exc.value.code == GATE_CLOSED
+
+
+@pytest.mark.parametrize("pending", ["replace", "remove_when_flat"])
+def test_a_key_change_stops_entries_and_lets_protection_through(tmp_path, monkeypatch, pending):
+    broker, transport = broker_during_a_key_change(tmp_path, monkeypatch, pending)
+    assert_refused(entry_sends(broker))
+    assert transport.sent == []
+    for send in protective_sends(broker):
+        send()
+    assert [route for route, _ in transport.sent] == [Route.PLACE, Route.CANCEL, Route.REPLACE]
+
+
+def test_a_key_taken_out_at_once_sends_nothing(tmp_path, monkeypatch):
+    broker, transport = broker_during_a_key_change(tmp_path, monkeypatch, "remove_now")
+    assert_refused(entry_sends(broker) + protective_sends(broker))
     assert transport.sent == []

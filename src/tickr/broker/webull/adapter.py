@@ -84,6 +84,7 @@ from tickr.types import (
     OrderDetail,
     OrderRequest,
     Position,
+    Side,
     Tradability,
     TradabilityState,
 )
@@ -137,7 +138,7 @@ class WebullBroker:
         open_orders_max_pages: int,
         capabilities: BrokerCapabilities,
         own_client_order_id_prefixes: tuple[str, ...],
-        gate: Callable[[], GateResult],
+        gate: Callable[[bool], GateResult],
         clock: Callable[[], float] = time.monotonic,
         *,
         history_max_pages: int,
@@ -199,10 +200,11 @@ class WebullBroker:
     def _is_own_order(self, client_order_id: str) -> bool:
         return client_order_id.startswith(self._own_prefixes)
 
-    def _require_gate(self) -> None:
+    def _require_gate(self, *, protective: bool) -> None:
         """Hard rule 5: no trading request leaves this adapter unless trading_gate() is open.
-        Checked on every place/cancel, before budget is taken or anything is sent."""
-        result = self._gate()
+        Checked on every place/cancel, before budget is taken or anything is sent. `protective`:
+        the send only reduces or protects (the bot is long only, so any sell does)."""
+        result = self._gate(protective)
         if not result.open:
             raise Refused(GATE_CLOSED, result.cause)
 
@@ -613,7 +615,7 @@ class WebullBroker:
         raise BrokerReadFailed(Route.ORDER_DETAIL.name, response.status, response.error_code)
 
     def place(self, request: OrderRequest) -> Acknowledgement:
-        self._require_gate()
+        self._require_gate(protective=request.side is Side.SELL)
         # Refused before any budget is taken or anything is sent.
         body = build_order_body(request, self._client_order_id_max_length)
         response = self._send(Route.PLACE, {"new_orders": [body]})
@@ -636,7 +638,7 @@ class WebullBroker:
         `combo_type`). The attached-stop probe is its only caller. The acknowledgement must
         echo the combo id (`read_combo_acknowledgement`, shape from probe F8); any other
         success body is OutcomeUnknown, with its top-level keys named in the evidence."""
-        self._require_gate()
+        self._require_gate(protective=False)  # its master is an entry
         if not combo_id or len(combo_id) > self._client_order_id_max_length:
             raise Refused("LOCAL_CLIENT_ORDER_ID", "combo id empty or longer than the limit")
         masters = [r for role, r in legs if role is ComboRole.MASTER]
@@ -664,7 +666,7 @@ class WebullBroker:
         return self._budget.can_take(Route.PLACE.path, count)
 
     def cancel(self, client_order_id: str) -> None:
-        self._require_gate()
+        self._require_gate(protective=True)
         response = self._send(Route.CANCEL, {"client_order_id": client_order_id})
         if response.ok:
             return
@@ -675,7 +677,7 @@ class WebullBroker:
 
     def replace_stop_price(self, client_order_id: str, quantity: Decimal,
                            stop_price: Decimal) -> ReplaceAck:
-        self._require_gate()
+        self._require_gate(protective=True)
         body = build_replace_stop_body(client_order_id, quantity, stop_price,
                                        self._client_order_id_max_length)
         response = self._send(Route.REPLACE, {"modify_orders": [body]})
