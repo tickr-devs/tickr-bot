@@ -95,10 +95,16 @@ esac
 """
 
 
-def _imds_tags(dispatch, md5):
-    """The metadata service of a pilot machine whose instance tags name its dispatch and boot MD5
-    (None: that tag cannot be read)."""
+OLD_RUN = "l1/search/66abbd33/run/p1"  # a run of the launcher that keeps the group's controls
+NEW_RUN = "Models/Exit/66abbd33/run/p1"  # a run whose controls are its own, under <run>/ctl
+
+
+def _imds_tags(dispatch, md5, run=OLD_RUN):
+    """The metadata service of a pilot machine whose instance tags name its dispatch, boot MD5 and
+    run (None: that tag cannot be read)."""
     lines = ["  *instance-id*) echo i-0abc ;;", "  *api/token*) echo token ;;"]
+    if run is not None:
+        lines.append(f"  *tags/instance/tickr:run) echo '{run}' ;;")
     if dispatch is not None:
         lines.append(f"  *tags/instance/tickr:dispatch) echo '{dispatch}' ;;")
     if md5 is not None:
@@ -108,7 +114,8 @@ def _imds_tags(dispatch, md5):
 
 def _run(tmp_path, failures=None, job=None, unreadable=None, curl=IMDS,
          gone=False, until=None, done=False, partial=False, done_fails=False,
-         scripts=None, dispatch_boot="", until_at_fetch=None, done_at_fetch=False):
+         scripts=None, dispatch_boot="", until_at_fetch=None, done_at_fetch=False,
+         ctl="jobs/j", extra=""):
     state, work, bin_ = tmp_path / "state", tmp_path / "work", tmp_path / "bin"
     for d in (state, work, bin_):
         d.mkdir()
@@ -132,9 +139,13 @@ def _run(tmp_path, failures=None, job=None, unreadable=None, curl=IMDS,
         (state / "until-gone").write_text("254" if gone is True else str(gone))
     if unreadable is not None:  # deadline reads that fail: a count, or "always"
         (state / "unreadable").write_text(f"{unreadable}\n")
+    first = extra.replace("{", "{{").replace("}", "}}")
     stubs = {
-        "aws": AWS_STUB.format(
-            state=state, until=int(time.time()) + 3600 if until is None else until),
+        # ctl: the key prefix whose until, done and stop records the stub store holds
+        # extra: stub answers placed before every other (objects of another run)
+        "aws": AWS_STUB.replace("jobs/j/", ctl + "/")
+        .replace('case "$*" in\n', 'case "$*" in\n' + first, 1)
+        .format(state=state, until=int(time.time()) + 3600 if until is None else until),
         "shutdown": f'#!/bin/sh\necho "$*" >> {state}/shutdown\n',
         "sleep": "#!/bin/sh\n",
         "curl": curl,
@@ -487,3 +498,79 @@ def test_a_spot_notice_that_arrives_while_the_script_downloads_stops_before_the_
     assert read("cause").split(" ", 1)[1] == (
         'spot-notice {"action": "terminate"} (before the job started)')
     assert read("shutdown") == "-h now"
+
+
+def _new_run(tmp_path, job, run=NEW_RUN, **kw):
+    """A pilot machine of a run under Models/{Entry,Exit}: the store holds its controls under
+    <run>/ctl only, so any read of the group's jobs/j controls fails."""
+    return _run(tmp_path, scripts={f"job-{TOKEN}.sh": job}, dispatch_boot="required",
+                curl=_imds_tags(TOKEN, hashlib.md5(job.encode()).hexdigest(), run=run),
+                ctl=f"{NEW_RUN}/ctl", **kw)
+
+
+def test_a_run_under_models_reads_and_writes_only_its_own_controls(tmp_path):
+    r, read = _new_run(tmp_path, RAN)
+    assert (tmp_path / "work/ran").exists() and _own_end_only(read)
+    calls = read("calls")
+    assert f"s3 cp s3://b/{NEW_RUN}/ctl/until -" in calls
+    assert f"--key {NEW_RUN}/ctl/done" in calls
+    assert f"s3 cp - s3://b/{NEW_RUN}/ctl/done" in calls
+    assert "jobs/j" not in calls  # the group's until, done and stop records are never touched
+    assert read("cause").split(" ", 1)[1] == "job-finished exit 0"
+
+
+def test_a_done_marker_and_deadline_of_another_run_never_stop_a_run_under_models(tmp_path):
+    # the group's jobs/j holds a done marker and a passed deadline (another run ended): they are
+    # not this run's, so its job runs and finishes under its own <run>/ctl
+    other = ('  *"--key jobs/j/done") exit 0 ;;\n'
+             '  "s3 cp s3://b/jobs/j/until -") echo 1000000000 ;;\n')
+    r, read = _new_run(tmp_path, RAN, extra=other)
+    assert (tmp_path / "work/ran").exists()
+    assert read("cause").split(" ", 1)[1] == "job-finished exit 0"
+    assert "jobs/j" not in read("calls")
+
+
+def test_a_run_under_models_stops_at_its_own_done_marker(tmp_path):
+    r, read = _new_run(tmp_path, RAN, done=True)
+    assert not (tmp_path / "work/ran").exists() and _own_end_only(read)
+    assert read("cause").split(" ", 1)[1] == (
+        f"done-marker {NEW_RUN}/ctl/done is set (before the job started)")
+
+
+def test_a_run_under_models_stops_at_its_own_deadline(tmp_path):
+    past = int(time.time()) - 60
+    r, read = _new_run(tmp_path, RAN, until=past)
+    assert not (tmp_path / "work/ran").exists() and _own_end_only(read)
+    assert read("cause").split(" ", 1)[1] == (
+        f"until-passed deadline {past} (before the job started)")
+    assert f"s3 cp - s3://b/{NEW_RUN}/ctl/stop-i-0abc.txt" in read("calls")
+
+
+def test_an_unreadable_run_tag_ends_the_machine_before_any_admission(tmp_path):
+    r, read = _run(tmp_path, scripts={f"job-{TOKEN}.sh": RAN}, dispatch_boot="required",
+                   curl=_imds_tags(TOKEN, hashlib.md5(RAN.encode()).hexdigest(), run=None))
+    assert not (tmp_path / "work/ran").exists() and _own_end_only(read)
+    assert read("cause").split(" ", 1)[1] == (
+        "boot-mismatch no tickr:run tag from the metadata service")
+    assert "until" not in read("calls") and "s3 cp s3://b/scripts/" not in read("calls")
+
+
+@pytest.mark.parametrize("run", [
+    "Models/Train/66abbd33/run/p1", "Models/Exit/66abbd3/run/p1", "Models/Exit/66abbd33/run/P1",
+    "Models/Exit/66abbd33/run/p1/../x", "Models/Exit/66abbd33/run/p1\nx",
+    "x\nModels/Exit/66abbd33/run/p1",
+    "l1/search/66abbd3/run/p1", "jobs/j",
+])
+def test_a_run_tag_of_another_shape_ends_the_machine_before_any_admission(tmp_path, run):
+    r, read = _run(tmp_path, scripts={f"job-{TOKEN}.sh": RAN}, dispatch_boot="required",
+                   curl=_imds_tags(TOKEN, hashlib.md5(RAN.encode()).hexdigest(), run=run))
+    assert not (tmp_path / "work/ran").exists() and _own_end_only(read)
+    assert read("cause").split(" ", 1)[1].startswith("boot-mismatch the tickr:run tag is neither")
+    assert "until" not in read("calls") and "s3 cp s3://b/scripts/" not in read("calls")
+
+
+def test_a_run_of_the_earlier_layout_keeps_the_group_controls(tmp_path):
+    r, read = _run(tmp_path, scripts={f"job-{TOKEN}.sh": RAN}, dispatch_boot="required",
+                   curl=_imds_tags(TOKEN, hashlib.md5(RAN.encode()).hexdigest(), run=OLD_RUN))
+    assert (tmp_path / "work/ran").exists()
+    assert "s3 cp s3://b/jobs/j/until -" in read("calls") and "/ctl/" not in read("calls")

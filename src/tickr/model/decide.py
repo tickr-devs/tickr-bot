@@ -41,10 +41,17 @@ from decimal import ROUND_FLOOR, Decimal
 from tickr.config import ModelConfig, model_level
 from tickr.model.errors import ModelRefused
 from tickr.risk.ticks import round_to_tick
-from tickr.strategy.base import Check, Decision, PositionView, SizingLimits, Verdict
+from tickr.strategy.base import (
+    MODEL_STRATEGY,
+    Check,
+    Decision,
+    PositionView,
+    SizingLimits,
+    Verdict,
+)
 from tickr.types import Quote
 
-STRATEGY = "model-l1"  # the name the model's decisions carry (admission's active strategy)
+STRATEGY = MODEL_STRATEGY  # the name the model's decisions carry (admission's active strategy)
 
 
 def level(text: str, key: str) -> Decimal | None:
@@ -110,6 +117,16 @@ class ModelDecider:
             return "score_invalid"
         return p
 
+    def entry_score(self, score: Score) -> Decimal | None:
+        """ENT of `score`, or None when it has no valid probability of an entry head."""
+        ent = Decimal(1)
+        for head in self.entry_heads:
+            p = self._head(score, head)
+            if isinstance(p, str):
+                return None
+            ent *= p
+        return ent
+
     def _exit(self, score: Score, position: PositionView) -> Decision:
         p = self._head(score, self.exit_head)
         if isinstance(p, str):
@@ -126,13 +143,12 @@ class ModelDecider:
     def _entry(self, score: Score, quote: Quote | None, sizing: SizingLimits | None,
                loss_room_usd: Decimal | None) -> Decision:
         symbol = score.symbol
-        heads = [self._head(score, h) for h in self.entry_heads]
-        ent = Decimal(1)
-        for p in heads:
-            if isinstance(p, str):
-                return self._decision(symbol, Verdict.IGNORE, [
-                    Check("ent", None, "valid", None, False, p)])
-            ent *= p
+        ent = self.entry_score(score)
+        if ent is None:
+            cause = next(p for h in self.entry_heads
+                         if isinstance(p := self._head(score, h), str))
+            return self._decision(symbol, Verdict.IGNORE, [
+                Check("ent", None, "valid", None, False, cause)])
         checks = []
         if symbol in self.crossed:
             checks.append(Check("first_crossing", Decimal(self.crossed[symbol]), "none before",
@@ -165,7 +181,7 @@ class ModelDecider:
             sizing.planned_loss_usd, loss_room_usd)
         risk_qty = (loss / (ask - stop)).to_integral_value(ROUND_FLOOR)
         cap_qty = (sizing.notional_cap_usd / ask).to_integral_value(ROUND_FLOOR)
-        quantity = min(risk_qty, cap_qty)
+        quantity = min(risk_qty, cap_qty).quantize(Decimal(1))  # plain digits, never 5E+1
         sized = quantity >= 1
         checks.append(Check("quantity", quantity, ">=", Decimal(1), sized))
         if not sized:

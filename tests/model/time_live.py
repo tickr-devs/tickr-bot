@@ -144,6 +144,7 @@ def _clocks(spent: dict[str, float]):
                (feat, "ref_view", "features: reference"),
                (code.ref.Ref, "add", "features: reference"),
                (code.tk.Tick, "add", "features: tick features (wm2tk)"),
+               (code.tk_tail.Tick, "add", "features: tick features (wm2tk)"),
                (feat.l1tk2, "add", "features: tick features (l1tk2)"),
                (feat.l1bz.News, "add", "features: Benzinga"),
                (feat.l1bz.Earnings, "add", "features: Benzinga"),
@@ -176,6 +177,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--trades", type=int, default=30000, help="trades per symbol-day (mean)")
     p.add_argument("--quotes", type=int, default=40000, help="quotes per symbol-day (mean)")
     p.add_argument("--chunk", type=int, default=50, help="symbols per v11 warm-up run")
+    p.add_argument("--ticks-only", action="store_true",
+                   help="no company, Benzinga and fl folders: the served groups alone")
     p.add_argument("--json", type=Path, help="also write the numbers here")
     args = p.parse_args(argv)
     threads = os.environ.get("TICK_THREADS")
@@ -233,6 +236,7 @@ def _one(cfg, m: int, hm: str, today, state, args, work: Path) -> dict:
     store.subscribe(cohort, start - 1)
     stream = _Stream()
     lf = live.LiveFeatures(cfg, ctx, state, None, bars, store, stream, _NoBackfill(),
+                           None if args.ticks_only else
                            live.FolderInputs(work / "prepared", inputs.CAPTURED), work / "ticks",
                            clock=lambda: end_ns)
     lo, hi = lf._end(m - 1), lf._end(m)
@@ -264,7 +268,10 @@ def _one(cfg, m: int, hm: str, today, state, args, work: Path) -> dict:
             now = f[(f.sip_timestamp >= lo) & (f.sip_timestamp < hi)]
             events[kind] += len(now)
             store.add(kind, _messages(kind, now), end_ns, feed.STREAM)
-    lf._append(m - 1, pd.concat(parts, ignore_index=True).assign(**{full.RECEIPT_COLUMN: lo}))
+    before = pd.concat(parts, ignore_index=True)
+    lf._append(m - 1, before.assign(**{full.RECEIPT_COLUMN: lo}))
+    if args.ticks_only:
+        lf.tail.add(before, m - 1, cohort)
     for s in cohort:
         stream.add(s)
         lf.symbols[s] = live._Symbol(since=start - 1, entered=m - 1)
@@ -282,7 +289,8 @@ def _one(cfg, m: int, hm: str, today, state, args, work: Path) -> dict:
         got = lf.close(m)
         total = time.perf_counter() - t0
     assert not got.refused and len(got.rows) == len(cohort), got.refused
-    assert list(got.rows.columns) == ["sym", *full.full_features()]
+    names = full.served_features() if args.ticks_only else full.full_features()
+    assert list(got.rows.columns) == ["sym", *names]
     return {"minute": hm, "cohort_rows": len(cohort), "events_in_minute": events,
             "total_seconds": round(total, 3),
             "steps": {k: round(v, 3) for k, v in got.seconds.items()},

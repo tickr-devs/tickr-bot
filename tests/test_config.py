@@ -297,11 +297,11 @@ def test_the_live_feature_wait_stays_unmeasured_until_set():
     assert model.live_wait_after_minute_seconds == "" and config.live_wait_seconds(model) is None
 
 
+@pytest.mark.parametrize("key", ["live_table_workers", "tick_enter_symbols"])
 @pytest.mark.parametrize("value", ["0", "-1"])
-def test_live_table_workers_must_be_at_least_one(tmp_path, value):
-    text = re.sub(r"(?m)^live_table_workers = \S+", f"live_table_workers = {value}",
-                  BOT.read_text("utf-8"))
-    with pytest.raises(config.ConfigError, match="live_table_workers"):
+def test_live_model_counts_must_be_at_least_one(tmp_path, key, value):
+    text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=key):
         config.load(_copy(tmp_path, text))
 
 
