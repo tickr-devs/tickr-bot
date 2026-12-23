@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 FORWARDED_FOR = "X-Forwarded-For"
 LIST_SEPARATOR = ","  # X-Forwarded-For entries (RFC 7239 section 7.4, protocol constant)
 MIN_RETRY_AFTER_SECONDS = 1  # Retry-After is a whole number of seconds, at least one
+# How the alert of a full table starts (api/server.py); the watchdog's relay never groups it.
+TABLE_FULL = "every new address refused on the remote port"
 BAD_FORWARDED_FOR = "X-Forwarded-For from the proxy does not end in an IP address"
 
 
