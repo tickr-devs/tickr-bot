@@ -29,9 +29,7 @@ ZERO = 0
 
 
 class QuoteSource(Protocol):
-    unshown: frozenset[str]
-
-    def snapshot(self) -> dict[str, Quote]: ...
+    def snapshot(self) -> tuple[dict[str, Quote], frozenset[str]]: ...
 
     def connected_at(self) -> datetime | None: ...
 
@@ -86,8 +84,8 @@ class QuoteFile:
         """Write the file when a quote changed since the last write; True when it wrote. Called
         by the thread; tests call it directly. Never raises: a failure is kept for the loop."""
         try:
-            document = quotes_document(self._source.snapshot(), self._now(),
-                                       self._source.connected_at(), self._source.unshown)
+            quotes, unshown = self._source.snapshot()
+            document = quotes_document(quotes, self._now(), self._source.connected_at(), unshown)
             written = (document.quotes, document.stream_received_at,
                        document.stream_connected_at)
             if written == self._written:
