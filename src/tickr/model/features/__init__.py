@@ -16,11 +16,10 @@ Groups served live today (65 of the 191 training features): `bars` 41, `lists` 3
 `cross` 4, `hist` 8. The `lists` group is the training's own reconstruction of the top-500
 lists from the same full-market minute bars: a model input, never the bot's list of symbols to
 trade (data.massive_lists builds that). `tk` and `tk2` need the live tick table; `company`,
-`bz` and `fl` need reference and news feeds, and a bundle that uses one of these three is refused
-at load (`feature_not_live`, see `tickr.model.bundle`). `tickr.model.features.full` computes all 191
+`bz` and `fl` need reference and news feeds. A bundle that uses one of the five is refused at
+load (`feature_not_live`, see `tickr.model.bundle`). `tickr.model.features.full` computes all 191
 (COMPUTABLE_GROUPS) with the pinned feature builder from inputs in the training's file formats;
-the tick groups need the live tick table, the others files no feed fills yet, so none is in
-LIVE_GROUPS, the groups this module computes from bars alone.
+nothing fills those inputs in the running bot yet, so they stay out of LIVE_GROUPS.
 
 How a minute is computed (the training's prefix rule, `l1labels.prefix`): the whole day's bars
 up to and including minute m are handed to the pinned `day2` as the day's bar file would be, and
