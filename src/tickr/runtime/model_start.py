@@ -16,7 +16,6 @@ from tickr import settings_version
 from tickr.api.contract import StrategyId
 from tickr.calendar import SessionCalendar
 from tickr.config import Config
-from tickr.data.base import MarketData
 from tickr.engine.core import Engine
 from tickr.model.decide import STRATEGY, ModelDecider
 from tickr.model.stream import SharedStream
@@ -33,7 +32,7 @@ def model_id(config: Config) -> StrategyId:
     return StrategyId(STRATEGY, f"{config.model.bundle}+{config.model.exit_bundle}")
 
 
-def model_evaluator(config: Config, engine: Engine, source: MarketData, inbox: StreamInbox,
+def model_evaluator(config: Config, engine: Engine, inbox: StreamInbox,
                     calendar: SessionCalendar, stream: SharedStream, *,
                     last_broker_read_at: Callable[[], datetime | None],
                     now: Callable[[], datetime], alert: Callable[[str], None],
@@ -49,6 +48,6 @@ def model_evaluator(config: Config, engine: Engine, source: MarketData, inbox: S
                      log=DecisionLog.from_config(config), settings_version=recorded,
                      versions=version)
     process = ModelProcess(config, stream, calendar, now)
-    return ModelEvaluator(engine, config, source, scores=process,
+    return ModelEvaluator(engine, config, scores=process,
                           decider=lambda: ModelDecider(config.model, name.version), desk=desk,
                           inbox=inbox, calendar=calendar, now=now, alert=alert), process
