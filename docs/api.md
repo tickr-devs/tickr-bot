@@ -2694,7 +2694,7 @@ preconditions to every command.
   `stopped-by-operator`, `tickr run` refuses (exit 3) and `tickr status` says so. To trade
   again: `tickr clear-stop` or Start; nothing else removes it, whatever the day or the number of
   restarts, and the same holds for entry-stop and its `off`. A start refused only by the marker
-  raises no failure alert; the watchdog's `operator-hold` reminds of a stop or an entry-stop once
+  raises no failure alert; the watchdog's `operator-hold` reminds of a stop, an entry-stop or `stops-refused` once
   a trading day. After `tickr clear-stop`, wait for the next scheduled start, or press Start in the apps. `tickr resume` and `tickr exit`
   still work while the marker exists.
 - **emergency**: the apps' "Close all" (the positions header, backlog V4). Two steps in this

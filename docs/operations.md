@@ -737,10 +737,11 @@ then start the bot when it is safe: Start in the apps.
 ### `operator-hold`
 
 A reminder, not a fault: at `[runtime] operator_hold_reminder_local` (New York time) on a day with
-a session, the watchdog says that your stop, or your pause of new entries, is still in force, and
-since when. One set later that day is first reminded of the next day. Nothing clears either but
-you: Start (or `tickr clear-stop`) ends the stop, resuming entries ends the pause; new days,
-restarts, deploys and crashes keep both.
+a session, the watchdog says that your stop, your pause of new entries, or the bot's own block
+after refused stops (fence `stops-refused`) is still in force, and since when. One set later that
+day is first reminded of the next day. Nothing clears any of them but you: Start (or
+`tickr clear-stop`) ends the stop, resuming entries ends the pause and the block (check the broker
+first); new days, restarts, deploys and crashes keep them.
 
 ### `disk-low`
 
