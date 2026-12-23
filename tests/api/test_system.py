@@ -168,8 +168,8 @@ def test_model_is_off_with_the_configured_bundle(cfg):
 
 
 def test_model_state_while_enabled_is_unknown_never_guessed(cfg):
-    """Config load refuses `[model] enabled = true` today; were it on, the API process would
-    not know whether the bot loaded the bundle: null with its cause (rule 7)."""
+    """With the switch on, the API process does not know whether the bot loaded the bundle: null
+    with its cause (rule 7)."""
     settings = replace(SystemSettings.from_config(cfg), model_enabled=True, model_bundle="")
     document = system_document(settings, _response(RUNNING))
     assert document.model == contract.ModelV1(True, None, None,

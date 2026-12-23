@@ -389,6 +389,11 @@ def test_the_models_symbols_have_quotes_and_no_capture(tmp_path):
     rig.market.tick()
     assert rig.source.subscribed == {"WAT", "AAA", "MOD"}
     assert "MOD" not in rig.market.ticked
+    assert rig.market.inbox.unshown == {"AAA", "MOD"} - rig.market._candidate_symbols()
+    rig.market.watch = {"WAT", "MOD"}  # followed for more than the model: the apps see it
+    rig.market.tick()
+    assert "MOD" not in rig.market.inbox.unshown
+    rig.market.watch = {"WAT"}
     rig.market.model_symbols = frozenset()  # the day is over
     rig.market.tick()
     assert rig.source.subscribed == {"WAT", "AAA"}
