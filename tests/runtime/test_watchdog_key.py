@@ -43,7 +43,8 @@ def cfg(config_path, tmp_path, monkeypatch):
     report = tmp_path / "report"
     report.mkdir()
     name = shipped.environment_name
-    env = replace(shipped.environment, credential_state_file=STATE)
+    env = replace(shipped.environment, credential_state_file=str(
+        shipped.root / shipped.run.data_dir / STATE))
     cfg = replace(shipped, environments={**shipped.environments, name: env},
                   broker_keys=replace(shipped.broker_keys, handover_dir=str(folder),
                                       report_dir=str(report)))

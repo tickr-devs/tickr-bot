@@ -297,7 +297,8 @@ def test_live_model_counts_and_paces_must_be_above_zero(tmp_path, key, value):
         "approve_seconds", "choose_seconds", "handle_bytes", "shown_digits",
         "report_max_age_seconds", "reader_uid")),
     ("loop_seconds", "-5"), ("report_max_age_seconds", "5"),
-    *((key, '"run/keys"') for key in ("socket_dir", "store_dir", "handover_dir", "report_dir")),
+    *((key, '"run/keys"') for key in (
+        "socket_dir", "store_dir", "state_dir", "handover_dir", "report_dir")),
     ("data_key_variable", '""'), ("digest_key_variable", '"TICKR_KEYS_DATA_KEY"')])
 def test_values_the_credentials_worker_could_not_work_with_are_refused(tmp_path, key, value):
     head, keys = BOT.read_text("utf-8").split("[broker_keys]\n", 1)
@@ -873,14 +874,16 @@ DIGEST = "ab" * 32
 
 
 def _with_state(cfg: config.Config) -> config.Config:
-    env = replace(cfg.environment, credential_state_file=STATE)
+    env = replace(cfg.environment,
+                  credential_state_file=str(cfg.root / cfg.run.data_dir / STATE))
     return replace(cfg, environments={**cfg.environments, cfg.environment_name: env})
 
 
 def _write(cfg: config.Config, **overrides: object) -> None:
     record: dict[str, object] = {"format": 1, "environment": cfg.environment_name, "owner": "1",
                                  "generation": 3, "issued": 4, "account_digest": DIGEST,
-                                 "pending": None}
+                                 "key_last4": "8K2Q", "account_label": "••••4821",
+                                 "pending": None, "changing_since": None}
     record.update(overrides)
     path = cfg.root / cfg.run.data_dir / STATE
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -899,6 +902,30 @@ def _code(cfg: config.Config) -> str:
     assert gate.open is (gate_reason(gate.cause).code in ("trading_enabled",
                                                            "authorization_valid"))
     return gate_reason(gate.cause).code
+
+
+def _with_key_states(tmp_path, states: list[str]) -> Path:
+    text = BOT.read_text("utf-8")
+    for state in states:  # each takes the next environment
+        text = text.replace('\ncredential_state_file = ""\n',
+                            f'\ncredential_state_file = "{state}"\n', 1)
+    return _copy(tmp_path, text)
+
+
+@pytest.mark.parametrize("states", [
+    ["keys.json"], ["/srv/tickr-keys/keys.json"], ["/srv/tickr-keys/state/deep/keys.json"],
+    ["/srv/tickr-keys/state/.."], ["/srv/tickr-keys/state/a.json"] * 2,
+    ["/srv/tickr-keys/state/a.json", "/srv/tickr-keys/state/./a.json"],
+    ["/srv/tickr-keys/state/a.json", "/srv/tickr-keys/state//a.json/"]])
+def test_a_key_state_outside_its_folder_or_shared_is_refused_at_load(tmp_path, states):
+    with pytest.raises(config.ConfigError, match="credential_state_file"):
+        config.load(_with_key_states(tmp_path, states))
+
+
+def test_each_environment_may_have_its_own_key_state(tmp_path):
+    states = ["/srv/tickr-keys/state/a.json", "/srv/tickr-keys/state/b.json"]
+    cfg = config.load(_with_key_states(tmp_path, states))
+    assert [e.credential_state_file for e in cfg.environments.values()] == states
 
 
 def test_the_shipped_config_checks_no_generation():

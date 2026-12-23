@@ -1,0 +1,73 @@
+# The credentials worker (docs/broker-keys.md) on the bot server: its own compose project, started
+# and stopped on its own. With it stopped the bot trades on with the key it holds; only a change of
+# the broker key waits. It runs the bot's release image under an account of its own and listens on
+# no port: its only door is a Unix socket for the API's account.
+#
+# Run with these host variables set (paths and the image only, no values):
+#   TICKR_KEYS_IMAGE        the bot's release image <registry>/tickr-bot:<commit>, already pulled
+#   TICKR_KEYS_UID          uid and gid of the server's tickr-keys account (never the bot's)
+#   TICKR_KEYS_CONFIG_HOST  absolute path of the bot.toml the bot runs with
+#   TICKR_KEYS_ENV_HOST     absolute path of its env file (/run/tickr-keys/env: tmpfs, 0600, owned
+#                           by tickr-keys), written by the host's tickr-secrets
+#   TICKR_KEYS_DISK_HOST    absolute path of the folder that holds store/ (0700, tickr-keys) and
+#                           state/ (0755, tickr-keys): /srv/tickr-keys, as [broker_keys] says
+#   TICKR_KEYS_MEMORY_HOST  absolute path of the folder in memory that holds socket/ and handover/
+#                           (2750, owner tickr-keys, group = the bot's) and report/ (0755, the
+#                           bot's): /run/tickr-keys, as [broker_keys] says
+name: tickr-keys
+
+services:
+  keys:
+    image: ${TICKR_KEYS_IMAGE:?the release image to run}
+    # Only an image already on the host runs: compose never pulls and has nothing to build.
+    pull_policy: never
+    command: ["python", "-m", "tickr.broker.keyprocess", "--config", "/app/config/bot.toml",
+              "serve"]
+    user: "${TICKR_KEYS_UID:?uid of the tickr-keys account}:${TICKR_KEYS_UID:?uid of the tickr-keys account}"
+    # Host networking, as the bot: it only opens connections to the broker. What this uid may reach
+    # on the host (instance metadata) is limited by the host's firewall rule for it.
+    network_mode: host
+    init: true
+    read_only: true
+    # The working folder of a library that writes to its current one; gone with the container.
+    working_dir: /tmp
+    tmpfs:
+      - /tmp
+    # No core dumps: this process's memory holds the broker keys.
+    ulimits:
+      core: 0
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TICKR_ENV_FILE: /run/tickr-keys-env
+    volumes:
+      - type: bind
+        source: ${TICKR_KEYS_CONFIG_HOST:?absolute path of bot.toml}
+        target: /app/config/bot.toml
+        read_only: true
+        bind:
+          create_host_path: false  # a missing file refuses the start, never made a folder
+      - type: bind
+        source: ${TICKR_KEYS_ENV_HOST:?absolute path of the tickr-keys env file}
+        target: /run/tickr-keys-env
+        read_only: true
+        bind:
+          create_host_path: false  # a missing file refuses the start, never made a folder
+      - type: bind
+        source: ${TICKR_KEYS_DISK_HOST:?absolute path of the folder of the sealed keys and states}
+        target: /srv/tickr-keys
+        bind:
+          create_host_path: false  # a missing folder refuses the start, never made root-owned
+      - type: bind
+        source: ${TICKR_KEYS_MEMORY_HOST:?absolute path of the folder of the socket and handover}
+        target: /run/tickr-keys
+        bind:
+          create_host_path: false  # a missing folder refuses the start, never made root-owned
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"  # rotate the log at 10 MB
+        max-file: "5"    # keep 5 rotated files
