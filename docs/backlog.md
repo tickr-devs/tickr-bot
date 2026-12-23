@@ -230,8 +230,7 @@ Items from earlier versions of this file that are built:
   6.9 GB data copy stays until about 2026-12-11, deleted only with the owner's yes. Status: waiting
   on the owner (date).
 - **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
-  iPhone after its reinstall). Status: done (nothing on the Mac serves or listens on 8767; the port stays
-  on the server, where Caddy forwards api.tickr.bot to it).
+  iPhone after its reinstall). Status: waiting on the owner.
 - **O9** First TestFlight upload in Xcode on the Mac (Archive, Distribute, internal testing); the
   repository side is ready. Status: waiting on the owner.
 - **O8** Live checks on the owner's devices: the Mac app's chart pinch zoom and first-open build-up
