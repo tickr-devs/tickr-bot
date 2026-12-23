@@ -74,10 +74,12 @@ class TokenState(Enum):
 
 @dataclass(frozen=True)
 class BrokerAccount:
-    """An account the candidate key reaches. `tradable` is False for one the bot may not use
-    (for example a cash account)."""
+    """An account the candidate key reaches. `number` is the one the owner knows from the broker
+    app (`account_id` is the API's own). `tradable` is False for one the bot may not use (for
+    example a cash account)."""
 
     account_id: str = field(repr=False)
+    number: str = field(repr=False)
     label: str
     tradable: bool
 
@@ -174,10 +176,11 @@ def account_digest(key: bytes, owner: str, environment: str, account_id: str) ->
 
 
 def masked_label(account: BrokerAccount, shown: int) -> str:
-    """The label plus the last `shown` digits; refuses to show the whole id or nothing."""
-    if not 0 < shown < len(account.account_id):
-        raise EnrollmentRefused("the account id is too short to show masked")
-    return f"{account.label} · •••• {account.account_id[-shown:]}"
+    """The label plus the last `shown` characters of the number; refuses to show the whole number
+    or nothing."""
+    if not 0 < shown < len(account.number):
+        raise EnrollmentRefused("the account number is too short to show masked")
+    return f"{account.label} · •••• {account.number[-shown:]}"
 
 
 class AttemptBook:
@@ -187,7 +190,7 @@ class AttemptBook:
     reads the generation that is active now (None: no key yet). Durations and sizes come from
     config through the caller: `pending_seconds` (how long the owner has to approve in the
     broker app), `choose_seconds` (how long accounts stay offered), `handle_bytes` (randomness
-    of a handle and an attempt id), `shown_digits` (account id digits in a label);
+    of a handle and an attempt id), `shown_digits` (account number characters in a label);
     `digest_key` keys the account digest. Every public method holds one lock, so the book is
     safe under a threaded HTTP server; when a new attempt starts, ended attempts that were
     already replaced before it are forgotten."""

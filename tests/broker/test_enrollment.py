@@ -20,9 +20,9 @@ from tickr.broker.fake import FakeValidator
 T0 = datetime(2026, 11, 30, 14, 0, tzinfo=UTC)
 PENDING, CHOOSE = 300, 600
 OWNER, ENV = "1", "sandbox"
-MARGIN = BrokerAccount("ACC-0000-4821", "Margin", tradable=True)
-CASH = BrokerAccount("ACC-0000-1190", "Cash", tradable=False)
-SECOND = BrokerAccount("ACC-0000-5562", "Margin 2", tradable=True)
+MARGIN = BrokerAccount("ACC-0000-4821", "5XA14821", "Margin", tradable=True)
+CASH = BrokerAccount("ACC-0000-1190", "5XA11190", "Cash", tradable=False)
+SECOND = BrokerAccount("ACC-0000-5562", "5XA15562", "Margin 2", tradable=True)
 DIGEST_KEY = b"server-held-test-key"
 KEY = Candidate("APPKEY-1234-7Q2F", "SECRET-very-long-value")
 
@@ -205,7 +205,7 @@ def test_a_validator_failure_ends_the_attempt_refused_and_drops_the_key(where):
 
 
 def test_an_account_id_too_short_to_mask_is_refused_not_shown():
-    b = Book(approved(BrokerAccount("4821", "Margin", tradable=True)))
+    b = Book(approved(BrokerAccount("4821", "4821", "Margin", tradable=True)))
     view = b.book.create(OWNER, ENV, KEY, T0)
     assert view.state is AttemptState.REFUSED and "4821" not in repr(view)
 

@@ -23,7 +23,9 @@ environment, and today's keys come from the bot's env file.
    environment and key generation; for a new key it also names the envelope's digest.
 3. The API relays envelope and grant to the worker. It decides nothing about them.
 4. The worker checks the grant itself (`api/brokergrant.py`), spends it, opens the envelope and
-   starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders.
+   starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders
+   (`broker/webull/keycheck.py`). The broker's silence is no verdict: it is asked again until the
+   attempt's time is up. The token the owner approves meanwhile stays in memory.
 5. The owner picks the account by a one-use handle, with a grant for that.
 6. The worker writes the change as pending, which closes entries, stores the key under a new
    generation and names it in the key state (`broker/keyworker.py`). The old key stays in the

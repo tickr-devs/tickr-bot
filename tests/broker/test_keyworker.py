@@ -77,7 +77,7 @@ class Check:
         return TokenState.APPROVED
 
     def accounts(self) -> list[BrokerAccount]:
-        return [BrokerAccount("ACC-0001-4821", "Margin", True)]
+        return [BrokerAccount("ACC-0001-4821", "5XA14821", "Margin", True)]
 
 
 class Store:

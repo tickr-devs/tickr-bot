@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from tickr.broker.webull.keycheck import CheckUnavailable, KeyRefused, Token
 from tickr.broker.webull.wire import (
     ACCOUNT_FREE_ROUTES,
     LOGGING_OFF,
@@ -65,6 +66,7 @@ def silence_sdk_loggers() -> None:
         sdk_logger.setLevel(LOGGING_OFF)
 
 
+KEY_REFUSED_STATUSES = frozenset({401, 403})  # HTTP: the key pair itself is not accepted
 KEY_ENDING = 4  # characters of an app key a client may see (broker-v1 `key_last4`)
 
 
@@ -122,6 +124,103 @@ def _init_token(client: Any, on_token_pending: Callable[[], None]) -> None:
         _TokenManager(client.get_token_dir()).init_token(client)
 
 
+def _new_client(settings: WebullSettings, app_key: str, app_secret: str) -> Any:
+    """An SDK client for this key that talks to `settings.trading_host` only and never retries.
+    Asks the broker nothing."""
+    if settings.trading_host not in settings.allowed_hosts:
+        raise AdapterConfigError("trading_host is not on the host allowlist")
+    silence_sdk_loggers()  # SDK modules attach handlers at import time
+    from webull.core.client import ApiClient
+    from webull.core.common.api_type import DEFAULT as API_TYPE_HTTP
+    from webull.core.endpoint.resolver_endpoint_request import ResolveEndpointRequest
+
+    silence_sdk_loggers()
+    client = ApiClient(
+        app_key,
+        app_secret,
+        settings.region_id,
+        port=settings.http_port,
+        connect_timeout=settings.connect_timeout_seconds,
+        timeout=settings.read_timeout_seconds,
+        auto_retry=False,  # never retry: one send per decision, and budget accounting
+        token_check_duration_seconds=settings.token_check_duration_seconds,
+        token_check_interval_seconds=settings.token_check_interval_seconds,
+    )
+    # Keep TradeClient/DataClient-style initialisers from attaching handlers (KD-4).
+    client._stream_logger_set = True
+    client._file_logger_set = True
+    client.set_logger(logging.getLogger(f"{SDK_LOGGER_PREFIX}.core.client"))
+    # Token and config calls made by the SDK itself resolve the endpoint by region.
+    client.add_endpoint(settings.region_id, settings.trading_host, API_TYPE_HTTP)
+    silence_sdk_loggers()
+    resolved = client._endpoint_resolver.resolve(ResolveEndpointRequest(client.get_region_id()))
+    if resolved not in settings.allowed_hosts:
+        raise AdapterConfigError("SDK resolves to a host outside the allowlist")
+    return client
+
+
+class CandidateSession:
+    """`keycheck.Session` over the SDK: the calls of its token initialisation one at a time,
+    without its waiting loop and without its token file, so nothing of a key that is only being
+    checked reaches a disk. It has no way to send anything but these four reads."""
+
+    def __init__(self, settings: WebullSettings, app_key: str, app_secret: str) -> None:
+        self._host = settings.trading_host
+        self._client = _new_client(settings, app_key, app_secret)
+
+    def token_needed(self) -> bool:
+        from webull.core.http.initializer.config.config_operation import ConfigOperation
+
+        body = self._ask(lambda: ConfigOperation(self._client).get_config())
+        return bool(body.get("token_check_enabled", False))
+
+    def create_token(self) -> Token:
+        return self._token(lambda operation: operation.create_token(None))
+
+    def check_token(self, value: str) -> Token:
+        return self._token(lambda operation: operation.check_token(value))
+
+    def use_token(self, value: str) -> None:
+        self._client.set_token(value)
+
+    def account_list(self) -> Any:
+        from webull.core.request import ApiRequest
+
+        request = ApiRequest(Route.ACCOUNTS.path, version=SDK_API_VERSION,
+                             method=Route.ACCOUNTS.method, query_params={}, body_params=None)
+        request.set_endpoint(self._host)
+        return self._ask(lambda: self._client.get_response(request), whole=True)
+
+    def _token(self, call: Callable[[Any], Any]) -> Token:
+        from webull.core.http.initializer.token.token_operation import TokenOperation
+
+        body = self._ask(lambda: call(TokenOperation(self._client)))
+        value, status = body.get("token"), body.get("status")
+        if not isinstance(value, str) or not value or not isinstance(status, str):
+            raise CheckUnavailable("the token answer is incomplete")
+        return Token(value, status)
+
+    def _ask(self, call: Callable[[], Any], *, whole: bool = False) -> Any:
+        """One call. Whatever the SDK raises is told as one of two typed causes; its own text may
+        carry a masked token and is dropped."""
+        from webull.core.exception.exceptions import ServerException
+
+        status, body = None, None
+        try:
+            answer = call()
+            status, body = answer.status_code, parse_json(answer.content)
+        except ServerException as exc:
+            status = int(exc.get_http_status() or 0)
+        except Exception:  # noqa: BLE001, S110 - no usable answer: told below, outside its context
+            pass
+        silence_sdk_loggers()
+        if status in KEY_REFUSED_STATUSES:
+            raise KeyRefused("the broker refused the key")
+        if body is None or not (whole or isinstance(body, Mapping)):
+            raise CheckUnavailable("the broker gave no usable answer")
+        return body
+
+
 def _no_token_hook() -> None:
     return None
 
@@ -155,33 +254,11 @@ class SdkTransport:
         # another thread always iterates a complete tuple.
         self._known_accounts: tuple[str, ...] = (self._configured_account,)
 
-        silence_sdk_loggers()  # SDK modules attach handlers at import time
-        from webull.core.client import ApiClient
-        from webull.core.common.api_type import DEFAULT as API_TYPE_HTTP
+        client = _new_client(settings, app_key, app_secret)
+        client.set_token_dir(settings.token_dir)
+        self._client = client
         from webull.core.exception.exceptions import ClientException
 
-        silence_sdk_loggers()
-        client = ApiClient(
-            app_key,
-            app_secret,
-            settings.region_id,
-            port=settings.http_port,
-            connect_timeout=settings.connect_timeout_seconds,
-            timeout=settings.read_timeout_seconds,
-            auto_retry=False,  # never retry: one send per decision, and budget accounting
-            token_check_duration_seconds=settings.token_check_duration_seconds,
-            token_check_interval_seconds=settings.token_check_interval_seconds,
-        )
-        # Keep TradeClient/DataClient-style initialisers from attaching handlers (KD-4).
-        client._stream_logger_set = True
-        client._file_logger_set = True
-        client.set_logger(logging.getLogger(f"{SDK_LOGGER_PREFIX}.core.client"))
-        # Token and config calls made by the SDK itself resolve the endpoint by region.
-        client.add_endpoint(settings.region_id, self._host, API_TYPE_HTTP)
-        client.set_token_dir(settings.token_dir)
-        silence_sdk_loggers()
-        self._client = client
-        self._check_resolved_host()
         try:
             _init_token(client, on_token_pending)  # may wait for app confirmation
         except ClientException as exc:
@@ -193,15 +270,6 @@ class SdkTransport:
             raise AdapterConfigError(f"token initialisation failed ({type(exc).__name__})") \
                 from None
         silence_sdk_loggers()
-
-    def _check_resolved_host(self) -> None:
-        from webull.core.endpoint.resolver_endpoint_request import ResolveEndpointRequest
-
-        resolved = self._client._endpoint_resolver.resolve(
-            ResolveEndpointRequest(self._client.get_region_id())
-        )
-        if resolved not in self._allowed:
-            raise AdapterConfigError("SDK resolves to a host outside the allowlist")
 
     def is_own_account(self, account_id: str) -> bool:
         return account_id == self._account_id
