@@ -555,8 +555,8 @@ runs a full Sandbox day on the cloud bot.
 
 ## v6: Selling it (only if the owner still wants to after v5)
 
-- **F1** Check the "Tickr" trademark, buy the domain, add a license file (the repository is public
-  without one).
+- **F1** Check the "Tickr" trademark, buy the domain. The license file is in place (all rights
+  reserved).
 - **F4** Company, securities lawyer (tool, not advice), direct sale of the notarized Mac app by
   subscription (App Store rule 3.2.1(viii) blocks trading apps from individuals), closed beta.
 
