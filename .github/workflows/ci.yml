@@ -70,11 +70,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: model
-            tests: tests/model tests/ops
-          - part: others
-            tests: tests --ignore=tests/model --ignore=tests/ops --ignore=tests/auth
+        part: [model, others]
+    env:
+      model: tests/model tests/ops
+      others: tests --ignore=tests/model --ignore=tests/ops --ignore=tests/auth
     steps:
       - uses: actions/checkout@v7
       # uv installs exactly what uv.lock pins (ruff and pytest included), so a new release of a
@@ -90,7 +89,7 @@ jobs:
       # One pytest process per core (pytest-xdist): the suite's tests share no state.
       # --dist worksteal: an idle worker takes tests queued on a busy one, so the slow modules do
       # not end the run on one worker alone.
-      - run: uv run --no-sync pytest -q -n auto --dist worksteal ${{ matrix.tests }}
+      - run: uv run --no-sync pytest -q -n auto --dist worksteal ${{ env[matrix.part] }}
       # tickr-auth (src/tickr/auth) runs from its own environment: its WebAuthn verifier needs a
       # cryptography the Webull SDK refuses, so it is tested with exactly the hashed pins its
       # image installs (ops/auth/requirements-test.txt), outside the bot's environment.
