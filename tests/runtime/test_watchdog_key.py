@@ -116,6 +116,18 @@ def test_the_watchdog_ends_cleanly_on_another_key(cfg, config_path, handover, mo
         watchdog.KEY_MOVED, watchdog.UNCLEAN_END, watchdog.ALERT)]
 
 
+def test_the_watchdog_ends_cleanly_when_the_bot_moved_to_another_environment(
+        cfg, config_path, monkeypatch, capsys):
+    _started_with(monkeypatch, cfg, 0)
+    other = next(n for n, e in cfg.environments.items() if e.requires_owner_authorization)
+    path = cfg.root / cfg.run.data_dir / cfg.live.environment_file
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys,
+                                    on_sleep=lambda _now: path.write_text(other))
+    kinds = [x["record"] for x in lines]
+    assert kinds.count(watchdog.ENVIRONMENT_MOVED) == 1 and watchdog.ALERT not in kinds
+    assert not run_marker(cfg).exists()
+
+
 def _stopped(lines) -> list[str]:
     return [x["record"] for x in lines if x["record"] in (watchdog.KEY_MOVED, watchdog.ALERT)]
 

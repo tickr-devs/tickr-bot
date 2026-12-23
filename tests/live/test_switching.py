@@ -11,6 +11,7 @@ from decimal import Decimal
 import pytest
 
 from tickr import config
+from tickr.api.__main__ import follow_environment
 from tickr.config import GateResult
 from tickr.engine.core import Engine
 from tickr.live import authorize, control
@@ -224,6 +225,24 @@ def start(cfg, minutes):
     fences = [(r["name"], r["cause"]) for r in store.query("SELECT name, cause FROM fences")]
     store.close()
     return fences
+
+
+def test_the_api_ends_once_when_the_bot_moved(paper, repo):  # noqa: F811
+    class Ended:
+        waits = 0
+
+        def wait(self, seconds):
+            assert seconds == repo.live.follow_seconds
+            self.waits += 1
+            if self.waits == 2:
+                arm(paper.sender)
+                paper.step()
+                paper.step()
+            return False
+
+    ended, ends = Ended(), []
+    follow_environment(paper.engine.config, ended, lambda: ends.append(ended.waits))
+    assert ends == [2]
 
 
 def test_the_operators_pause_goes_along_to_the_other_environment_and_back(paper, live, repo):  # noqa: F811
