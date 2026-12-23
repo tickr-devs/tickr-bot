@@ -247,16 +247,26 @@ def test_a_broken_pipe_fails_the_relay_and_detaches_it(make):  # noqa: F811
     assert link.failed == relay.PIPE_CLOSED and stream.connected() is False
 
 
+class BlockedPipe:
+    """A pipe whose other side reads nothing until `held` is set; `entered`: a send waits in it."""
+
+    def __init__(self):
+        self.entered, self.held = threading.Event(), threading.Event()
+
+    def __call__(self, item):
+        self.entered.set()
+        self.held.wait(10)
+
+
 def test_a_stop_detaches_while_the_send_is_blocked(make):  # noqa: F811
     stream, *_ = bot_stream(make, [])
-    held = threading.Event()
-    link = FrameRelay(FAST, stream, lambda item: held.wait(10))
+    pipe = BlockedPipe()
+    link = FrameRelay(FAST, stream, pipe)
     link.start()
-    link.tell(("held", []))
-    until(lambda: not link._items)
+    until(pipe.entered.is_set)
     link.stop(0)
     assert stream.tap is None and link._thread.is_alive()
-    held.set()
+    pipe.held.set()
 
 
 def test_a_message_that_cannot_be_sent_fails_the_relay(make):  # noqa: F811
@@ -286,7 +296,8 @@ def test_a_mark_never_passes_a_frame_that_is_stamped_and_not_queued(make):  # no
         put(item, recv_ns, recv_mono)
 
     stream.router.put = held
-    server.idle = [lambda: server.incoming.append(slow), lambda: handed(link, sent)]
+    server.idle = [lambda: handed(link, sent), lambda: server.incoming.append(slow),
+                   lambda: handed(link, sent)]
     link.start()
     run(stream, stop, server)
     link.stop(5)
@@ -406,15 +417,14 @@ def test_rows_before_the_acknowledgment_are_left_to_the_backfill():
 def test_a_late_detach_leaves_the_next_tap_alone(make):  # noqa: F811
     """A stopped relay whose send was still blocked ends after its successor was attached."""
     stream, *_ = bot_stream(make, [])
-    held = threading.Event()
-    old = FrameRelay(FAST, stream, lambda item: held.wait(10))
+    pipe = BlockedPipe()
+    old = FrameRelay(FAST, stream, pipe)
     old.start()
-    old.tell(("held", []))
-    until(lambda: not old._items)
+    until(pipe.entered.is_set)
     old.stop(0)
     new, _, _, sent = pair(stream)
     new.start()
-    held.set()
+    pipe.held.set()
     old._thread.join(5)
     assert not old._thread.is_alive() and stream.tap is new
     new.tell(("other", 1))
