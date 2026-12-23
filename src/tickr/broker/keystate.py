@@ -25,9 +25,16 @@ import json
 import os
 import uuid
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 
-from tickr.api.contract import BrokerChangeKind, fsync_dir
+from tickr.api.contract import (
+    BrokerChangeKind,
+    ContractError,
+    format_time,
+    fsync_dir,
+    parse_time,
+)
 from tickr.config import ACCOUNT_DIGEST, CREDENTIAL_STATE_FORMAT, CREDENTIAL_STATE_KEYS
 from tickr.config import PLAIN_FOLDER as PLAIN_NAME
 
@@ -50,7 +57,10 @@ class Record:
     generation: int  # the active key; 0 = none
     issued: int  # the highest generation ever given out
     account_digest: str | None
+    key_last4: str | None  # the active key's last characters, for GET /broker
+    account_label: str | None  # its account with the number masked, for GET /broker
     pending: str | None  # the change under way
+    changing_since: str | None  # when that change began (wire time)
 
 
 class KeyState:
@@ -65,7 +75,7 @@ class KeyState:
         a file lost later is restored by a person, because its generation count is lost too."""
         if self._path.exists():
             raise KeyStateRefused("the key state already exists")
-        self._write(Record(None, 0, 0, None, None))
+        self._write(Record(None, 0, 0, None, None, None, None, None))
 
     def read(self) -> Record:
         try:
@@ -80,12 +90,13 @@ class KeyState:
         if record["environment"] != self._environment:
             raise KeyStateRefused("the key state is for another environment")
         found = Record(record["owner"], record["generation"], record["issued"],
-                       record["account_digest"], record["pending"])
+                       record["account_digest"], record["key_last4"], record["account_label"],
+                       record["pending"], record["changing_since"])
         if not _sound(found):
             raise KeyStateRefused("the key state is malformed")
         return found
 
-    def begin(self, change: str, seen: int | None) -> int:
+    def begin(self, change: str, seen: int | None, now: datetime) -> int:
         """Mark `change` pending; returns the generation given out for it, which a removal leaves
         unused. `seen`: the generation the owner saw; None = no key. A removal that waits for a
         flat account may be turned into one at once; nothing else replaces a pending change."""
@@ -97,23 +108,27 @@ class KeyState:
         if record.generation != (0 if seen is None else seen):
             raise KeyStateRefused("the active key changed since the owner looked")
         generation = record.issued + 1
-        self._write(replace(record, pending=change, issued=generation))
+        self._write(replace(record, pending=change, issued=generation,
+                            changing_since=format_time(now)))
         return generation
 
-    def install(self, owner: str, account_digest: str) -> int:
+    def install(self, owner: str, account_digest: str, key_last4: str,
+                account_label: str) -> int:
         """Name the pending key's owner and account; returns the generation `begin` gave it."""
         record = self._pending()
         self._write(replace(record, owner=owner, account_digest=account_digest,
+                            key_last4=key_last4, account_label=account_label,
                             generation=record.issued))
         return record.issued
 
     def clear(self) -> None:
         """No key is connected any more."""
-        self._write(replace(self._pending(), owner=None, account_digest=None, generation=0))
+        self._write(replace(self._pending(), owner=None, account_digest=None, key_last4=None,
+                            account_label=None, generation=0))
 
     def settle(self) -> None:
         """The change is over and the file's key is the one in use."""
-        self._write(replace(self._pending(), pending=None))
+        self._write(replace(self._pending(), pending=None, changing_since=None))
 
     def _pending(self) -> Record:
         record = self.read()
@@ -150,8 +165,21 @@ def _sound(record: Record) -> bool:
     if record.pending is not None and not (isinstance(record.pending, str)
                                            and PLAIN_NAME.fullmatch(record.pending)):
         return False
+    if (record.pending is None) != (record.changing_since is None) \
+            or not (record.changing_since is None or _is_time(record.changing_since)):
+        return False
+    shown = (record.key_last4, record.account_label)
     if record.generation == 0:
-        return record.owner is None and record.account_digest is None
+        return (record.owner, record.account_digest, *shown) == (None, None, None, None)
+    if not all(isinstance(text, str) and text for text in shown):
+        return False
     return (isinstance(record.owner, str) and bool(record.owner)
             and isinstance(record.account_digest, str)
             and ACCOUNT_DIGEST.fullmatch(record.account_digest) is not None)
+
+
+def _is_time(value: object) -> bool:
+    try:
+        return isinstance(value, str) and parse_time(value) is not None
+    except ContractError:
+        return False

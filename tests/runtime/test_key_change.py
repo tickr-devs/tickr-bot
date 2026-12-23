@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
@@ -27,6 +27,8 @@ from .test_account_choice import CFG, Bot
 NAME = CFG.environment_name
 FRESH = timedelta(seconds=30)
 STATE = "keys.json"
+SINCE = datetime(2026, 11, 13, 15, 0, tzinfo=UTC)
+SHOWN = ("8K2Q", "••••4821")
 
 
 @pytest.fixture
@@ -88,19 +90,19 @@ def test_a_start_without_a_generation_reports_none(bot, folder, tmp_path, monkey
 def test_flat_counts_only_a_broker_read_made_after_the_change_was_seen(change, folder, bot,
                                                                        state):
     assert bot.engine.reconcile()  # flat, but read while entries were open
-    number = state.begin("connect", None)
+    number = state.begin("connect", None, SINCE)
     first = _report(change, folder, bot)
     assert (first.issued, first.flat) == (number, False)
     assert not _report(change, folder, bot).flat  # still the same read
     assert bot.engine.reconcile()
     assert _report(change, folder, bot).flat
     state.settle()
-    state.begin("connect", None)  # another change starts over
+    state.begin("connect", None, SINCE)  # another change starts over
     assert not _report(change, folder, bot).flat
 
 
 def test_anything_at_the_broker_is_not_flat(change, folder, bot, state, monkeypatch):
-    state.begin("connect", None)
+    state.begin("connect", None, SINCE)
     change.step()
     bot.broker.add_foreign_position("AAA", D(5), D("3.10"))  # in no record of ours
     bot.engine.reconcile()
@@ -115,7 +117,7 @@ def test_anything_at_the_broker_is_not_flat(change, folder, bot, state, monkeypa
 
 
 def test_a_lost_key_state_never_makes_a_report_flat(change, folder, bot, state, tmp_path):
-    state.begin("connect", None)
+    state.begin("connect", None, SINCE)
     change.step()
     assert bot.engine.reconcile()
     (tmp_path / CFG.run.data_dir / STATE).write_text("{")
@@ -164,8 +166,8 @@ def _commit(state, generation, bot):
     """The worker hands over and commits keys until this generation."""
     _hand(bot, generation)
     while state.read().generation < generation:
-        state.begin("connect", state.read().generation or None)
-        state.install("1", "a" * 64)
+        state.begin("connect", state.read().generation or None, SINCE)
+        state.install("1", "a" * 64, *SHOWN)
         if state.read().generation < generation:
             state.settle()
 
@@ -224,7 +226,7 @@ def test_a_start_with_a_key_that_was_never_committed_gets_the_committed_one(bot,
                                                                            monkeypatch):
     _commit(state, 2, bot)
     state.settle()
-    number = state.begin("replace", 2)
+    number = state.begin("replace", 2, SINCE)
     _hand(bot, number)  # the worker stops here, before it names the new key
     monkeypatch.setenv(CFG.environment.generation_variable, str(number))
     early = KeyChange(bot.engine, folder, lambda: True, lambda: bot.now)
@@ -260,7 +262,7 @@ def test_a_restart_that_could_not_be_asked_for_is_asked_for_again(running, bot, 
 
 def test_the_bot_ends_when_its_key_is_taken_out(running, bot, state, tmp_path):
     state.settle()
-    state.begin("remove_when_flat", 2)
+    state.begin("remove_when_flat", 2, SINCE)
     assert not running.step()  # still the bot's to sell with
     state.clear()
     assert running.step() and _requests(bot) is None

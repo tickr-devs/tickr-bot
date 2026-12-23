@@ -881,7 +881,8 @@ def _with_state(cfg: config.Config) -> config.Config:
 def _write(cfg: config.Config, **overrides: object) -> None:
     record: dict[str, object] = {"format": 1, "environment": cfg.environment_name, "owner": "1",
                                  "generation": 3, "issued": 4, "account_digest": DIGEST,
-                                 "pending": None}
+                                 "key_last4": "8K2Q", "account_label": "••••4821",
+                                 "pending": None, "changing_since": None}
     record.update(overrides)
     path = cfg.root / cfg.run.data_dir / STATE
     path.parent.mkdir(parents=True, exist_ok=True)

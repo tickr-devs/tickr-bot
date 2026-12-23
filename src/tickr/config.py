@@ -1778,7 +1778,8 @@ def trading_gate(config: Config, *, protective: bool = False) -> GateResult:
 
 CREDENTIAL_STATE_FORMAT = 1  # layout version of the credentials worker's state file
 CREDENTIAL_STATE_KEYS = frozenset({"format", "environment", "owner", "generation",
-                                   "issued", "account_digest", "pending"})
+                                   "issued", "account_digest", "key_last4", "account_label",
+                                   "pending", "changing_since"})
 ACCOUNT_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # HMAC-SHA256, hex (broker/enrollment.py)
 
 

@@ -10,9 +10,8 @@ the running environment's reads succeed. Never a key, a secret or an account id.
 - Another environment's key is only known to be set: `checking`, never checked.
 - An environment without all of its credential variables is disconnected (`active` null).
 - `live_ready` also needs the traded account in the latest list, and no chosen account missing.
-- With a `credential_state_file` (keys entered on the site) nothing is written and an earlier
-  file is removed: such a key's generation and pending change are not shown yet, and this
-  document would call it an env-file key.
+- `generation` is the one the bot was started with, 0 for a key of the env file. The change under
+  way and a key no bot runs are the key state's to tell; the API adds them (api/brokerview.py).
 
 A display file: nothing decides on it, and a failed write never ends the loop.
 """
@@ -26,11 +25,10 @@ from tickr.api import contract as api
 from tickr.config import trading_gate
 from tickr.engine.core import Engine
 from tickr.runtime.account import AccountReads
+from tickr.runtime.key_change import running_generation
 
 # Journal row: one per stretch of failed broker file writes.
 BROKER_WRITE_FAILED = "broker-write-failed"
-# In front of the last four characters of an account number; alone while the number is unknown.
-MASK = "\u2022\u2022\u2022\u2022"
 ENV_FILE_GENERATION = 0  # a key from the env file: none was ever activated from the site
 
 
@@ -47,19 +45,22 @@ class BrokerKeys:
         self._path = path
         self._endings = endings
         self._chosen_missing = chosen_missing  # the operator's chosen account is not listed
-        self._entered = any(e.credential_state_file for e in engine.config.environments.values())
+        self._generation = (running_generation(self._config)
+                            if self._config.environment.credential_state_file
+                            else ENV_FILE_GENERATION)
         self._written: api.BrokerV1 | None = None
         self._failing = False
 
     def _active(self, name: str, last4: str) -> api.BrokerKeyV1:
         checking = api.BrokerKeyState.CHECKING
         if name != self._config.environment_name or self._reads is None:
-            return api.BrokerKeyV1(last4, MASK, ENV_FILE_GENERATION, None, checking, None)
+            return api.BrokerKeyV1(last4, api.ACCOUNT_MASK, ENV_FILE_GENERATION, None, checking,
+                                   None)
         snapshot = self._reads.snapshot()
         number = next((a.number_last4 for a in snapshot.accounts or () if a.in_use), None)
         working = snapshot.accounts_read_at is not None and not snapshot.accounts_failing
         return api.BrokerKeyV1(
-            last4, MASK + (number or ""), ENV_FILE_GENERATION, snapshot.accounts_read_at,
+            last4, api.ACCOUNT_MASK + (number or ""), self._generation, snapshot.accounts_read_at,
             api.BrokerKeyState.WORKING if working else checking, None)
 
     def account_chosen(self) -> bool:
@@ -86,14 +87,11 @@ class BrokerKeys:
         `checked_at`)."""
         if self._path is None or self._endings is None:
             return
-        document = None if self._entered else self.document(self._endings)
-        if document is not None and document == self._written:
+        document = self.document(self._endings)
+        if document == self._written:
             return
         try:
-            if document is None:
-                self._path.unlink(missing_ok=True)
-            else:
-                api.write_broker(self._path, document)
+            api.write_broker(self._path, document)
         except OSError as exc:
             if not self._failing:
                 with self._engine.store.transaction():

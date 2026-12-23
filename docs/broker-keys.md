@@ -129,14 +129,17 @@ Webull renewed later is kept and a token of an older key is not.
 ## The key state
 
 `credential_state_file` says which key is active; `config.credential_state` reads it before every
-entry and `broker/keystate.py` is what writes it. No key and no account id is in it.
+entry and `broker/keystate.py` is what writes it. Of the key and the account it holds only what
+may be shown.
 
 | Field | Meaning |
 |---|---|
 | `generation` | The active key's number; 0 when none is connected. The bot trades only if it was started with the same number. |
 | `issued` | The highest number ever given out. Every change takes a new one when it starts, so the number of a removed key or of a failed change is never used again. |
 | `owner`, `account_digest` | Who entered the key and which account it is for; null without a key. |
+| `key_last4`, `account_label` | What `GET /broker` shows of the key: its last characters and the masked account; null without a key. |
 | `pending` | The change under way. While it is set, no entry is sent. |
+| `changing_since` | When that change began; null without one. |
 
 While entries are closed, sells, stop moves and cancels still pass on the key the bot was started
 with (`trading_gate(protective=True)`), so an open position keeps its stop and its exit. That ends
@@ -172,6 +175,5 @@ refuses folders that differ from this table (`keys-folder-unsafe`).
 
 ## Not yet done
 
-The server's side in tickr-infra, the API's relay on the page's live socket, pending changes in
-`GET /broker`, and the page itself. Before any of it is switched on, the whole path gets a security
-review of its own.
+The server's side in tickr-infra, the API's relay on the page's live socket, and the page itself.
+Before any of it is switched on, the whole path gets a security review of its own.
