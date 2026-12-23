@@ -294,6 +294,7 @@ class ApiSettings:
     broker_accounts_path: Path  # the bot's broker-accounts-v1 file, GET /broker-accounts
     broker_path: Path  # the bot's broker-v1 file, GET /broker
     key_states: dict[str, Path]  # key state files, of environments with keys from the site
+    real_money: frozenset[str]  # environments that trade real money
     account_stale_seconds: Decimal
     quotes_path: Path  # the bot's quotes-v1 file, served at GET /quotes
     # the watchdog's Live Activity state file, served at GET /live-activity
@@ -524,6 +525,8 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         broker_path=data / api.broker_file,
         key_states={name: Path(env.credential_state_file)
                     for name, env in cfg.environments.items() if env.credential_state_file},
+        real_money=frozenset(name for name, env in cfg.environments.items()
+                             if env.requires_owner_authorization),
         account_stale_seconds=api.account_stale_seconds,
         quotes_path=data / api.quotes_file,
         live_activity_path=data / cfg.live_activity.state_file,
@@ -972,10 +975,17 @@ class ApiServer(ThreadingHTTPServer):
 
     def broker(self) -> contract.BrokerV1 | ErrorV1:
         """The bot's broker-v1 file with the keys entered on the site (api/brokerview.py); an
-        `unavailable` error when the file or a key state is missing or invalid."""
+        `unavailable` error when the file or a key state is invalid, or the file is missing and
+        no environment has keys from the site."""
+        states = self.settings.key_states
         try:
-            return brokerview.with_entered_keys(contract.read_broker(self.settings.broker_path),
-                                                self.settings.key_states)
+            try:
+                written = contract.read_broker(self.settings.broker_path)
+            except FileNotFoundError:
+                if not states:
+                    raise
+                return brokerview.without_bot(states, self.settings.real_money)
+            return brokerview.with_entered_keys(written, states)
         except KeyStateRefused as refused:
             return ErrorV1("unavailable", refused.cause)
         except FileNotFoundError:

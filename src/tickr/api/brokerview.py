@@ -11,7 +11,7 @@ older picture.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -26,6 +26,17 @@ from tickr.api.contract import (
     parse_time,
 )
 from tickr.broker.keystate import KeyState, KeyStateRefused, Record
+
+
+def without_bot(states: Mapping[str, Path], real_money: Collection[str]) -> BrokerV1:
+    """The rows of the environments in `states` where no bot wrote its file yet: it cannot start
+    before the first key is connected. What an env file holds only a bot knows, so other
+    environments have no row. Raises KeyStateRefused."""
+    rows = []
+    for name in states:
+        off = False if name in real_money else None
+        rows.append(BrokerEnvironmentV1(name, name in real_money, None, None, off, off))
+    return with_entered_keys(BrokerV1(tuple(rows)), states)
 
 
 def with_entered_keys(written: BrokerV1, states: Mapping[str, Path]) -> BrokerV1:
@@ -56,7 +67,8 @@ def _active(shown: BrokerKeyV1 | None, record: Record, runs: bool) -> BrokerKeyV
     if record.generation == 0:
         return None
     if runs and shown is not None:
-        return replace(shown, account_digest=record.account_digest)
+        return replace(shown, account_label=record.account_label or "",
+                       account_digest=record.account_digest)
     if record.pending == BrokerChangeKind.REPLACE and record.generation == record.issued:
         # The committed key is the new one. What still protects positions is the key the bot was
         # started with, if that one was entered here too.

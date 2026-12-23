@@ -10,14 +10,14 @@ import pytest
 
 from tickr.api import brokerview, contract
 from tickr.api.contract import BrokerChangeKind, BrokerChangeState, BrokerKeyState
-from tickr.broker.keystate import KeyState
+from tickr.broker.keystate import KeyState, KeyStateRefused
 
 from .test_server import api as api  # noqa: F401 - fixtures used below
 from .test_server import doc, request
 from .test_server import settings as settings  # noqa: F401
 
 T0 = datetime(2026, 11, 13, 15, 0, tzinfo=UTC)
-FIRST, SECOND = ("8K2Q", "Margin · •••• 4821"), ("7Z1A", "Margin · •••• 9034")
+FIRST, SECOND = ("8K2Q", "••••4821"), ("7Z1A", "••••9034")
 DIGEST = "ab" * 32
 KIND, STATE = BrokerChangeKind, BrokerChangeState
 LIVE = contract.BrokerEnvironmentV1("live", True, None, None, False, False)
@@ -33,7 +33,7 @@ def state(tmp_path):
 
 def _running(generation, key=FIRST):
     """The bot's own row once it reads with the key of `generation`."""
-    active = contract.BrokerKeyV1(key[0], "••••" + key[1][-4:], generation, T0,
+    active = contract.BrokerKeyV1(*key, generation, T0,
                                   BrokerKeyState.WORKING, None)
     return replace(LIVE, active=active, live_ready=True, live_on=True)
 
@@ -96,6 +96,20 @@ def test_a_key_no_bot_runs_is_shown_from_the_key_state(state):
     assert (shown.change, shown.live_ready, shown.live_on) == (None, False, False)
 
 
+def test_the_masked_account_is_the_same_before_and_after_the_bot_runs_the_key(state):
+    _connect(state)
+    waiting, bare = _shown(state, _running(0)), _running(1, (FIRST[0], "••••"))
+    started = _shown(state, bare)  # its first account read is still to come
+    assert waiting.change.account_label == started.change.account_label \
+        == started.active.account_label == "••••4821"
+
+
+def test_a_change_with_an_unknown_name_is_refused(state):
+    state.begin("connect", None, T0)
+    with pytest.raises(KeyStateRefused, match="unknown change"):
+        _shown(state)
+
+
 def test_a_removal_waits_for_a_flat_account_then_leaves_nothing(state):
     _connect(state)
     state.settle()
@@ -125,3 +139,17 @@ def test_the_route_serves_it_and_refuses_a_damaged_state(api, settings, state): 
     assert (resp.status, doc(payload)["cause"]) == (503, "the key state is unreadable")
     state._path.unlink()
     assert request(server, "GET", "/broker")[0].status == 503
+
+
+def test_a_first_key_is_shown_before_any_bot_wrote_its_file(api, settings, state):  # noqa: F811
+    server, _ = api
+    server.settings = replace(settings, key_states={"live": state._path},
+                              real_money=frozenset({"live"}))
+    assert not settings.broker_path.exists()
+    _connect(state)
+    resp, payload = request(server, "GET", "/broker")
+    assert resp.status == 200
+    (row,) = doc(payload)["environments"]
+    assert (row["environment"], row["real_money"], row["active"], row["live_ready"],
+            row["live_on"]) == ("live", True, None, False, False)
+    assert (row["change"]["state"], row["change"]["key_last4"]) == ("restart_pending", "8K2Q")

@@ -14,7 +14,7 @@ from tickr.broker.webull import app_key_endings
 from tickr.config import GateResult
 from tickr.data.base import FakeMarketData
 from tickr.runtime import broker_keys, service
-from tickr.runtime.broker_keys import MASK, BrokerKeys
+from tickr.runtime.broker_keys import BrokerKeys
 
 from .test_account_choice import CFG, IN_USE, MONDAY_11, Bot, Chooser
 from .test_service import copy_config
@@ -41,11 +41,11 @@ def test_the_running_key_works_while_the_account_list_reads_succeed(tmp_path):
     keys = _keys(bot, tmp_path, {LOADED: "8K2Q", OTHER: None})
     first = _row(keys, tmp_path, LOADED)
     assert (first.active.state, first.active.account_label, first.active.checked_at) == (
-        CHECKING, MASK, None)
+        CHECKING, api.ACCOUNT_MASK, None)
     bot.reads.read_once()
     row = _row(keys, tmp_path, LOADED)
     assert (row.active.key_last4, row.active.state, row.active.account_label) == (
-        "8K2Q", WORKING, f"{MASK}4821")
+        "8K2Q", WORKING, f"{api.ACCOUNT_MASK}4821")
     assert (row.active.checked_at, row.active.generation) == (bot.now, 0)
     assert (row.real_money, row.live_ready, row.live_on, row.change) == (False, None, None, None)
     bot.broker.list_fails = True
@@ -59,7 +59,7 @@ def test_another_environments_key_is_shown_unchecked_or_disconnected(tmp_path):
     bot.reads.read_once()
     held = _row(_keys(bot, tmp_path, {LOADED: "8K2Q", OTHER: "M3V9"}), tmp_path, OTHER)
     assert (held.active.key_last4, held.active.state, held.active.account_label) == (
-        "M3V9", CHECKING, MASK)
+        "M3V9", CHECKING, api.ACCOUNT_MASK)
     assert (held.real_money, held.live_ready, held.live_on) == (True, False, False)
     none = _row(_keys(bot, tmp_path, {LOADED: "8K2Q", OTHER: None}), tmp_path, OTHER)
     assert (none.active, none.live_ready, none.live_on) == (None, False, False)
@@ -89,7 +89,8 @@ def test_live_is_not_ready_without_the_traded_account_in_the_list(tmp_path):
     broker.account_choices = lambda: others
     bot.reads.read_once()
     row = _row(_keys(bot, tmp_path, {LOADED: "8K2Q"}), tmp_path, LOADED)
-    assert (row.active.state, row.active.account_label, row.live_ready) == (WORKING, MASK, False)
+    assert (row.active.state, row.active.account_label, row.live_ready) == (
+        WORKING, api.ACCOUNT_MASK, False)
 
 
 def test_live_is_not_ready_while_the_chosen_account_is_missing(tmp_path):

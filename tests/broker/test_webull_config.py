@@ -90,7 +90,7 @@ def broker_during_a_key_change(tmp_path, monkeypatch, pending: str):
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps({"format": 1, "environment": name, "owner": "1", "generation": 3,
                                  "issued": 4, "account_digest": "ab" * 32, "key_last4": "8K2Q",
-                                 "account_label": "Margin · •••• 4821", "pending": pending,
+                                 "account_label": "••••4821", "pending": pending,
                                  "changing_since": None}),
                      "utf-8")
     monkeypatch.setenv(env.generation_variable, "3")

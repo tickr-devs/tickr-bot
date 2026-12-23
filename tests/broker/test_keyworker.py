@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from tickr.api import signin
 from tickr.api.brokergrant import BrokerGrantRefused, Rules
+from tickr.api.contract import parse_time
 from tickr.broker import keyentry
 from tickr.broker.enrollment import (
     AttemptBook,
@@ -152,6 +153,8 @@ def test_a_first_key_is_stored_then_committed_and_waits_for_the_bot(worker, desk
     assert store.kept == {1: (PAIR["app_key"], "ACC-0001-4821", "TOKEN-1")}
     record = state.read()
     assert (record.owner, record.generation, record.pending) == ("1", 1, "replace")
+    assert (record.key_last4, record.account_label) == (PAIR["app_key"][-4:], "••••4821")
+    assert parse_time(record.changing_since) == NOW
 
 
 def test_a_new_key_leaves_the_old_generation_in_the_store(worker, desk, state, store):

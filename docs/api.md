@@ -2800,7 +2800,8 @@ apps can be built against them.
   key state says (`api/brokerview.py`), so the row is right while no bot runs too: the connected
   key (`checking` until a bot has read with it), the change under way and the digest. A first key
   is a `replace` with no `active`. During a replacement `active` stays the key the bot still runs
-  until it runs the new one; `live_ready` and `live_on` are false until a change is over. An
+  until it runs the new one; `live_ready` and `live_on` are false until a change is over. Before
+  any bot wrote its file only the environments with a `credential_state_file` have a row. An
   unreadable key state is `503`. The running
   environment's key is `working` while the reads of its account list succeed (`checked_at` the
   latest), `checking` before the first or while they fail; a key refused at the start stops the

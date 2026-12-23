@@ -28,7 +28,7 @@ NAME = CFG.environment_name
 FRESH = timedelta(seconds=30)
 STATE = "keys.json"
 SINCE = datetime(2026, 11, 13, 15, 0, tzinfo=UTC)
-SHOWN = ("8K2Q", "Margin · •••• 4821")
+SHOWN = ("8K2Q", "••••4821")
 
 
 @pytest.fixture

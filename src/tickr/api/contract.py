@@ -1021,6 +1021,10 @@ class BrokerChangeState(StrEnum):
     REFUSED = "refused"  # the change failed; the active key is unchanged; `cause` says why
 
 
+# In front of the last characters of an account number; alone while the number is unknown.
+ACCOUNT_MASK = "\u2022\u2022\u2022\u2022"
+
+
 @dataclass(frozen=True)
 class BrokerKeyV1:
     """A broker key as clients may see it: never the key, the secret or the full account id.

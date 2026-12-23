@@ -30,6 +30,8 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Protocol
 
+from tickr.api.contract import ACCOUNT_MASK
+
 
 class EnrollmentConfigError(Exception):
     """A duration, size or key given to the book is not usable."""
@@ -143,7 +145,7 @@ class Activation:
     attempt_id: str
     candidate_digest: str
     account_digest: str
-    account_label: str  # masked, as the choice showed it
+    account_label: str  # the masked number, as GET /broker shows it ("••••4821")
     expected_generation: int | None  # the active generation the owner replaced; None = first key
     candidate: Candidate = field(repr=False)
     account_id: str = field(repr=False)
@@ -196,7 +198,7 @@ def masked_label(account: BrokerAccount, shown: int) -> str:
     or nothing."""
     if not 0 < shown < len(account.number):
         raise EnrollmentRefused("the account number is too short to show masked")
-    return f"{account.label} · •••• {account.number[-shown:]}"
+    return f"{account.label} · {ACCOUNT_MASK} {account.number[-shown:]}"
 
 
 class AttemptBook:
@@ -292,7 +294,8 @@ class AttemptBook:
         candidate = attempt.candidate
         if candidate is None:  # cannot happen: a VALID attempt keeps its candidate
             raise EnrollmentRefused("the attempt has no key any more")
-        token, label = self._validator(attempt).token(), attempt.labels[handle]
+        token = self._validator(attempt).token()
+        label = ACCOUNT_MASK + account.number[-self._shown:]
         self._finish(attempt, AttemptState.SELECTED, None)
         return Activation(owner, environment, attempt_id, candidate.digest,
                           account_digest(self._digest_key, owner, environment, account.account_id),
