@@ -38,7 +38,7 @@ from decimal import Decimal
 from typing import Any
 
 from tickr.config import Config
-from tickr.model.bundle import ENTRY_BUNDLE, EXIT_BUNDLE, bundle_folder, read_bundle
+from tickr.model.bundle import ENTRY_BUNDLE, EXIT_BUNDLE, Bundle, bundle_folder, read_bundle
 from tickr.model.errors import ModelRefused
 from tickr.model.rules import entry_rules, exit_rules
 from tickr.settings_schema import PLATFORM, RECORDS
@@ -106,6 +106,11 @@ def model_part(config: Config) -> dict[str, Any]:
         raise SettingsVersionRefused("model_bundle", str(exc)) from exc
     except OSError as exc:  # an unreadable folder or file: refused like a bundle that fails
         raise SettingsVersionRefused("model_bundle", f"{type(exc).__name__}: {exc}") from exc
+    return bundles_part(entry, exits)
+
+
+def bundles_part(entry: Bundle, exits: Bundle) -> dict[str, Any]:
+    """What names the two verified bundles, their rules included."""
     return {key: {"bundle": bundle.identity, "manifest_sha256": bundle.manifest_sha256}
             for key, bundle in ((ENTRY_BUNDLE, entry), (EXIT_BUNDLE, exits))}
 

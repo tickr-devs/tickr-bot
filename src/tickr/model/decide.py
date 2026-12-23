@@ -102,6 +102,11 @@ class ModelDecider:
     def _usable(quote: Quote | None) -> bool:
         return quote is not None and Decimal(0) < quote.bid <= quote.ask
 
+    def set_aside(self, symbol: str, verdict: Verdict, cause: str) -> Decision:
+        """No decision by this version's rules: `verdict` with the cause (HOLD or IGNORE)."""
+        return self._decision(symbol, verdict, [
+            Check("model_version", None, "the same", None, False, cause)])
+
     def _held(self, score: Score, quote: Quote | None, position: PositionView,
               held_minutes: int | None) -> Decision:
         """The first exit that is due: the version's profit target, its longest hold, its head."""

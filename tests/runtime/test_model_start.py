@@ -3,10 +3,12 @@ without entries and says why (runtime.model_start)."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
 import signal
+from decimal import Decimal as D
 
 import pytest
 
@@ -15,13 +17,17 @@ from tickr import cli, config
 from tickr.api import contract as api
 from tickr.broker.fake import FakeBroker
 from tickr.data.base import FakeMarketData
+from tickr.engine.core import Engine
 from tickr.model import bundle, features
 from tickr.model.decide import STRATEGY
+from tickr.model.errors import ModelRefused
 from tickr.model.stream import SharedStream
 from tickr.runtime import service
 from tickr.runtime.alerts import AlertKind
+from tickr.runtime.market import StreamInbox
 from tickr.runtime.massive_feed import IdleFeed
 from tickr.runtime.model_evaluation import SCORES_FAILED
+from tickr.runtime.model_start import model_evaluator
 from tickr.runtime.watch import ALERT
 from tickr.store import Store
 
@@ -153,4 +159,43 @@ def test_exits_evaluated_with_another_entry_version_leave_the_bot_without_entrie
     store, _ = run(bot_toml)
     (row,) = store.journal(service.STRATEGY_NOT_LOADED)
     assert "bundles_not_a_pair" in row.body["cause"]
+    store.close()
+
+
+def test_a_run_decides_by_the_bundles_it_started_with(tmp_path):
+    """New files under the same names give no decider until a restart, and a restart then takes the
+    trades of the run before for another version's."""
+    cfg = config.load(switch_on(tmp_path))
+    cfg = dataclasses.replace(cfg, risk=dataclasses.replace(cfg.risk, max_open_positions=2))
+    write_bundle(tmp_path, "entry", "enthit", decision=ENTRY)
+    write_bundle(tmp_path, "exit", "exdn", decision=EXIT)
+    store = Store.open(tmp_path / "db.sqlite3", busy_timeout_seconds=0)
+    engine = Engine(store, FakeBroker(), cfg, "start0001", lambda: config.GateResult(True, "t"))
+    engine.recover()
+
+    def start():
+        return model_evaluator(cfg, engine, StreamInbox(), None, Feed().stream,
+                               last_broker_read_at=lambda: None, now=lambda: MONDAY_11,
+                               alert=lambda text: None)[0]
+
+    first = start()
+    assert first._make().exits.level == D("0.2")
+    engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1),
+                      settings_version=first.desk.settings_version)
+    assert first.versions.others() == {} == start().versions.others()
+    manifest = bundle.bundle_folder(cfg, bundle.EXIT_BUNDLE) / bundle.MANIFEST
+    manifest.write_text(manifest.read_text().replace('"level": "0.2"', '"level": "0.3"'))
+    with pytest.raises(ModelRefused, match="bundles_changed"):
+        first._make()
+    # a protection adopted now: the desk's new version names the bundles that still decide
+    tight = dataclasses.replace(cfg, risk=dataclasses.replace(
+        cfg.risk, planned_loss_usd=cfg.risk.planned_loss_usd - 1))
+    adopted = first.desk.versions(tight)
+    assert adopted.value != first.desk.settings_version
+    store.record_settings_version(adopted.value, adopted.contents)
+    engine.open_trade("DEF", D(2), D(10), D("9.80"), D(1), settings_version=adopted.value)
+    assert first.versions.others() == {}
+    again = start()
+    assert again._make().exits.level == D("0.3")
+    assert again.versions.others() == dict.fromkeys(("ABC", "DEF"), "model_version_changed")
     store.close()

@@ -3,6 +3,7 @@ crossing a day, held positions first, and scores that come too late send nothing
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal as D
@@ -15,8 +16,9 @@ from funded import FUNDS
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
-from tickr.engine.core import Engine
+from tickr.engine.core import Engine, Leg
 from tickr.model.decide import STRATEGY, ModelDecider, Score
+from tickr.model.errors import ModelRefused
 from tickr.model.rules import EntryRules, ExitRules
 from tickr.observers.log import DecisionLog
 from tickr.research.records import Admission, load_records
@@ -29,9 +31,11 @@ from tickr.runtime.model_evaluation import (
     MODEL_MINUTE,
     SCORES_FAILED,
     SCORES_LATE,
+    VERSION_HELD,
     ModelEvaluator,
     ScoredMinute,
 )
+from tickr.runtime.model_versions import ModelVersions
 from tickr.store import Store
 from tickr.strategy.base import Verdict
 from tickr.types import Quote
@@ -46,6 +50,14 @@ CALENDAR = SessionCalendar.load((ROOT / CFG.session.calendar_file).parent)
 NOW = datetime(2026, 11, 16, 10, 35, 20, tzinfo=NEW_YORK)
 BAR = NOW.replace(minute=34, second=0)
 M1 = timedelta(minutes=1)
+RUNNING = "running"  # the settings version of the run
+
+
+def record_version(store, version, bundle="e", platform="1"):
+    """A settings version as `settings_version.compute` writes it, of the entry bundle `bundle`."""
+    store.record_settings_version(version, json.dumps(
+        {"model": {"bundle": {"bundle": bundle, "manifest_sha256": "aa"}},
+         "platform": {"x": platform}}))
 
 
 class Scores:
@@ -89,11 +101,14 @@ class Rig:
         self.dir = tmp_path / "decisions"
         self.alerts: list[str] = []
         self.scores, self.market, self.inbox = Scores(), Market(), StreamInbox()
-        desk = EntryDesk(self.engine, cfg, calendar=CALENDAR,
+        record_version(self.store, RUNNING)
+        desk = EntryDesk(self.engine, cfg, calendar=CALENDAR, settings_version=RUNNING,
                          last_broker_read_at=lambda: self.now, log=DecisionLog(self.dir))
+        self.make = lambda: ModelDecider(entry, exits, "e+x")
         self.evaluator = ModelEvaluator(
             self.engine, cfg, scores=self.scores,
-            decider=lambda: ModelDecider(entry, exits, "e+x"), desk=desk, inbox=self.inbox,
+            decider=lambda: self.make(),
+            versions=ModelVersions.of(self.store, RUNNING), desk=desk, inbox=self.inbox,
             calendar=CALENDAR, now=lambda: self.now, alert=self.alerts.append)
 
     def minute(self, bar_start=BAR, **scores):
@@ -224,6 +239,85 @@ def test_an_old_quote_reaches_no_profit_target(tmp_path):
         rig.inbox.on_quote(Quote("AAA", D("10.20"), D("10.21"), D(1), D(1), at, at))
         rig.tick()
         assert rig.engine.trades()[0].exit_requested == sold
+
+
+@pytest.mark.parametrize("version, cause", [
+    ("other", "model_version_changed"), (None, "model_version_unknown"),
+    ("not-kept", "model_version_unknown")])
+def test_a_trade_of_another_version_gets_no_exit_and_stops_new_entries_until_it_is_closed(
+        tmp_path, version, cause):
+    rig = Rig(tmp_path, exits=replace(EXITS, max_minutes=1))
+    if version == "other":
+        record_version(rig.store, version, bundle="e0")
+    old = rig.engine.open_trade("OLD", D(5), D("10.00"), D("9.00"), D(5),
+                                settings_version=version)
+    rig.fill(rig.engine.trade(old))
+    rig.minute(OLD=(0.0, 0.9), AAA=(0.9, 0.0))
+    rig.tick()
+    rig.tick()
+    (trade,) = rig.engine.trades()
+    assert trade.symbol == "OLD" and trade.exit_requested is None
+    held, crossed = (r.decision for r in rig.records())
+    assert (held.verdict, held.decisive.note) == (Verdict.HOLD, cause)
+    assert (crossed.verdict, crossed.decisive.note) == (Verdict.IGNORE,
+                                                        "other_model_version_open")
+    assert [r.body for r in rig.store.journal(VERSION_HELD)] == [{"trades": {"OLD": cause}}]
+    said = {"model_version_changed": "OLD (opened by another version or a strategy)",
+            "model_version_unknown": "OLD (no version recorded, as for a manual trade)"}
+    assert len(rig.alerts) == 1 and said[cause] in rig.alerts[0]
+    rig.engine.request_exit(old, "flatten")  # the platform's own exit goes on
+    rig.step()
+    sale = next(o for o in rig.engine.orders(old) if o.leg is Leg.EXIT)
+    rig.broker.fill(sale.client_order_id, D(5), D(10))
+    rig.step()
+    assert rig.engine.trades() == []
+    rig.now += M1
+    rig.minute(BAR + M1, AAA=(0.9, 0.0), BBB=(0.9, 0.0))
+    rig.tick()
+    assert [t.symbol for t in rig.engine.trades()] == ["BBB"]  # AAA's crossing is spent
+    assert rig.store.journal(VERSION_HELD)[-1].body == {"trades": {}} and len(rig.alerts) == 1
+
+
+def test_an_entry_of_another_version_that_may_still_fill_stops_new_entries(tmp_path):
+    rig = Rig(tmp_path)
+    rig.engine.open_trade("OLD", D(5), D("10.00"), D("9.00"), D(5))
+    rig.minute(AAA=(0.9, 0.0))
+    rig.tick()
+    assert [t.symbol for t in rig.engine.trades()] == ["OLD"]
+    assert rig.records()[0].decision.decisive.note == "other_model_version_open"
+
+
+def test_the_same_bundles_under_other_platform_settings_are_the_same_version(tmp_path):
+    rig = Rig(tmp_path)
+    record_version(rig.store, "before", platform="2")
+    old = rig.engine.open_trade("OLD", D(5), D("10.00"), D("9.00"), D(5),
+                                settings_version="before")
+    rig.fill(rig.engine.trade(old))
+    rig.minute(OLD=(0.0, 0.9))
+    rig.tick()
+    assert rig.engine.trade(old).exit_requested == "strategy-exit" and rig.alerts == []
+
+
+def test_a_day_without_its_decider_is_told_once_and_tried_again(tmp_path):
+    rig = Rig(tmp_path)
+    good = rig.make
+
+    def changed():
+        raise ModelRefused("bundles_changed", "x")
+
+    rig.make = changed
+    for k in range(3):
+        rig.minute(BAR + k * M1, AAA=(0.9, 0.0))
+        rig.now = NOW + k * M1
+        rig.tick()
+    rig.tick()
+    assert [r.body for r in rig.store.journal(SCORES_FAILED)] == [{"cause": "bundles_changed: x"}]
+    assert len(rig.alerts) == 1 and rig.engine.trades() == []
+    rig.make = good
+    rig.now += M1
+    rig.minute(BAR + 3 * M1, AAA=(0.9, 0.0))
+    rig.tick()
+    assert [t.symbol for t in rig.engine.trades()] == ["AAA"]
 
 
 def test_a_held_symbol_without_a_score_holds_with_its_cause(tmp_path):

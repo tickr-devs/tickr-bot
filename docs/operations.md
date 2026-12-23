@@ -157,9 +157,11 @@ place, and the observers do not run. Before the switch:
    and `exit_bundle`. Each manifest carries its `decision` rules: the levels, the stop, the exits and
    the sessions the version was evaluated in (`tickr.model.rules`). The exit bundle names the entry
    bundle it was evaluated with; another pair refuses (`bundles_not_a_pair`). To change a rule, make
-   a new version, and change versions only while the bot holds nothing: an open position is decided
-   by the exit rules of the version that runs. Nothing enforces this yet: the guard of backlog T13 is
-   required before the switch.
+   a new version. Change versions, and switch the model on, while the bot holds nothing: a trade
+   that another version or a strategy opened, or a manual one, gets no exit from the model, and
+   while it is open the model enters nothing. The owner is told, `model-version-held` in the journal
+   names the trades; their stops and the flatten stay. New files under the same names need a restart
+   (`bundles_changed`).
 3. `[model] live_wait_after_minute_seconds` is set from a measurement on the live stream, and
    `live_marker_quote = true`.
 4. For the pre- and post-market the entry bundle names these sessions **and** `model-l1` is in
@@ -170,7 +172,8 @@ place, and the observers do not run. Before the switch:
 `config.load` refuses the switch and names each empty key. A bundle that does not verify, or has no
 rules, leaves the bot without entries: `strategy-not-loaded` in the journal has the cause. A failure
 during the day is journaled as `model-scores-failed` with its cause and alerted; open positions stay
-under their stops and the flatten. To switch the model off: `enabled = false` and a restart.
+under their stops and the flatten. To switch the model off: `enabled = false` and a restart,
+while the bot holds nothing: the active strategy decides the exits of what is open.
 
 ## Everyday commands
 
