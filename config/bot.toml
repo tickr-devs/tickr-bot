@@ -1195,8 +1195,8 @@ process_lead_minutes = 30
 # last); it also tells the kernel to end it before any other process when the memory runs out; read by config.load and
 # tickr.model.serve.
 process_nice = 10
-# Folder of the day's converted ticks, relative to [run] data_dir, emptied when the model's process starts; read by
-# tickr.model.serve.
+# Folder of the day's converted ticks, relative to [run] data_dir; its subfolder `today` is emptied when the model's
+# process starts; read by tickr.model.serve.
 live_tick_dir = "model_ticks"
 # How often the bot tells the model's process up to which receipt it has everything (a minute is closed only after
 # such a mark), in seconds. More = later scores, less = more messages between the processes; read by config.load and
