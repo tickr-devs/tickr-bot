@@ -172,6 +172,8 @@ def test_the_choice_file_round_trips_owner_only(cfg):
     ('{"format": 2, "environment": "sandbox", "account": "' + "a" * 64 + '"}', "malformed"),
     ('{"format": 1, "environment": "elsewhere", "account": "' + "a" * 64 + '"}',
      "another environment"),
+    *(('{"format": 1, "environment": "sandbox", "account": "' + "a" * 64 + '", "generation": '
+       + value + "}", "malformed") for value in ("2", "null", '""', "[]", '"x"', '"2\\n"', '"²"')),
 ])
 def test_a_choice_file_that_cannot_be_used_refuses_never_reads_as_no_choice(cfg, content, cause):
     path = Path(choice_path(cfg))
@@ -181,6 +183,24 @@ def test_a_choice_file_that_cannot_be_used_refuses_never_reads_as_no_choice(cfg,
         read_choice(cfg)
     with pytest.raises(AdapterConfigError, match=cause):
         chosen_account(cfg)
+
+
+def test_a_choice_counts_only_for_the_key_it_was_made_under(cfg, monkeypatch):
+    variable = cfg.environment.generation_variable
+    write_choice(cfg, "a" * 64)
+    monkeypatch.setenv(variable, "2")  # a key from the site, with the account picked for it
+    assert read_choice(cfg) is None
+    write_choice(cfg, "b" * 64)
+    assert read_choice(cfg) == "b" * 64
+    monkeypatch.setenv(variable, "3")
+    assert read_choice(cfg) is None
+
+
+def test_a_generation_that_is_no_number_refuses_the_choice(cfg, monkeypatch):
+    monkeypatch.setenv(cfg.environment.generation_variable, "x")
+    for use in (lambda: read_choice(cfg), lambda: write_choice(cfg, "a" * 64)):
+        with pytest.raises(ChoiceUnreadable, match="not a number"):
+            use()
 
 
 def test_only_a_handle_is_ever_written(cfg):

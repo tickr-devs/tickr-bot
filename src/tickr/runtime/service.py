@@ -67,6 +67,7 @@ from tickr.runtime.account_choice import AccountChoices
 from tickr.runtime.alerts import AlertKind
 from tickr.runtime.broker_keys import BrokerKeys
 from tickr.runtime.dayend import DayEnd
+from tickr.runtime.key_change import KeyChange
 from tickr.runtime.liveprotection import ADOPTED as PROTECTION_ADOPTED
 from tickr.runtime.liveprotection import IGNORED as PROTECTION_IGNORED
 from tickr.runtime.liveprotection import Adoption, LiveProtection, toml_text
@@ -312,6 +313,12 @@ class Service:
         # The broker keys as clients may see them (broker-v1).
         self.broker_keys = BrokerKeys(engine, account_reads, paths.broker, key_endings,
                                       self.account_choices.chosen_missing)
+        # A broker key entered or taken out on the site while the bot runs.
+        self.key_change = KeyChange(
+            engine, Path(self.config.broker_keys.report_dir)
+            if self.config.environment.credential_state_file else None,
+            self.broker_keys.account_chosen, now)
+        self.key_removed = False  # the run ended because its broker key was taken out
         # The live quotes file, written on its own thread (display only); the loop journals its
         # write failures.
         self.quote_file = quote_file
@@ -1525,6 +1532,9 @@ class Service:
             self.process_commands()
             self.account_choices.write(self._stopping())
             self.broker_keys.write()
+            self.key_removed = self.key_change.step()
+            if self.key_removed:
+                break  # nothing may be sent any more
             self.carry_out_stop()
             if self.stopped_by is not None:
                 break  # an operator stop-bot: nothing more this run, straight to the drain
