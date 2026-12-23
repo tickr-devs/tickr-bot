@@ -372,6 +372,7 @@ A request runs through the same handler code as over HTTP, with the socket's dev
 validation, same documents, same Idempotency-Key memory (a repeated key on an inbox command gets
 the first answer; the other writes have no remembered answer and are never re-sent on their own).
 Reads run on `live_read_workers` threads of the socket, so a command never waits behind a read;
+a step of a broker key change, which waits for another process, runs on a thread of its own;
 the watches of `live_fast_watch_paths` build on `live_fast_read_workers` threads of their own, so a
 slow read (a past day built for the first time) never holds back the status and the quotes.
 
@@ -403,7 +404,8 @@ bearer token. It may read and watch only `[api] web_read_routes`, and its writes
 never on its own: it moves the session's idle end; and, while `/devices` is among its reads,
 `DELETE /devices` (signing the account's other devices out only gives access up); and, while
 `/account/onboarding` is among its reads, `POST /account/onboarding/tour-seen` (a display mark,
-no access). Every other request is a 404 reply. A browser
+no access); and, while `[api] web_broker_keys_enabled`, `POST /broker/key` (see "Broker keys and
+live trading"). Every other request is a 404 reply. A browser
 does not tell its page why an upgrade was refused, so a refused session, an unavailable check and
 a spent failure budget accept the upgrade and close it at once: 4401 (sign in), 4503 and 4429 (try
 later). The page's sockets count against the same caps as the apps', but never keep an app out: with
@@ -459,7 +461,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/chart/live?symbol=<ticker>` | `200` `chart-live-response-v1`: the symbol's newest minutes from the bot's stream (see "GET /chart/live" below); `400`; `503` `unavailable` while the bot has not written them, they are older than `[chart] live_stale_seconds`, or `live_max_symbols` other symbols are charted. |
 | GET | `/performance?from=<YYYY-MM-DD>&to=<YYYY-MM-DD>` | `200` `performance-v1`: gross results in R and USD of the trades closed from `from` to `to` (New York dates, both included): counts, win rate, expectancy, averages, profit factor, max drawdown, a per-day series. |
 | GET | `/account` | `200` `account-response-v1`: positions and open orders from the bot's latest successful broker read, whether they matched its records, and the latest balances. `503 unavailable` when the file is missing, invalid or dated in the future. |
-| GET | `/broker` | `200` `broker-v1`: the broker keys per environment as clients may see them (see "Broker keys and live trading"); `503 unavailable` when the file is missing or invalid. |
+| GET | `/broker` | `200` `broker-v1`: the broker keys per environment as clients may see them (see "Broker keys and live trading"); `503 unavailable` when the file or a key state is invalid, or the file is missing and no environment has keys from the site. |
 | GET | `/broker-accounts` | `200` `broker-accounts-v1`: the broker key's accounts and whether one may be chosen now (see "Broker account"); `503 unavailable` when the file is missing or invalid. |
 | GET | `/quotes` | `200` `quotes-response-v1`: the newest valid quote of every symbol on the bot's quote stream (Massive) (`quotes-v1`, see "GET /quotes" below); `503` `unavailable` while the bot has written no quotes file or it is invalid. |
 | GET | `/settings` | `200` `settings-v1`: risk limits, session times, active strategy and observers from `config/bot.toml`, as the API process loaded them at its start (read-only; change the file and restart). `broker_read_max_age_seconds` is the age of `status.freshness.last_broker_read_at` past which entries are blocked; `broker_read_warn_seconds` (always below it) is where clients start showing a warning. `live_quote_max_age_seconds` is how long after the stream's last delivery (`/quotes` `stream_received_at`) clients still show its quotes as live prices, and `quotes_poll_seconds` how often they read `/quotes`; both `null` from an older API, and then nothing is live. `command_max_age_seconds` is the age past which the bot refuses a command as expired (`entry-stop` on and `stop-bot` never expire, see Commands): the apps keep a lost send's `Idempotency-Key` at most this long, for those two as well, because a second copy only asks for the same hold again (`null` from an older API, and then they keep none). `risk.max_weekly_loss_usd` and `risk.stop_out_streak_limit` are the loss locks (0 = off; `null` from an older API). `decider` / `decider_cause`: see Decider below. |
@@ -2783,9 +2785,9 @@ again).
 ### Broker keys and live trading
 
 The contract for per-environment broker keys entered on the site and for turning live trading
-on from any signed-in app. GET /broker is served now for the keys the bot was started with;
-entering and changing keys, live-on and live-off are not served yet: the schemas exist so the
-apps can be built against them.
+on from any signed-in app. GET /broker is served now; entering and changing keys
+is built and off; live-on and live-off are not served yet: the schemas exist so the apps can be
+built against them.
 
 - **GET /broker** answers `broker-v1`: per environment (its `[broker]` name) an `active` key and
   a separate pending `change`. Neither carries the key, the secret or the full account id:
@@ -2812,6 +2814,27 @@ apps can be built against them.
   whose latest list has the account in use (and no chosen account missing), `live_on` its
   open `trading_gate()`. The API holds no credential, so a stopped bot leaves the last file: a
   reader checks `/status`. A failed write is journaled `broker-write-failed` once per stretch.
+- **POST /broker/key** (off as shipped; `[api] web_broker_keys_enabled`) hands one step of a key
+  change to the credentials worker (`docs/broker-keys.md`, `api/keyrelay.py`). Only the site's
+  page reaches it, as a `request` on its live socket; over HTTP and from an app it does not
+  exist. The body has exactly these text fields, always with `environment` and `grant`:
+
+  | `action` | Also | `grant` from `POST /auth/v1/broker/grant` | Answer |
+  |---|---|---|---|
+  | `create` | `envelope`: the sealed key | `grant` for `create` | `attempt` |
+  | `read` | | `read_grant`, may be used again until it expires | `attempt`, `generation`, `pending` |
+  | `select` | `handle`: a choice of the attempt | `grant` for `select` | the new `generation` |
+  | `remove` | (the grant says now or when flat) | `grant` for `remove` | all null |
+
+  `200` `broker-key-answer-v1`, also when the worker refused: `refused` then has a `code` for the
+  page's own words and the worker's `text`, and nothing was done. `400`: the body is none of these.
+  `503`: no answer. The page never sends the same request again, because its grant is spent: it
+  reads what came of it. While an attempt is `pending` or a change is under way it asks with
+  `read` every few seconds; the worker asks the broker at its own pace whatever the page does.
+  An accepted change raises the `risk-command-used` alert, and so does one whose answer was lost,
+  because it may have been carried out.
+  `owner` in GET /broker is the tickr.bot account the asking device signed in with; the page
+  seals the key for it. Null on the local port and for a paired device.
 - **Step-up key** (served now). At sign-in (`POST /session`) the app may add `step_up_key`: base64 of a
   P-256 public key (X9.63 uncompressed, 65 bytes) held in the Secure Enclave and usable only
   after Face ID or Touch ID, with no passcode fallback. `session-v1.step_up_key` says whether the

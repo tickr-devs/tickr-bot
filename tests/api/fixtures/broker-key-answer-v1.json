@@ -1,0 +1,19 @@
+{
+  "refused": null,
+  "attempt": {
+    "attempt_id": "Zk3xQ0",
+    "state": "valid",
+    "key_last4": "7Z1A",
+    "cause": null,
+    "deadline": "2026-11-16T15:05:00.123Z",
+    "choices": [
+      {
+        "handle": "h1Vb9",
+        "label": "Margin · •••• 4417"
+      }
+    ]
+  },
+  "generation": 4,
+  "pending": null,
+  "api_version": 1
+}

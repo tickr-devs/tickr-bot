@@ -344,7 +344,8 @@ def test_a_stop_signal_ends_the_watchdog_at_once_and_clears_its_marker(config_pa
     code, lines = run_weekend_watchdog(config_path, monkeypatch, capsys, on_sleep=stop)
     # The marker was there while it ran; exit 1 only because tests have no alert channel.
     assert code == 1 and seen == [True]
-    assert (lines[-1]["record"], lines[-1]["signal"]) == (watchdog.STOPPED, "SIGTERM")
+    # The off-server alarm writes its line from its own thread, so before or after this one.
+    assert [x["signal"] for x in lines if x["record"] == watchdog.STOPPED] == ["SIGTERM"]
     assert not run_marker(cfg).exists()
     assert signal.getsignal(signal.SIGTERM) is not runtime_main._watchdog_stop
     _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)

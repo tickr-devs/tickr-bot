@@ -31,17 +31,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from tickr.api.brokergrant import Action, BrokerGrantRefused
+from tickr.api.contract import format_time
+from tickr.api.keyrelay import ANSWER_FORMAT, COMMON, FIELDS, REQUEST_FORMAT
 from tickr.broker.enrollment import AttemptView, EnrollmentRefused
 from tickr.broker.keyentry import EnvelopeRefused
 from tickr.broker.keystate import KeyStateRefused
 from tickr.broker.keyworker import KeyWorker
 from tickr.localsocket import LocalServer
 
-REQUEST_FORMAT = "tickr-broker-key-request-v1"
-ANSWER_FORMAT = "tickr-broker-key-answer-v1"
-COMMON = frozenset({"format", "action", "grant"})  # in every request
-FIELDS = {Action.CREATE: frozenset({"envelope"}), Action.READ: frozenset[str](),
-          Action.SELECT: frozenset({"handle"}), Action.REMOVE: frozenset[str]()}
 BAD_REQUEST = "the request is not one the worker knows"
 FAILED = "the worker could not do this"
 REFUSALS = (BrokerGrantRefused, EnvelopeRefused, EnrollmentRefused, KeyStateRefused)
@@ -114,7 +111,7 @@ def _fields(request: dict[str, object] | None) -> dict[str, str] | None:
         return None
     fields = {name: value for name, value in request.items() if isinstance(value, str)}
     try:
-        needed = COMMON | FIELDS[Action(fields.get("action", ""))]
+        needed = {"format"} | COMMON | FIELDS[Action(fields.get("action", ""))]
     except ValueError:
         return None
     return fields if set(request) == set(fields) == needed else None
@@ -122,5 +119,5 @@ def _fields(request: dict[str, object] | None) -> dict[str, str] | None:
 
 def _shown(view: AttemptView) -> dict[str, object]:
     return {"id": view.attempt_id, "state": view.state.value, "key_last4": view.key_last4,
-            "cause": view.cause, "deadline": view.deadline.isoformat(),
+            "cause": view.cause, "deadline": format_time(view.deadline),
             "choices": [{"handle": c.handle, "label": c.label} for c in view.choices]}
