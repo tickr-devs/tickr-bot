@@ -27,7 +27,8 @@ is a ModelRefused with one cause:
   manifest does not name lies in the folder (`bundle_file_unlisted`);
 - `lightgbm_version`: the installed LightGBM is not the one that trained the model;
 - `feature_code_differs`: the bundle was built by other feature code than the pinned copy the bot
-  runs (`tickr.model.features.PINS`), so its features would not mean the same thing live;
+  runs (`tickr.model.features.PINS`, and for a bundle with a tick feature also
+  `tickr.model.features.full.tick_digests`), so its features would not mean the same thing live;
 - `feature_list`: names twice, or a digest that does not match the list;
 - `live_availability_undisclosed`: the bundle uses a feature of AVAILABILITY_MAY_DIFFER but its
   manifest does not carry, for exactly those of its features, a statement that the feature's
@@ -37,7 +38,7 @@ is a ModelRefused with one cause:
   half day, `tickr.model.features.full.SESSION_POLICIES`; absent = `full_days`, which refuses
   half days because the training has none) is not one of them;
 - `feature_not_live`: a feature the bot cannot compute live yet (only the groups of
-  `tickr.model.features.LIVE_GROUPS` are served);
+  `tickr.model.features.full.SERVED_GROUPS` are served);
 - `head_features` / `head_trees`: a model file disagrees with the manifest.
 
 Scoring takes the feature rows as `tickr.model.features.minute_rows` returns them and builds the
@@ -167,10 +168,6 @@ def open_bundle(folder: Path | str) -> Bundle:
     if (not (_NAME.fullmatch(name) and _VERSION.fullmatch(version))
             or folder.name != f"{name}-{version}"):
         raise ModelRefused("bundle_identity", f"folder {folder.name}, manifest {name}-{version}")
-    if data["feature_code"] != features.PINS:
-        differ = sorted(k for k in set(features.PINS) | set(data["feature_code"] or {})
-                        if (data["feature_code"] or {}).get(k) != features.PINS.get(k))
-        raise ModelRefused("feature_code_differs", ", ".join(differ))
     names = data["features"]
     if (not isinstance(names, list) or not names
             or not all(isinstance(n, str) and n for n in names)):
@@ -179,11 +176,19 @@ def open_bundle(folder: Path | str) -> Bundle:
         raise ModelRefused("feature_list", "a name twice")
     if data["feature_list_md5"] != feature_list_md5(names):
         raise ModelRefused("feature_list", "digest differs from the list")
+    groups = full.full_groups()
+    pins = dict(features.PINS)
+    if not {*groups["tk"], *groups["tk2"]}.isdisjoint(names):
+        pins |= full.tick_digests()
+    given = data["feature_code"] or {}
+    if given != pins:
+        raise ModelRefused("feature_code_differs", ", ".join(
+            sorted(k for k in set(pins) | set(given) if given.get(k) != pins.get(k))))
     disclosed = _live_availability(data, names)
     policy = data.get(SESSION_POLICY_KEY, full.FULL_DAYS)
     if policy not in full.SESSION_POLICIES:
         raise ModelRefused("manifest_session_policy", repr(policy))
-    live = set(features.live_features())
+    live = set(full.served_features())
     not_live = [n for n in names if n not in live]
     if not_live:
         raise ModelRefused("feature_not_live", ", ".join(not_live))
