@@ -705,6 +705,7 @@ class BrokerKeysConfig:
     grant_key_file: str
     grant_audience: str
     grant_max_lifetime_seconds: int
+    read_grant_max_lifetime_seconds: int
     private_key_variable: str
     data_key_variable: str
     digest_key_variable: str
@@ -1037,8 +1038,9 @@ def build_section(name: str, table: Any, cls: type) -> Any:
 def check_broker_keys(keys: BrokerKeysConfig) -> None:
     """Refuse values the credentials worker could not work with, whether or not it runs: a zero
     wait asks the broker without a pause, a zero report age reads every report as absent."""
-    for name in ("grant_max_lifetime_seconds", "answer_timeout_seconds", "socket_backlog",
-                 "max_request_bytes", "loop_seconds", "approve_seconds", "choose_seconds",
+    for name in ("grant_max_lifetime_seconds", "read_grant_max_lifetime_seconds",
+                 "answer_timeout_seconds", "socket_backlog", "max_request_bytes",
+                 "loop_seconds", "approve_seconds", "choose_seconds",
                  "handle_bytes", "shown_digits", "report_max_age_seconds"):
         if getattr(keys, name) < 1:
             raise ConfigError(f"[broker_keys] {name} must be at least 1")

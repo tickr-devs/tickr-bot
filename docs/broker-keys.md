@@ -21,6 +21,7 @@ environment, and today's keys come from the bot's env file.
    could name its own and read what is sealed to it.
 2. The owner confirms with a fresh passkey. tickr-auth signs a broker grant for one action,
    environment and key generation; for a new key it also names the envelope's digest.
+   With it comes a grant that only reads, for the ten minutes a change may take.
 3. The API relays envelope and grant to the worker. It decides nothing about them.
 4. The worker checks the grant itself (`api/brokergrant.py`), spends it, opens the envelope and
    starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders
@@ -141,6 +142,6 @@ settled.
 ## Not yet done
 
 The worker's account, container and secrets on the server, the watchdog on a changed key, the
-broker grant in tickr-auth, the API's relay on the page's live socket, pending changes in
+API's relay on the page's live socket, pending changes in
 `GET /broker`, and the page itself. Before any of it is
 switched on, the whole path gets a security review of its own.

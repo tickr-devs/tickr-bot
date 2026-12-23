@@ -1968,8 +1968,12 @@ engine_diagnostics = ["wdc-tburst 2026-11-17 WDC 19:16 tburst 1"]
 grant_key_file = ""
 # The grant's audience (`aud`), exactly; no sign-in grant has it; read by the credentials worker.
 grant_audience = "https://api.tickr.bot/broker"
-# Longest life of a grant, exp minus iat, seconds: one relayed request; read by the credentials worker.
+# Longest life of a grant that changes a key, exp minus iat, seconds: one relayed request; read by the credentials
+# worker.
 grant_max_lifetime_seconds = 60
+# Longest life of a grant that only looks at a change, exp minus iat, seconds: approve_seconds and choose_seconds below,
+# so one passkey check covers the change; config/auth.toml [broker] read_lifetime_seconds; read by the credentials worker.
+read_grant_max_lifetime_seconds = 600
 # Name of the env variable holding the worker's private key that opens sealed keys (base64 of a PKCS#8 PEM, RSA of
 # 3072 bits or more); read by the credentials worker.
 private_key_variable = "TICKR_KEYS_PRIVATE_KEY"
