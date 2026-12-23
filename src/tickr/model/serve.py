@@ -223,6 +223,7 @@ def build(cfg: Config, calendar: SessionCalendar, market_day: MarketDay, stream:
                         backfill, None, _tick_dir(cfg), clock=lambda: stream.mark_ns,
                         histories=Histories(backfill.initial, backfill.since, store.seen,
                                             cfg.model.backfill_workers,
+                                            float(cfg.model.backfill_look_seconds),
                                             clock=lambda: stream.mark_ns))
     return DayScores(cfg, live, stream, entry, exits, context.end_minute, held)
 

@@ -1182,6 +1182,10 @@ backfill_workers = 8
 # seconds, at least 0. More = more minutes with every row, but later scores; a chosen number, not measured on a live day;
 # read by config.load and tickr.model.live.
 backfill_wait_seconds = 5
+# How often a close that waits for those histories looks whether a new symbol's first stream rows have come, so that its
+# history can be sent, in seconds, above 0. More = a history sent later within the wait; less = more idle wakes; a chosen
+# number, not measured; read by config.load and tickr.model.serve.
+backfill_look_seconds = 0.05
 # How long the model makes no scores after a drop of the stream while the missing bars of the whole market and the
 # missing ticks of its symbols are fetched by REST, in seconds, at least 0. When it is over and bars are still missing,
 # the model's day ends (stream_gap_unrepaired). More = a longer drop is survived, and more minutes without exits by the

@@ -301,8 +301,8 @@ class Market:
             with np.errstate(divide="ignore", invalid="ignore"):
                 chg = np.where(base_price > 0, self.p / base_price - 1, np.nan)
             ids = np.where(~np.isnan(chg))[0]
-            order = ids[np.argsort(chg[ids], kind="stable")]
-            near[order[:top]] = near[order[max(0, len(order) - top):]] = True
+            for order in (chg[ids], -chg[ids]):  # as `_lists`, equal changes included
+                near[ids[np.argsort(order, kind="stable")][:top]] = True
         return np.where(near & (np.nan_to_num(self.p) >= self.w.MINP))[0]
 
     def later(self, symbols: Sequence[str]) -> Any:
