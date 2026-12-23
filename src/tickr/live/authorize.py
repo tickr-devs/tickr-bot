@@ -3,7 +3,8 @@
 It runs on the server from the owner's own terminal session, never in the API or the bot: both
 mount the folder read-only, so nothing reachable from outside can write the record. The record
 names the committed broker key (owner, account digest, generation) and the fingerprint of every
-value no app can change (`config.config_digests`), so another key, account or release needs a new
+value no app can change (`config.config_digests`; not which environment runs: the record names its
+own), so another key, account or release needs a new
 one. It opens no trading by itself: Live is turned on after it, in an app or on the site
 (docs/live-control.md).
 """

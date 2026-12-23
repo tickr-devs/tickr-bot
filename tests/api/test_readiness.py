@@ -99,6 +99,20 @@ def test_endpoint_answers_its_schema_and_refuses_post(cfg):
     assert (clean["state"], clean["value"]) == ("fail", f"0 / {cfg.api.readiness_clean_days}")
 
 
+def test_an_unreadable_settings_schema_is_a_typed_answer(cfg):
+    (cfg.root / cfg.api.settings_schema_file).unlink()
+    server = make_server(replace(settings_from_config(cfg), port=0), Clock(T0))
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    try:
+        resp, payload = request(server, "GET", "/readiness")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert (resp.status, doc(payload)["error"], doc(payload)["cause"]) == (
+        503, "unavailable", "settings schema unreadable: FileNotFoundError")
+
+
 def test_every_environment_shows_the_gate_itself_without_switching(cfg):
     target = _target(cfg)
     document = _doc(cfg)

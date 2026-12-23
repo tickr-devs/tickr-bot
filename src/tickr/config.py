@@ -606,6 +606,7 @@ class RuntimeConfig:
     supervisor_poll_seconds: Decimal
     bot_exit_timeout_seconds: int
     api_memory_limit_mb: int
+    authorization_host_dir: str
     stop_alert_after_seconds: int
     preflight_start_local: str
     bot_start_local: str
@@ -1716,26 +1717,49 @@ class ConfigDigests:
     """Two SHA-256 fingerprints of the values of a configuration (comments do not count), split by
     who may change them while live trading is on."""
 
-    fixed: str  # every value no app can change: what an owner authorization is for
-    limits: str  # the money limits (settings_schema `money_limit`): what live trading is on with
+    # Every value no app can change, without the name of the running environment: what an owner
+    # authorization is for.
+    fixed: str
+    # The money limits (settings_schema `money_limit`) in force: what live trading is on with.
+    limits: str
 
 
 def config_digests(config: Config) -> ConfigDigests:
-    """Raises ConfigError when the settings schema, which says who may change what, is unusable."""
+    """Raises SchemaUnreadable when the settings schema, which says who may change what, is
+    unusable."""
     try:
-        return _config_digests(config.text, config.root / config.api.settings_schema_file)
+        fixed, limits = _config_values(config.text, config.root / config.api.settings_schema_file)
+        # The values in force, not the text's: a running bot adopts a tightened limit
+        # (runtime/liveprotection.py).
+        return ConfigDigests(fixed, _values_digest(
+            {key: getattr(config.risk, key.removeprefix(RISK_PREFIX)) for key in limits}))
     except (OSError, ValueError) as exc:
-        raise ConfigError(f"settings schema unreadable: {type(exc).__name__}") from exc
+        raise SchemaUnreadable(f"settings schema unreadable: {type(exc).__name__}") from exc
+
+
+class SchemaUnreadable(ConfigError):
+    """The settings schema cannot be read; `cause` holds no path and no text of the file."""
+
+    @property
+    def cause(self) -> str:
+        return str(self)
+
+
+RISK_PREFIX = "risk."  # every money limit is a [risk] key
+RUN_ENVIRONMENT = "run.environment"  # the record names its environment in a field of its own
 
 
 @lru_cache(maxsize=1)  # the running bot asks at every send, about one text
-def _config_digests(text: bytes, schema_file: Path) -> ConfigDigests:
+def _config_values(text: bytes, schema_file: Path) -> tuple[str, tuple[str, ...]]:
+    """The digest of the values no app can change, and the keys of the money limits."""
     values = settings_schema.flatten(tomllib.loads(text.decode("utf-8"), parse_float=Decimal))
     owners = settings_schema.settings_of(settings_schema.load(schema_file),
                                          settings_schema.PLATFORM)
-    return ConfigDigests(
-        fixed=_values_digest({k: v for k, v in values.items() if k not in owners}),
-        limits=_values_digest({k: values[k] for k, s in owners.items() if s.money_limit}))
+    limits = tuple(k for k, s in owners.items() if s.money_limit)
+    if other := [k for k in limits if not k.startswith(RISK_PREFIX)]:
+        raise ValueError(f"money limits outside [risk]: {', '.join(other)}")
+    return _values_digest({k: v for k, v in values.items()
+                           if k not in owners and k != RUN_ENVIRONMENT}), limits
 
 
 def _values_digest(values: Mapping[str, object]) -> str:
@@ -1848,6 +1872,7 @@ CREDENTIAL_STATE_FORMAT = 1  # layout version of the credentials worker's state 
 CREDENTIAL_STATE_KEYS = frozenset({"format", "environment", "owner", "generation",
                                    "issued", "account_digest", "key_last4", "account_label",
                                    "pending", "changing_since"})
+SHOWN_OF_KEY = ("key_last4", "account_label")
 ACCOUNT_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # HMAC-SHA256, hex (broker/enrollment.py)
 
 
@@ -1858,6 +1883,8 @@ class CredentialState:
     owner: str
     generation: int
     account_digest: str
+    key_last4: str  # what may be shown of the key
+    account_label: str  # the broker's name for the account
 
 
 def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState | GateResult:
@@ -1903,9 +1930,10 @@ def committed_key(config: Config, env: EnvironmentConfig) -> CredentialState | G
     if generation == 0:
         return GateResult(False, "no broker key is connected")
     if not isinstance(owner, str) or not owner or not isinstance(digest, str) \
-            or not ACCOUNT_DIGEST.match(digest):
+            or not ACCOUNT_DIGEST.match(digest) \
+            or not all(isinstance(record[shown], str) and record[shown] for shown in SHOWN_OF_KEY):
         return GateResult(False, "broker credential state is malformed")
-    return CredentialState(owner, generation, digest)
+    return CredentialState(owner, generation, digest, *(record[shown] for shown in SHOWN_OF_KEY))
 
 
 REMOVED_NOW = "remove_now"  # the pending change that ends every use of the key at once

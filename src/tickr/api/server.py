@@ -134,7 +134,7 @@ from tickr.api.system import SystemSettings, system_document
 from tickr.api.warm import PastDayWarmer
 from tickr.broker.keystate import KeyStateRefused
 from tickr.calendar import ny_date_of
-from tickr.config import Config, ConfigError
+from tickr.config import Config, ConfigError, SchemaUnreadable
 from tickr.data.capture import CapturedBarsDays, CaptureError
 from tickr.data.discovery import DiscoverySettings
 from tickr.data.history import SYMBOL_PATTERN as TICKER_PATTERN
@@ -918,14 +918,17 @@ class ApiServer(ThreadingHTTPServer):
             schedule_cause=plan_cause,
         )
 
-    def readiness(self) -> contract.ReadinessV1:
+    def readiness(self) -> contract.ReadinessV1 | ErrorV1:
         """GET /readiness: the readiness view now (api/readiness.py)."""
 
         def clean_days(today: date) -> int:
             return sum(1 for day in self.history.days(today).days
                        if day.clean.verdict is contract.CleanVerdict.CLEAN)
 
-        return readiness_document(self.settings.readiness, self.clock(), clean_days)
+        try:
+            return readiness_document(self.settings.readiness, self.clock(), clean_days)
+        except SchemaUnreadable as exc:
+            return ErrorV1("unavailable", exc.cause)
 
     def _position_closes(self) -> tuple[contract.PositionCloseV1, ...]:
         """The closes under way from the bot's database; none when it cannot be read (display
@@ -1919,7 +1922,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, system_document(self.server.settings.system,
                                                 self.server.status_response()))
             elif path == "/readiness":
-                self._json(200, self.server.readiness())
+                found = self.server.readiness()
+                if isinstance(found, ErrorV1):
+                    self._error(found.error, found.cause)
+                else:
+                    self._json(200, found)
             elif path == "/alerts":
                 self._json(200, alerts_document(self.server.settings.alerts))
             elif path == ALERT_ROUTING:

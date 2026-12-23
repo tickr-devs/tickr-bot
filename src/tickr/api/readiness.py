@@ -11,7 +11,8 @@ with `requires_owner_authorization`. Code never names an environment (CLAUDE.md 
 evidence checks (clean days, today's preflight, the watchdog) are of the loaded environment,
 where the bot runs now.
 
-Nothing here writes: not the config, not the authorization file (the owner creates it by hand),
+Nothing here writes: not the config, not the authorization file (`tickr
+authorize-environment` writes it, live/authorize.py),
 not the bot's files. Credential variables are checked by NAME for presence only (rule 4); the API
 process holds no broker credential, so what it cannot see itself the latest preflight's record says.
 """

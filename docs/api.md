@@ -474,7 +474,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/settings/history` | `200` `settings-history-v1`: every journaled settings version, oldest first; `503` when the history file is unreadable. |
 | GET | `/jobs` | `200` `jobs-v1`: the bot's scheduled work for the Settings jobs strip (read-only; see GET /jobs below). |
 | GET | `/system` | `200` `system-v1`: the apps' System card: the broker and stream links, the latest preflight (the 03:30 morning check), model training progress and the trained model's switch and state (`model`), read-only (see GET /system below). |
-| GET | `/readiness` | `200` `readiness-v1`: the Production readiness view: `trading_gate()` of every configured environment without switching to it, the owner authorization record field by field, and the readiness checklist (read-only, informs only; see GET /readiness below). |
+| GET | `/readiness` | `200` `readiness-v1`: the Production readiness view: `trading_gate()` of every configured environment without switching to it, the owner authorization record field by field, and the readiness checklist (read-only, informs only; see GET /readiness below). `503 unavailable` when the settings schema cannot be read, so no configuration fingerprint can be given. |
 | GET | `/alerts` | `200` `alerts-v1`: the notification settings: each owner-facing channel and whether the latest preflight proved it works, and every alert kind with its group, whether it is locked on, and the channels it goes to (see Notification settings below). |
 | PUT | `/alerts/routing` | Body `{"kind": "<alert kind>", "channel": "telegram"\|"push", "on": true\|false}`, or a non-empty array of such objects. Changes those cells of the owner's alert routing, all or nothing (every change is checked first, then one write): `200` `alerts-v1`; `400 bad_request` for an unknown kind or channel, the same cell twice in one array (cause `repeated-cell: ...`) or another body; `409 conflict` for a locked kind turned off (cause `locked-kind: ...`) or a routing file that cannot be used. Changes are checked in order and the first bad one is refused (a change out of shape in an array: cause `bad-change: ...`); a refusal writes nothing, and in an array its cause names that change's position (`change <n>:`, from 0; not for an empty array or an unusable file). Not a bot command. |
 | POST | `/push-token` | Body `{"token": "<hex>", "environment": "development"\|"production", "bundle_id": "<id>", "platform": "ios"\|"macos"}` and optionally `"kind": "alert"\|"activity_start"\|"activity_update"` (default `alert`). Stores this device's APNs token of that kind, replacing only that kind's earlier one: `200` `push-token-v1` (see Push tokens below); `400 bad_request` for a token that is not hex, another environment, a bundle id not in `[alerts] apns_topics`, an unknown kind or another body; `503` when the token file is unreadable. |
@@ -578,7 +578,11 @@ clients show the text.
 - `trading_gate.code` / `params`: `trading_enabled`, `authorization_valid`, `trading_disabled`
   `{environment}`, `authorization_file_not_set`, `authorization_file_missing` `{file}`,
   `authorization_not_toml`, `authorization_keys_wrong` `{keys}`,
-  `authorization_other_environment`, `authorization_digest_mismatch`.
+  `authorization_other_environment`, `authorization_no_revision`, `authorization_digest_mismatch`,
+  `authorization_not_checked` `{cause}`, `authorization_other_key`; of the broker key entered on the
+  site: `credential_state_missing`, `credential_state_unreadable`, `credential_state_malformed`,
+  `credential_state_other_environment`, `credentials_changing` `{change}`, `no_broker_key`,
+  `generation_variable_missing` `{variable}`, `restart_pending` `{generation}`.
 - `fences[].code` / `params`, by kind: `startup_reconcile_pending`; `positions_read_failed` /
   `open_orders_read_failed` `{error}` (an exception type name); `detail_budget`;
   `send_outcome_unknown`, `crashed_during_send`; `order_missing`; `status_unmapped` `{status}`;

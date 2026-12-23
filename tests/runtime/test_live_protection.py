@@ -155,6 +155,17 @@ def test_a_loosening_mid_session_is_ignored_until_the_next_session(tmp_path):
     assert LiveProtection(config.load(rig.path, ROOT), rig.path).risk.max_open_positions == 4
 
 
+def test_an_adopted_limit_changes_the_fingerprint_of_the_limits_only(tmp_path):
+    rig = Rig(tmp_path)
+    before = config.config_digests(rig.protection.config)
+    write(rig.path, (CEILING, "200"))
+    rig.pass_()
+    after = config.config_digests(rig.protection.config)
+    assert (after.fixed == before.fixed, after.limits == before.limits) == (True, False)
+    # The same as of a bot started with that limit.
+    assert after == config.config_digests(config.load(rig.path, ROOT))
+
+
 def test_a_tightening_beside_a_loosening_is_never_half_applied(tmp_path):
     rig = Rig(tmp_path)
     write(rig.path, (SLOTS, "2"), (CEILING, "301"))

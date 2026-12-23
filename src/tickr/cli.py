@@ -1246,11 +1246,17 @@ def _authorize(args: argparse.Namespace) -> int:
     try:
         found = authorize.draft(cfg, args.environment, datetime.now(UTC))
         print(f"environment: {found.environment}")
-        print(f"broker key: generation {found.key.generation} of account {found.key.owner}")
+        print(f"broker key: ••••{found.key.key_last4} (generation {found.key.generation}) of the "
+              f"account {found.key.account_label}")
+        print(f"owner of the key: Tickr account {found.key.owner}")
         print(f"most lost in a day: {cfg.risk.max_daily_loss_usd} USD, largest position: "
               f"{cfg.risk.position_notional_cap_usd} USD (both can be changed in the app)")
         print("This allows trading with real money once live trading is turned on.")
-        if input(f"Type {found.environment} to authorize: ").strip() != found.environment:
+        try:
+            typed = input(f"Type {found.environment} to authorize: ")
+        except EOFError:  # no terminal to type in (docker run without -it)
+            typed = ""
+        if typed.strip() != found.environment:
             print("nothing was written")
             return 1
         authorize.write(found)

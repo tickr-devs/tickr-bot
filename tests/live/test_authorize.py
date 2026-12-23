@@ -108,3 +108,44 @@ def test_the_command_writes_only_when_the_name_is_typed(repo, monkeypatch, typed
     code = cli.main(["--config", str(repo.root / "config" / "bot.toml"),
                      "authorize-environment", name])
     assert (code, config.trading_gate(repo).open) == ((0, True) if typed else (1, False))
+
+
+def test_the_command_shows_what_is_approved(repo, monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    cli.main(["--config", str(repo.root / "config" / "bot.toml"), "authorize-environment",
+              repo.environment_name])
+    shown = capsys.readouterr().out
+    assert "broker key: ••••7Q2F (generation 3) of the account Margin\n" in shown
+    assert "owner of the key: Tickr account 1\n" in shown
+    assert f"most lost in a day: {repo.risk.max_daily_loss_usd} USD" in shown
+
+
+def test_without_a_terminal_nothing_is_written(repo, monkeypatch, capsys):
+    def closed(_):
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", closed)
+    assert cli.main(["--config", str(repo.root / "config" / "bot.toml"), "authorize-environment",
+                     repo.environment_name]) == 1
+    assert "nothing was written" in capsys.readouterr().out
+    assert not (repo.root / repo.environment.authorization_file).exists()
+
+
+def test_a_record_written_while_another_environment_runs_opens_the_gate_after_the_move(repo):
+    name = repo.environment_name
+    other = next(n for n in repo.environments if n != name)
+    path = repo.root / "config" / "bot.toml"
+    here = path.read_text("utf-8")
+    path.write_text(here.replace(f'environment = "{name}"', f'environment = "{other}"', 1), "utf-8")
+    elsewhere = config.load(path)
+    assert elsewhere.environment_name == other
+    authorize.write(authorize.draft(elsewhere, name, NOW))
+    path.write_text(here, "utf-8")
+    assert config.trading_gate(config.load(path)).open
+
+
+@pytest.mark.parametrize("field", ["key_last4", "account_label"])
+def test_a_key_state_that_cannot_say_which_key_it_is_is_malformed(repo, field):
+    for value in (None, "", 7):
+        commit(repo, **{field: value})
+        assert config.trading_gate(repo).cause == "broker credential state is malformed"

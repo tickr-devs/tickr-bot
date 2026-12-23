@@ -113,9 +113,9 @@ run as `tickr` and read it). `deploy-server.sh` checks that folder and its `comp
 
 No other `config/*.toml` is copied: `backtest.toml`, `replay.toml`, `research.toml`, `demo.toml`,
 `settings_schema.toml` and `config/calendar/` are read from the image (`/app/config`); compose
-mounts only `bot.toml` over the image's copy. Production only, later: the owner authorization
-file (`[environments.production] authorization_file`) and its mount in `compose.yaml` (step 7
-below); not needed in Sandbox.
+mounts only `bot.toml` over the image's copy. The owner authorizations (`[environments.*]
+authorization_file`) lie in `/srv/tickr/authorization` (`[runtime] authorization_host_dir`), mounted
+read-only into the bot's jobs and the API; the folder stays empty until step 8 below.
 
 Never copy the Mac's alert routing file (`<data_dir>/alert-routing.json`, `[alerts]
 routing_file`) to the server. A file with `mac` or `imessage` cells is unusable there: every kind
@@ -211,15 +211,16 @@ every release.
    the bot until the message is on the owner's phone.
 7. API: `docker compose -f /srv/tickr/etc/compose.yaml up -d api`;
    `curl -s http://127.0.0.1:8766/` on the server.
-8. Production only: uncomment the authorization bind mount in `compose.yaml`, read-only for the
-   bot and the API. The owner writes the record in a terminal session on the server, with the same
-   folder mounted writable into a container of its own that gets no env file:
+8. Only for an environment that requires owner authorization: the owner writes its record in a
+   terminal session on the server, with the authorization folder mounted writable into a container
+   of its own that gets no env file:
    ```sh
    sudo docker run --rm -it --network none --user 0:0 --entrypoint python \
      -v /srv/tickr/etc/bot.toml:/app/config/bot.toml:ro -v /srv/tickr/data:/app/data:ro \
      -v /srv/tickr-keys/state:/srv/tickr-keys/state:ro \
      -v /srv/tickr/authorization:/app/authorization \
-     <release image> -m tickr.cli authorize-environment <environment>
+     <release image> -m tickr.cli --config /app/config/bot.toml \
+     authorize-environment <environment>
    ```
    It shows the broker key and the money limits and writes only when the environment's name is
    typed. A new key, another account or a release that changes a value no app can change voids the
@@ -278,8 +279,8 @@ It writes:
   socket folder, `[api] auth_sync_host_dir`, mounted read-only into the API at the folder of
   `[api] auth_sync_socket`; the host folder is tickr-infra's, 2750 tickr-auth with this account's
   group, and must exist before the API starts), the credentials worker's folders and key file
-  (`TICKR_KEYS_*`, `TICKR_KEY_FILES`, `TICKR_KEY_NAMES`, `[broker_keys]`, docs/broker-keys.md "On the server") and
-  `TICKR_IMAGE` (below).
+  (`TICKR_KEYS_*`, `TICKR_KEY_FILES`, `TICKR_KEY_NAMES`, `[broker_keys]`, docs/broker-keys.md "On the server"),
+  `TICKR_AUTHORIZATION_HOST` (`[runtime] authorization_host_dir`, step 8 above) and `TICKR_IMAGE` (below).
 - `ports.env`: `TICKR_API_PORT` and `TICKR_API_REMOTE_PORT` from `[api] port` and `remote_port`.
   Install it at `/srv/tickr/etc/ports.env`.
 
