@@ -31,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tickr.config import Config
-from tickr.store import DATABASE_FILE, MIGRATIONS, Store
+from tickr.store import MIGRATIONS, Store
 
 # The repo's config files (config/ on main); with the config file in use they are the only
 # config files a bundle takes. Any other file in that folder (a local override, an
@@ -124,7 +124,7 @@ def build(cfg: Config, config_path: Path, out: Path, *, now: datetime, days: int
             parts[f"logs/{path.name}"] = path.read_bytes()
     alerts, skipped = _alerts(data / cfg.alerts.feed_file, since)
     parts["alerts.jsonl"] = alerts
-    parts["database.json"] = (json.dumps(_database(data / DATABASE_FILE), indent=2,
+    parts["database.json"] = (json.dumps(_database(cfg.database), indent=2,
                                          sort_keys=True) + "\n").encode()
     parts["status.txt"] = status_text.encode()
     entries: list[dict[str, object]] = [

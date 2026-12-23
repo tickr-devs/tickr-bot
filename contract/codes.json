@@ -295,6 +295,9 @@
   "order_not_listed": [
    []
   ],
+  "pause_unknown": [
+   []
+  ],
   "positions_read_failed": [
    [
     "error"
@@ -471,6 +474,21 @@
    [
     "variable"
    ]
+  ],
+  "live_limits_changed": [
+   []
+  ],
+  "live_off": [
+   []
+  ],
+  "live_starting": [
+   []
+  ],
+  "live_turning_off": [
+   []
+  ],
+  "live_unreadable": [
+   []
   ],
   "no_broker_key": [
    []

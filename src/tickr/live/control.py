@@ -30,7 +30,7 @@ from pathlib import Path
 
 from tickr.api import stepup
 
-SCHEMA_VERSION = 1  # layout of the store (user_version); a store of another version is refused
+SCHEMA_VERSION = 2  # layout of the store (user_version); a store of another version is refused
 MIN_SQLITE = (3, 35, 0)  # RETURNING and the strict DDL below (protocol floor, as tickr-auth)
 MESSAGE_PREFIX = "tickr-live-on/v2"  # first line of the confirmed bytes: they mean nothing else
 INTENT_ID_BYTES = 16  # 128 random bits per intent id (protocol constant)
@@ -41,6 +41,16 @@ class State(StrEnum):
     OFF = "off"
     ON = "on"
     WINDING_DOWN = "winding_down"
+
+
+class Winding(StrEnum):
+    """Why Live winds down. `finish_off` ends every one of them but LIMITS: a changed money limit
+    waits for the owner's confirmation or Off, however long nothing is open."""
+
+    OFF = "off"  # the owner turned it off
+    LIMITS = "limits"  # a money limit differs from the confirmed ones
+    AUTHORITY = "authority"  # the key, the account or the authorization changed, or is changing
+    SECURITY = "security"  # the account's security version was raised above the confirming one
 
 
 class IntentState(StrEnum):
@@ -64,6 +74,7 @@ class Cause(StrEnum):
     PROOF_USED = "proof_used"  # this confirmation was already spent
     PROOF_MISMATCH = "proof_mismatch"  # wrong account, client, key, version or binding
     NOT_WINDING = "live_not_winding_down"
+    WAITING = "confirmation_awaited"  # winds down for changed money limits: not ended by itself
     NOT_FLAT = "not_flat"  # the reconciliation does not show the armed account flat
     UNRESOLVED = "admissions_unresolved"  # an admitted send has no resolved outcome yet
 
@@ -150,6 +161,7 @@ class Switch:
     limits_digest: str | None
     authorization_revision: int | None
     sender_epoch: int
+    winding: Winding | None  # why it winds down; None in every other state
 
 
 @dataclass(frozen=True)
@@ -173,7 +185,7 @@ SCHEMA = """
 CREATE TABLE switch (environment TEXT PRIMARY KEY, state TEXT NOT NULL,
   revision INTEGER NOT NULL, owner TEXT, account_digest TEXT, generation INTEGER,
   security_version INTEGER, limits_digest TEXT, authorization_revision INTEGER,
-  sender_epoch INTEGER NOT NULL) STRICT;
+  sender_epoch INTEGER NOT NULL, winding TEXT) STRICT;
 CREATE TABLE sessions (session_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL) STRICT;
 CREATE TABLE floors (account TEXT PRIMARY KEY, version INTEGER NOT NULL) STRICT;
 CREATE TABLE intents (intent_id TEXT PRIMARY KEY, environment TEXT NOT NULL, owner TEXT NOT NULL,
@@ -195,19 +207,30 @@ CREATE TABLE admissions (op_id TEXT PRIMARY KEY, environment TEXT NOT NULL,
 """
 
 
+class StoreUnusable(RuntimeError):
+    """The control store cannot be opened; the text is the cause (names and types only)."""
+
+
 class Store:
     """The control store (one file under the bot's data folder). Every method that writes is
     one transaction; readers see either all of it or none."""
 
     def __init__(self, path: Path) -> None:
-        if sqlite3.sqlite_version_info < MIN_SQLITE:
-            raise RuntimeError("SQLite is older than the live control store needs")
         self._path = path
+        try:
+            self._prepare(path)
+        except (sqlite3.Error, OSError) as exc:
+            raise StoreUnusable(
+                f"the live control store cannot be opened ({type(exc).__name__})") from exc
+
+    def _prepare(self, path: Path) -> None:
+        if sqlite3.sqlite_version_info < MIN_SQLITE:
+            raise StoreUnusable("SQLite is older than the live control store needs")
         # Created owner-only before SQLite opens it, so it is never readable by others.
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
-                raise RuntimeError("the live control store is open to other accounts")
+                raise StoreUnusable("the live control store is open to other accounts")
         finally:
             os.close(fd)
         with self._write() as db:
@@ -219,7 +242,7 @@ class Store:
                     db.execute(statement)
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             elif version != SCHEMA_VERSION:
-                raise RuntimeError("the live control store has an unknown layout")
+                raise StoreUnusable("the live control store has an unknown layout")
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
@@ -245,8 +268,9 @@ class Store:
         if row is None:
             db.execute("INSERT INTO switch (environment, state, revision, sender_epoch) "
                        "VALUES (?, ?, 0, 0)", (environment, State.OFF.value))
-            return Switch(environment, State.OFF, 0, None, None, None, None, None, None, 0)
-        return Switch(row[0], State(row[1]), *row[2:])
+            return Switch(environment, State.OFF, 0, None, None, None, None, None, None, 0, None)
+        return Switch(row[0], State(row[1]), *row[2:-1],
+                      None if row[-1] is None else Winding(row[-1]))
 
     @staticmethod
     def _floor(db: sqlite3.Connection, account: str) -> int:
@@ -261,15 +285,18 @@ class Store:
 
     @staticmethod
     def advance(db: sqlite3.Connection, environment: str, state: State,
-                 armed: tuple | None = None) -> int:
-        """Set the state (and, when arming, what it was armed with); revision + 1."""
+                armed: tuple | None = None, winding: Winding | None = None) -> int:
+        """Set the state (when arming, what it was armed with; when it winds down, `winding`,
+        None keeping the recorded one); revision + 1."""
         if armed is None:
-            db.execute("UPDATE switch SET state = ?, revision = revision + 1 "
-                       "WHERE environment = ?", (state.value, environment))
+            db.execute("UPDATE switch SET state = ?, revision = revision + 1, winding = CASE "
+                       "WHEN ? THEN coalesce(?, winding) END WHERE environment = ?",
+                       (state.value, state is State.WINDING_DOWN, winding, environment))
         else:
             db.execute("UPDATE switch SET state = ?, revision = revision + 1, owner = ?, "
                        "account_digest = ?, generation = ?, security_version = ?, "
-                       "limits_digest = ?, authorization_revision = ? WHERE environment = ?",
+                       "limits_digest = ?, authorization_revision = ?, winding = NULL "
+                       "WHERE environment = ?",
                        (state.value, *armed, environment))
         return db.execute("SELECT revision FROM switch WHERE environment = ?",
                           (environment,)).fetchone()[0]
@@ -405,14 +432,15 @@ class Store:
             return Receipt(intent_id, row[0], row[1], self.read_switch(db, environment))
 
     def off(self, environment: str) -> Switch:
-        """Off: on -> winding_down; in every state any open activation intent is voided with a
+        """Off: on -> winding_down, and one that waited for its limits to be confirmed waits no
+        more; in every state any open activation intent is voided with a
         new revision first, so a confirmation already on its way can never turn Live on. A
         second Off with nothing open writes nothing."""
         with self._write() as db:
             current = self.read_switch(db, environment)
             voided = self._void_open(db, "environment = ?", (environment,))
-            if current.state is State.ON:
-                self.advance(db, environment, State.WINDING_DOWN)
+            if current.state is State.ON or current.winding is Winding.LIMITS:
+                self.advance(db, environment, State.WINDING_DOWN, winding=Winding.OFF)
             elif voided:
                 self.advance(db, environment, current.state)
             return self.read_switch(db, environment)
@@ -445,7 +473,7 @@ class Store:
                     "SELECT environment FROM switch WHERE owner = ? AND state = ? AND "
                     "security_version < ?", (account, State.ON.value, floor)).fetchall():
                 self._void_open(db, "environment = ?", (environment,))
-                self.advance(db, environment, State.WINDING_DOWN)
+                self.advance(db, environment, State.WINDING_DOWN, winding=Winding.SECURITY)
             for (environment,) in db.execute(
                     "SELECT DISTINCT environment FROM intents WHERE owner = ? AND state = ? AND "
                     "security_version < ?", (account, IntentState.ISSUED.value, floor)).fetchall():
@@ -459,11 +487,13 @@ class Store:
         an older authority is refused as stale when it is committed."""
         with self._write() as db:
             current = self.read_switch(db, authority.environment)
-            armed = (current.owner, current.account_digest, current.generation,
-                     current.limits_digest, current.authorization_revision)
-            if current.state is State.ON and (authority.pending or armed != _frozen(authority)):
+            why = unlike(current, authority)
+            if current.state is State.ON and why is not None:
                 self._void_open(db, "environment = ?", (authority.environment,))
-                self.advance(db, authority.environment, State.WINDING_DOWN)
+                self.advance(db, authority.environment, State.WINDING_DOWN, winding=why)
+            elif current.winding is Winding.LIMITS and why is Winding.AUTHORITY:
+                # Nothing is left to confirm the new limits for.
+                self.advance(db, authority.environment, State.WINDING_DOWN, winding=why)
             elif authority.pending and self._void_open(db, "environment = ?",
                                                        (authority.environment,)):
                 self.advance(db, authority.environment, current.state)
@@ -479,6 +509,8 @@ class Store:
             current = self.read_switch(db, environment)
             if current.state is not State.WINDING_DOWN:
                 raise LiveRefused(Cause.NOT_WINDING)
+            if current.winding is Winding.LIMITS:
+                raise LiveRefused(Cause.WAITING)
             if flat.account_digest != current.account_digest:
                 raise LiveRefused(Cause.NOT_FLAT)
             if db.execute("SELECT 1 FROM admissions WHERE environment = ? AND state != ?",
@@ -524,6 +556,16 @@ class Store:
         """For dispatch.py: one write transaction on this store."""
         with self._write() as db:
             yield db
+
+
+def unlike(current: Switch, authority: Authority) -> Winding | None:
+    """Why the switch no longer stands for what is in force now; None while it does."""
+    if authority.pending or (current.owner, current.account_digest, current.generation,
+                             current.authorization_revision) != (
+            authority.owner, authority.account_digest, authority.generation,
+            authority.authorization_revision):
+        return Winding.AUTHORITY
+    return None if current.limits_digest == authority.limits_digest else Winding.LIMITS
 
 
 def _can_arm(current: Switch, authority: Authority) -> bool:

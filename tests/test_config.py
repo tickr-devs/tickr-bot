@@ -446,7 +446,8 @@ def test_the_stop_listing_polls_are_not_negative(tmp_path):
 
 @pytest.mark.parametrize(("key", "value"), [
     ("store_file", '"../live.sqlite3"'), ("record_keep_days", "0"),
-    ("holding_max_age_seconds", "0"), ("absent_after_request_times", "0")])
+    ("holding_max_age_seconds", "0"), ("absent_after_request_times", "0"),
+    ("environment_file", '"../in-use.txt"'), ("follow_seconds", "0")])
 def test_each_live_switch_value_has_its_own_refusal(tmp_path, key, value):
     text, changed = re.subn(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
     assert changed == 1

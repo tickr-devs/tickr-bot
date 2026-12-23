@@ -65,6 +65,18 @@ cause `stopped-by-operator`; no failure alert, but one `operator-hold` reminder 
 which removes the marker and asks the host to start the bot container). See docs/api.md,
 "Commands" and "Start-bot".
 
+## Moving between paper and live
+
+Live trading is turned on and off in the apps ([live-control.md](live-control.md)). The bot moves
+by itself: it opens nothing new, and once nothing of its own is open it writes or deletes `[live]
+environment_file` in the data folder and restarts in the other environment. The watchdog and the
+API follow within seconds. A pause of new entries goes along.
+
+- It does not move: something is still open, or a money limit changed and waits for your
+  confirmation in the app. Home and the Trading mode card say which.
+- Never edit or delete the environment file by hand: the bot's switch, not the file, says whether
+  Live is on, and after its next start the bot moves again to where the switch says.
+
 ## Exit codes
 
 `python -m tickr.runtime preflight` and `run-bot`:
@@ -105,9 +117,9 @@ Every run prints JSON lines (`"record": "preflight" | "alert" | "bot-exit"`) to 
 7b. No operator stop marker (cause `stopped-by-operator`): a stop-bot command from the apps
    left `<data_dir>/<[runtime] stop_marker_file>`; `tickr clear-stop` removes it.
 7c. The database, when it exists, holds runs of this environment only (cause
-   `database-other-environment`; `database-unreadable` when it cannot be opened). After
-   changing `[run] environment`, move `data/tickr.sqlite3` aside and keep it: the apps then
-   no longer show the other environment's days.
+   `database-other-environment`; `database-unreadable` when it cannot be opened). Each environment
+   has its own file (`[environments.<name>] runs_database_file`), so moving between paper and live
+   needs nothing moved aside; the apps show the days of the environment the bot runs in.
 8. The active strategy builds and `[market_data] history_sessions` covers its history need. A
    failure is reported, but the bot still starts with entries off so it can protect positions.
 9. Broker token usable (only when no earlier check blocks the start and today has a session):
@@ -507,9 +519,9 @@ in the symbol; `tickr clear-fence` clears one earlier.
 
 ### `refused: the database holds runs of environment ...`
 
-One database belongs to one environment (spec section 10). After changing `[run] environment`,
-move `data/tickr.sqlite3` aside (keep it) or point `[run] data_dir` at another folder; the
-bot and the manual commands refuse to start on another environment's records.
+One database belongs to one environment (spec section 10): `[environments.<name>]
+runs_database_file` names a file that another environment wrote. Give each environment its own
+name there; the bot and the manual commands refuse to start on another environment's records.
 
 ## Fill to stop
 

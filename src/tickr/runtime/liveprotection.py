@@ -41,7 +41,8 @@ from tickr.settings_schema import PLATFORM, RECORDS, Applies, Loosens, Setting
 ADOPTED = "protection-adopted"  # journal kind: stricter protection values now in force
 IGNORED = "protection-change-ignored"  # journal kind: a new config version not adopted
 RISK = "risk"
-_NOT_SECTIONS = frozenset({RISK, "root", "digest", "text", "renamed_keys"})
+_NOT_SECTIONS = frozenset({RISK, "root", "digest", "text", "default_environment",
+                          "renamed_keys"})
 
 
 class IgnoredCause(StrEnum):
@@ -160,7 +161,8 @@ class LiveProtection:
             return None
         self._seen = digest
         try:
-            found = config_module.loads(raw, self.path, self.started.root)
+            found = config_module.loads(raw, self.path, self.started.root,
+                                        self.started.environment_name)
         except (ValueError, TypeError) as exc:  # ConfigError and a bad encoding are ValueError
             return Ignored(digest, IgnoredCause.INVALID, str(exc))
         other = self._other_changes(found)

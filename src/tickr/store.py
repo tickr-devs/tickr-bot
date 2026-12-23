@@ -20,9 +20,6 @@ from typing import Any
 
 from tickr.version import recorded
 
-# Database file name inside [run] data_dir (structural: the bot, the CLI and the API all use it).
-DATABASE_FILE = "tickr.sqlite3"
-
 _SCHEMA_V1 = (
     """CREATE TABLE runs (
         run_id TEXT PRIMARY KEY,

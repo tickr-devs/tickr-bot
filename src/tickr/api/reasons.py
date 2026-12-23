@@ -74,6 +74,13 @@ _GATE = _shapes(
      r"broker key generation variable (?P<variable>[A-Za-z0-9_]+) is not set"),
     ("restart_pending", r"restart pending: broker key generation (?P<generation>[0-9]+) is "
                         r"committed, this process runs another"),
+    # The Live switch (runtime/live_switch.py)
+    ("live_starting", r"live trading starts once no paper trade is open"),
+    ("live_turning_off", r"live trading is being turned off"),
+    ("live_limits_changed",
+     r"a money limit changed: live trading waits for the owner's confirmation"),
+    ("live_off", r"live trading is off"),
+    ("live_unreadable", r"the live trading switch is unreadable"),
 )
 
 
@@ -180,7 +187,9 @@ _FENCE = {
          + _NUM + r")")),
     "shutting-down": _shapes(("shutting_down", r"shutdown in progress")),
     "entry-stop": _shapes(("operator_command", r"(?:operator command|close-and-stop) \S+"),
-                          ("operator_emergency", r"operator emergency \S+")),
+                          ("operator_emergency", r"operator emergency \S+"),
+                          ("pause_unknown", r"whether new entries were paused before could not "
+                                            r"be read")),
     "replace-unresolved": _shapes(
         ("replace_unresolved", r"stop replace to (?P<stop_price>" + _NUM + r") not confirmed; "
          r"operator must look")),

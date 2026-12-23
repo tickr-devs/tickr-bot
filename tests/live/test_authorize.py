@@ -34,14 +34,15 @@ def repo(tmp_path, monkeypatch):
     name = next(n for n, e in shipped.environments.items() if e.requires_owner_authorization)
     folder = tmp_path / "keys"
     folder.mkdir()
-    text = path.read_text("utf-8").replace(f'environment = "{shipped.environment_name}"',
-                                           f'environment = "{name}"', 1)
-    text = text.replace(f'state_dir = "{shipped.broker_keys.state_dir}"',
+    text = path.read_text("utf-8").replace(f'state_dir = "{shipped.broker_keys.state_dir}"',
                         f'state_dir = "{folder}"', 1)
     text = _edit(text, f"[environments.{name}]", ("trading_enabled = false",
                                                  "trading_enabled = true"),
                  ('credential_state_file = ""', f'credential_state_file = "{folder / STATE}"'))
     path.write_text(text, "utf-8")
+    in_use = tmp_path / shipped.run.data_dir / shipped.live.environment_file
+    in_use.parent.mkdir()
+    in_use.write_text(name)
     cfg = config.load(path)
     monkeypatch.setenv(cfg.environment.generation_variable, "3")
     commit(cfg)
@@ -136,12 +137,12 @@ def test_a_record_written_while_another_environment_runs_opens_the_gate_after_th
     name = repo.environment_name
     other = next(n for n in repo.environments if n != name)
     path = repo.root / "config" / "bot.toml"
-    here = path.read_text("utf-8")
-    path.write_text(here.replace(f'environment = "{name}"', f'environment = "{other}"', 1), "utf-8")
+    in_use = repo.root / repo.run.data_dir / repo.live.environment_file
+    in_use.unlink()
     elsewhere = config.load(path)
     assert elsewhere.environment_name == other
     authorize.write(authorize.draft(elsewhere, name, NOW))
-    path.write_text(here, "utf-8")
+    in_use.write_text(name)
     assert config.trading_gate(config.load(path)).open
 
 

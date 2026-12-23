@@ -66,7 +66,6 @@ from tickr.runtime.alerts import (
 )
 from tickr.runtime.jobtimes import PRIVATE_MODE_MASK, check_timings
 from tickr.store import (
-    DATABASE_FILE,
     MIGRATIONS,
     EnvironmentMismatch,
     Store,
@@ -421,7 +420,7 @@ def _check_stop_marker(cfg: config_module.Config) -> Check:
 
 def _check_database(cfg: config_module.Config) -> Check:
     """Read-only: never creates, migrates or writes the bot's database."""
-    database = cfg.root / cfg.run.data_dir / DATABASE_FILE
+    database = cfg.database
     if not database.exists():
         return Check(CheckName.DATABASE, True, "not created yet")
     try:

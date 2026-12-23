@@ -14,6 +14,7 @@ from tickr.api import contract, reasons
 from tickr.engine.core import Fence
 from tickr.risk.daily import check_daily
 from tickr.risk.sizing import check_size
+from tickr.runtime.live_switch import PAUSE_UNKNOWN
 
 CORE = Path(reasons.__file__).resolve().parent.parent / "engine" / "core.py"
 
@@ -86,6 +87,7 @@ FENCE_SHAPES = [
      {"held": "50", "expected": "100"}),
     ("entry-stop", "operator command 0f1e", "operator_command", {}),
     ("entry-stop", "close-and-stop 0f1e", "operator_command", {}),
+    ("entry-stop", PAUSE_UNKNOWN, "pause_unknown", {}),
     ("replace-unresolved:c1", "stop replace to 11.85 not confirmed; operator must look",
      "replace_unresolved", {"stop_price": "11.85"}),
     ("stop-held:t1", "stop and close held: untracked SELL x1, x2 rests in ABCD after an "

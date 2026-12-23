@@ -100,7 +100,7 @@ from typing import Any, Protocol
 from tickr.api import authlimit, contract
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import NEW_YORK, CalendarCause, CalendarRefused, MarketDay, SessionCalendar
-from tickr.config import Config
+from tickr.config import Config, environment_moved
 from tickr.engine.core import (
     HANDED_WATCH_ENDED,
     WINDOW_HANDED_OVER,
@@ -114,7 +114,7 @@ from tickr.lock import recorded_holder
 from tickr.risk.timers import TradingWindow, WindowKind, trading_windows, window_at
 from tickr.runtime import jobtimes, key_change, stopmarker
 from tickr.runtime.alerts import Alerter, AlertKind, AlertOutcome, feed_path
-from tickr.store import DATABASE_FILE, Store
+from tickr.store import Store
 from tickr.types import OrderDetail, OrderState, Position
 
 START = "watchdog-start"
@@ -131,9 +131,10 @@ HOLD_UNREADABLE = "watchdog-hold-unreadable"  # the fences that hold entries cou
 HOLD_REMINDED = "hold_reminded"  # state-file field: the New York day last reminded of a hold
 UNCLEAN_END = "watchdog-unclean-end"  # the previous run ended without a stop signal
 STOPPED = "watchdog-stopped"  # this run ended on a stop signal
-KEY_ENDED_FOR = "key_ended_for"  # state-file field: the key generation a run ended to be given
-KEY_NOT_LOADED = "key_not_loaded"  # state-file field: the generation alerted as not loaded
+KEY_ENDED_FOR = "key_ended_for"  # state-file field: environment and key a run ended for
+KEY_NOT_LOADED = "key_not_loaded"  # state-file field: the same of a key alerted as not loaded
 KEY_MOVED = "watchdog-key-moved"  # this run ended to be started again with another broker key
+ENVIRONMENT_MOVED = "watchdog-environment-moved"  # likewise, in the environment the bot moved to
 RUN_MARKER_FAILED = "watchdog-run-marker-failed"
 LOGGED_AT = "logged_at"  # journal field: when the line was written (UTC)
 UNCLEAN_END_FIELD = "unclean_end"  # state-file field: the New York day last alerted
@@ -472,9 +473,13 @@ def _cause(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}" if isinstance(exc, BrokerError) else type(exc).__name__
 
 
-class KeyMoved(Exception):
-    """The broker key handed to a start is not the one this process holds: end, so the next
-    start loads it."""
+class Moved(Exception):
+    """A start now would load another broker key or another environment than this process has:
+    end, so the next start loads it. `kind`: the journal record that says which."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
 
 
 class Sentinel:
@@ -550,9 +555,11 @@ class Sentinel:
         self.operator_hold(now)
         self.relay()
         self.broker_key(now)
+        if environment_moved(self.config):
+            raise Moved(ENVIRONMENT_MOVED)
 
     def broker_key(self, now: datetime) -> None:
-        """End (`KeyMoved`) when a start would load another broker key, but follow the bot: while
+        """End (`Moved`) when a start would load another broker key, but follow the bot: while
         its database shows an open trade or a live order it stays on its key, whose account they
         are on. A key taken out stays in no process, whatever is held. It ends once for a key: a
         start that did not load it would not the next time either, so that one alerts and goes on
@@ -562,11 +569,12 @@ class Sentinel:
             self._remember(KEY_ENDED_FOR, None)
             return
         handed = key_change.handed_generation(self.config)
-        if handed is None or (handed and held(self._data_dir / DATABASE_FILE)):
+        if handed is None or (handed and held(self.config.database)):
             return
-        if self._state.get(KEY_ENDED_FOR) != handed and self._remember(KEY_ENDED_FOR, handed):
-            raise KeyMoved
-        self.alert_once(KEY_NOT_LOADED, str(handed), AlertKind.WATCHDOG_CANNOT_CHECK,
+        key = f"{self.config.environment_name} {handed}"  # each environment counts its own keys
+        if self._state.get(KEY_ENDED_FOR) != key and self._remember(KEY_ENDED_FOR, key):
+            raise Moved(KEY_MOVED)
+        self.alert_once(KEY_NOT_LOADED, key, AlertKind.WATCHDOG_CANNOT_CHECK,
                         f"{_ny(now)}: the broker key changed, but the watchdog does not run with "
                         "the new one and a restart does not help, so it cannot check positions "
                         "and orders. Its other checks go on. Read watchdog.jsonl and check the "
@@ -720,7 +728,7 @@ class Sentinel:
                              "stopped until you press Start")
         holds: dict[Fence, datetime] = {}
         try:
-            holds = entry_holds(self._data_dir / DATABASE_FILE)
+            holds = entry_holds(self.config.database)
         except sqlite3.Error as exc:
             self.journal.write(HOLD_UNREADABLE, {"at": now.isoformat(),
                                                  "error": type(exc).__name__})

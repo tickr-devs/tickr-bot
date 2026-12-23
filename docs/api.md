@@ -582,7 +582,9 @@ clients show the text.
   `authorization_not_checked` `{cause}`, `authorization_other_key`; of the broker key entered on the
   site: `credential_state_missing`, `credential_state_unreadable`, `credential_state_malformed`,
   `credential_state_other_environment`, `credentials_changing` `{change}`, `no_broker_key`,
-  `generation_variable_missing` `{variable}`, `restart_pending` `{generation}`.
+  `generation_variable_missing` `{variable}`, `restart_pending` `{generation}`; of the live trading switch
+  (docs/live-control.md): `live_starting`, `live_turning_off`, `live_limits_changed`, `live_off`,
+  `live_unreadable`.
 - `fences[].code` / `params`, by kind: `startup_reconcile_pending`; `positions_read_failed` /
   `open_orders_read_failed` `{error}` (an exception type name); `detail_budget`;
   `send_outcome_unknown`, `crashed_during_send`; `order_missing`; `status_unmapped` `{status}`;
@@ -597,7 +599,8 @@ clients show the text.
   `cancel_crashed`;
   `cancel_failed`; `cancel_not_sent` `{seconds}`; `given_up_order_filled`,
   `working_not_in_records`; `foreign_position`; `foreign_order`; `quantity_mismatch`
-  `{held, expected}`; `shutting_down`; `operator_command`, `operator_emergency`;
+  `{held, expected}`; `shutting_down`; `operator_command`, `operator_emergency`,
+  `pause_unknown` (the bot changed environments and could not read the pause of the one before);
   `replace_unresolved` `{stop_price}`; `held_after_replace`, `held_untracked_sell`
   `{orders, symbol}`; `exit_not_filled` `{order, quantity, symbol, seconds, filled, state}`;
   `close_not_sent` `{quantity, expected, symbol}` plus why the close was not due: `{session}`
