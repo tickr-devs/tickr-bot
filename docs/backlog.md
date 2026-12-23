@@ -519,7 +519,8 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
 `docs/ticker-bot-draft.md`. The landing page (W2) and the deployment (W8) are built in v1.
 
 - **W1** Spec for ticker.bot, written with the owner from the draft. Includes pricing and credits
-  (F6, moved here 2026-11-19) and the final scope of P2-P6. Status: not started.
+  (F6, moved here 2026-11-19) and the final scope of P2-P6. Status: a first description is written
+  outside the repository and waits for a decision on price and on one shared model or one per user.
 - **W3** Hidden full flow that only the owner can use on the public site: sign up, log in (email;
   maybe Google, Apple), what a user sees after sign-up, free tier or trial, paid subscription.
   Status: decided, details in W1.
@@ -544,10 +545,11 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
   Status: decided, scope in W1.
 - **W6** One bot per user in the cloud on a rented server (AWS or similar), with a limited set of
   settings and a model trained on them; no Tailscale, the apps connect to the server. Status:
-  decided, design in W1. The owner's own Sandbox bot moved there earlier (T15, done in v1).
+  decided, design in `docs/cloud-bots.md`; its order of work starts with parts that need no other
+  user. The owner's own Sandbox bot moved there earlier (T15, done in v1).
 - **W7** Broker token security for live accounts, designed before any server work: who holds the
   credentials, how they are stored, used and revoked, what happens on a leak. Status: decided as a
-  must, design in W1.
+  must, design in `docs/broker-connect.md` (Connect API); not built, O3 gates it.
 - **W15** Business market-data licence before the closed beta (Massive Business, about 2,499 USD a
   month, startup discount through sales). Status: decided (2026-11-19), before the beta.
 - **W16** An early, simple build submitted to Apple to test App Store rule 3.2.1(viii) before the
@@ -563,15 +565,17 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
 - **P4** Updates and data: a bot update never runs with a position open, database migration with
   backup, export of logs and a diagnostics bundle without secrets.
 - **P6** User documentation in the apps and on the site (English and Spanish): setup, every setting, every refusal
-  cause, what to do on each alert.
+  cause, what to do on each alert. Status: the texts are in `docs/help` in both languages, with a
+  test that every setting, reason and alert is covered. Left: show them in the apps and on the site
+  (mockup first), and the settings of a strategy if users get any.
 
 Exit: W1 agreed, W3-W7, W15-W17 and the kept P items built; a new user signs up, connects Webull and
 runs a full Sandbox day on the cloud bot.
 
 ## v6: Selling it (only if the owner still wants to after v5)
 
-- **F1** Check the "Tickr" trademark, buy the domain, add a license file (the repository is public
-  without one).
+- **F1** Check the "Tickr" trademark with a lawyer before money goes into the name. Done: the domain,
+  and a license file (all rights reserved) in every repository.
 - **F4** Company, securities lawyer (tool, not advice), direct sale of the notarized Mac app by
   subscription (App Store rule 3.2.1(viii) blocks trading apps from individuals), closed beta.
 
