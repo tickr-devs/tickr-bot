@@ -178,7 +178,7 @@ jobs:
                                    lightgbm.Dataset(x, x[:, 0] > 99), 2)
           assert booster.predict(x)[-1] > booster.predict(x)[0]
           assert numba.njit(lambda a: a + 1)(1) == 2
-          assert duckdb.sql("select 1").fetchone() == (1,)
+          assert duckdb.sql("select 1").fetchall() == [(1,)]
           '
           docker image ls tickr:ci
       # tickr-auth's own image (ops/auth/Dockerfile): built with the server's uid as
