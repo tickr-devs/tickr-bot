@@ -17,6 +17,7 @@ from tickr.calendar import SessionCalendar
 from tickr.model import massive, serve
 from tickr.model.errors import ModelRefused
 from tickr.model.live import MinuteResult, Refusal
+from tickr.runtime.bar_arrivals import BarArrivals
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = config.load(ROOT / "config" / "bot.toml")
@@ -157,6 +158,69 @@ def test_a_day_that_is_not_whole_refuses(published, monkeypatch, day, cause, gap
     with pytest.raises(ModelRefused) as exc:
         list(serve.earlier_days(BASE, CALENDAR, TODAY))
     assert exc.value.cause == want
+
+
+YESTERDAY = CALENDAR.day(datetime.date(2026, 11, 16))
+OPEN, CLOSE = (int(at.timestamp()) * 10**9
+               for at in (YESTERDAY.premarket_open, YESTERDAY.extended_close))
+SECOND = 10**9
+
+
+def bot_record(root, acks, drops=(), last=CLOSE - MINUTE):
+    """Yesterday as the running bot records it: its first bar a minute after the open, its last
+    just after the close. `acks`: when the bars were acknowledged; `drops`: (down, up)."""
+    cfg = dataclasses.replace(BASE, root=root)
+    log = BarArrivals(cfg, lambda name, exc: pytest.fail(f"{name}: {exc!r}"),
+                      clock=lambda: last + 62 * SECOND)
+    log.live_since = lambda at: max((a for a in acks if a <= at), default=None)
+    records = [(start + 61 * SECOND, start) for start in (OPEN, OPEN + 60 * MINUTE, last)]
+    for at, start in sorted([*records, *((up, None) for _, up in drops)]):
+        if start is None:
+            log.gap(next(d for d, up in drops if up == at), at, "closed")
+        else:
+            log.add({"sym": "AAA", "s": start // 10**6, "o": 1.0, "c": 1.1, "h": 1.2, "l": 0.9,
+                     "v": 10}, at)
+    log.stop()
+    return cfg
+
+
+@pytest.mark.parametrize(("acks", "drops"), [
+    ([OPEN - 600 * MINUTE], []),  # listening since the evening before
+    ([OPEN - SECOND], []),
+    ([OPEN - 90 * MINUTE, OPEN - 30 * MINUTE],  # two drops in the night, both over by the open
+     [(OPEN - 95 * MINUTE, OPEN - 90 * MINUTE), (OPEN - 35 * MINUTE, OPEN - 30 * MINUTE)]),
+])
+def test_a_day_the_bot_listened_through_is_whole(published, tmp_path, acks, drops):
+    published["2026-11-16"] = "history_file_missing"
+    cfg = bot_record(tmp_path, acks, drops)
+    day, frame = list(serve.earlier_days(cfg, CALENDAR, TODAY))[-1]
+    assert day == "2026-11-16" and list(frame.window_start) == [OPEN, OPEN + 60 * MINUTE,
+                                                                CLOSE - MINUTE]
+
+
+@pytest.mark.parametrize(("acks", "drops", "last"), [
+    ([OPEN + SECOND], [], CLOSE - MINUTE),  # the bot started late
+    ([OPEN - 9 * MINUTE, OPEN + SECOND], [(OPEN - MINUTE, OPEN + SECOND)], CLOSE - MINUTE),
+    ([OPEN - 9 * MINUTE, OPEN + 9 * MINUTE], [(OPEN + 8 * MINUTE, OPEN + 9 * MINUTE)],
+     CLOSE - MINUTE),
+    ([OPEN - 9 * MINUTE], [], CLOSE - 30 * MINUTE),  # it stopped before the close
+])
+def test_a_day_the_bot_did_not_listen_through_refuses(published, tmp_path, acks, drops, last):
+    published["2026-11-16"] = "history_file_missing"
+    cfg = bot_record(tmp_path, acks, drops, last)
+    with pytest.raises(ModelRefused, match="previous_day_gaps"):
+        list(serve.earlier_days(cfg, CALENDAR, TODAY))
+
+
+def test_a_night_restart_of_the_bot_leaves_the_day_whole(published, tmp_path):
+    """The run before it wrote a drop of the night into the day's folder and ended."""
+    published["2026-11-16"] = "history_file_missing"
+    cfg = dataclasses.replace(BASE, root=tmp_path)
+    before = BarArrivals(cfg, lambda *a: pytest.fail(str(a)), clock=lambda: OPEN - 60 * MINUTE)
+    before.gap(OPEN - 95 * MINUTE, OPEN - 90 * MINUTE, "closed")
+    before.stop()
+    bot_record(tmp_path, [OPEN - 50 * MINUTE])
+    assert len(list(serve.earlier_days(cfg, CALENDAR, TODAY))[-1][1]) == 3
 
 
 def test_two_bundles_of_two_session_policies_refuse(monkeypatch):

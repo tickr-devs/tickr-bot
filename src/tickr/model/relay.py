@@ -91,7 +91,8 @@ class FrameRelay:
             self._stopped = True
             self._cond.notify_all()
         self.stream.detach_tap(self)
-        self._thread.join(timeout_seconds)
+        if self._thread.ident is not None:  # else it could not even be started
+            self._thread.join(timeout_seconds)
 
     # --- the stream's side (StreamTap) ------------------------------------------------------
 
@@ -271,9 +272,9 @@ class RelayedStream:
         self.ask([symbol])
         return True
 
-    def wait_mark(self, at_ns: int, timeout_seconds: float) -> bool:
-        """Wait until everything received up to `at_ns` is applied; False when the time passed or
-        the stream failed first."""
+    def wait_mark(self, at_ns: int, timeout_seconds: float | None = None) -> bool:
+        """Wait until everything received up to `at_ns` is applied; False when the stream failed
+        or `timeout_seconds` (None: no bound) passed first."""
         with self._cond:
             self._cond.wait_for(lambda: self.failed is not None or self.mark_ns >= at_ns,
                                 timeout_seconds)

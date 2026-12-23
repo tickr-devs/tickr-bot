@@ -206,6 +206,8 @@ def _configured_run_adapters(cfg: config_module.Config,
         if len(built) != 1:  # run builds exactly one bars sink, before it builds the feed
             raise RuntimeError(f"on_feed needs one stream_bars sink, has {len(built)}")
         bars, totals = built[0]
+        if arrivals is not None:
+            arrivals.live_since = feed.stream.bars_live_since
         lists = DayLists(cfg, MassiveScreeners(
             cfg, totals, record=TypesLog(cfg, now=NOW, on_error=on_stream_error)), now=NOW)
         return MassiveMarket(cfg, lists, profiles, bars, feed, now=NOW,

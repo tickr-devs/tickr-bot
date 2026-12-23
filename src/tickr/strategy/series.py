@@ -5,9 +5,10 @@ come out without walking the history again.
 `SymbolSeries` gives exactly the values of the functions in `tickr.strategy.indicators` over the
 same bars: the same Decimal operations in the same order, only kept between bars instead of
 recomputed (tests/strategy/test_series.py checks equality on random bars). So a strategy that
-reads a series decides the same whether the series was built from a whole bar list at once
-(replay, backtest, research: `SymbolSeries.of`) or kept by the bot and appended one completed
-minute at a time.
+reads a series decides the same whether the series was kept and appended one completed minute at
+a time (the bot; the replay, and the backtest and research that run through it) or built from a
+whole bar list at once (`SymbolSeries.of`: a strategy whose context carries no series, or one
+that does not cover its needs).
 
 What a series keeps is what the strategy asked for in its `SeriesNeeds`: the EMA and ATR
 periods it reads, how many latest bars (of any session) and latest bars of the current session
