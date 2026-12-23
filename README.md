@@ -8,6 +8,7 @@ Renamed from Aperture on 2026-11-15.  <!-- rename-keep -->
 - Broker facts: [`docs/webull-facts.md`](docs/webull-facts.md)
 - Decisions: [`docs/decisions.md`](docs/decisions.md)
 - Later work: [`docs/backlog.md`](docs/backlog.md)
+- Help for users: [English](docs/help/en.md), [Spanish](docs/help/es.md)
 
 ```
 pip install -e ".[dev]"
@@ -29,3 +30,7 @@ Tickr was split on 2026-11-27. This repository holds the bot, its API, the model
 ## Releases
 
 Actions > release > Run workflow tags main with the next semver and opens a GitHub Release.
+
+## License
+
+All rights reserved; see [LICENSE](LICENSE).
