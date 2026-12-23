@@ -1380,12 +1380,14 @@ news_probe_earnings_lookback_days = 7
 news_probe_dir = "massive/news-probe"
 # Folder, relative to [run] data_dir, of the feed-arrival captures of `tickr probe-feed-arrival` (one sub-folder per New
 # York date, one gzip JSONL file per run) and of the running bot's own captures (arrival_log_enabled): every Massive
-# minute bar with its receipt time, for measurement only; read by tickr.model.arrival.
+# minute bar with its receipt time; read by tickr.model.arrival for the measurement and by tickr.model.serve for the
+# model's previous session when Massive has not published that day's file yet.
 arrival_dir = "massive/arrival"
 # true: the running bot records when each minute bar reached it, on its own stream connection, in arrival_dir (the
 # record a training row needs to use only bars the live bot had in hand); false: it does not. About 24 bytes a bar on
-# synthetic bars, so an estimated 50 MB a day at 2 million bars (not measured on a live day); no decision depends on
-# it; read by tickr.runtime.bar_arrivals through tickr.cli.
+# synthetic bars, so an estimated 50 MB a day at 2 million bars (not measured on a live day). The model has no other
+# source for the previous session before Massive publishes its file; read by tickr.runtime.bar_arrivals through
+# tickr.cli.
 arrival_log_enabled = true
 # Seconds between two flushes of the open capture to disk (a crash loses at most this much); a convenience pace of the
 # recorder, no decision depends on it; the running bot writes its waiting bars at the same pace; read by
