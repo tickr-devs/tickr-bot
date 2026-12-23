@@ -1973,6 +1973,9 @@ def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState 
     return key
 
 
+NO_KEY = "no broker key is connected"  # the one cause that says for certain there is no key
+
+
 def committed_key(config: Config, env: EnvironmentConfig) -> CredentialState | GateResult:
     """`credential_state` without the question which key this process runs."""
     path = Path(env.credential_state_file)
@@ -1997,7 +2000,7 @@ def committed_key(config: Config, env: EnvironmentConfig) -> CredentialState | G
     if type(generation) is not int or type(issued) is not int or not 0 <= generation <= issued:
         return GateResult(False, "broker credential state is malformed")
     if generation == 0:
-        return GateResult(False, "no broker key is connected")
+        return GateResult(False, NO_KEY)
     if not isinstance(owner, str) or not owner or not isinstance(digest, str) \
             or not ACCOUNT_DIGEST.match(digest) \
             or not all(isinstance(record[shown], str) and record[shown] for shown in SHOWN_OF_KEY):

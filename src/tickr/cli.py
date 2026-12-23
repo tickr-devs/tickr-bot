@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from tickr import config as config_module
 from tickr import overrides
@@ -62,6 +62,7 @@ from tickr.store import MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
 
 if TYPE_CHECKING:
+    from tickr.live.control import Switch
     from tickr.live.fence import LiveFence
     from tickr.observers.runner import ObserverSet
     from tickr.runtime.account import DisplayReads
@@ -308,17 +309,21 @@ class _Interrupt:
 @contextmanager
 def _engine(path: Path, broker: Broker | None = None,
             precheck: Callable[[Engine], None] | None = None, *,
-            opens_trades: bool, recover: bool = True) -> Iterator[Engine]:
+            opens_trades: bool, recover: bool = True,
+            environment: str | None = None) -> Iterator[Engine]:
     """Lock, open the store, recover (not with `recover=False`: a command that must send
     nothing, such as resolve-order, gets the engine before any reconcile or step; the next
     bot start recovers as always). `precheck` runs on the records before recovery (which
     may already send cancels or orders). A command that can open a trade (`opens_trades`)
     refuses without a code version; one that only manages, exits or unfences existing trades
     (resume, exit-all, clear-fence) is never blocked by it: it records "-" (shown as null) and
-    prints the cause, because closing a position must always work."""
+    prints the cause, because closing a position must always work. `environment`: whose
+    records to open, when not the one the bot runs in."""
     from tickr.runtime.live_switch import keep_pause
 
     cfg = config_module.load(path)
+    if environment is not None:
+        cfg = dataclasses.replace(cfg, run=dataclasses.replace(cfg.run, environment=environment))
     try:
         version = _code_version(cfg)
     except CodeVersionUnknown as exc:
@@ -1251,6 +1256,14 @@ def _check_config(path: Path) -> int:
     return 1 if problems else 0
 
 
+def _typed(name: str, purpose: str) -> bool:
+    """Whether the operator typed `name`; without a terminal (docker run without -it), no."""
+    try:
+        return input(f"Type {name} {purpose}: ").strip() == name
+    except EOFError:
+        return False
+
+
 def _authorize(args: argparse.Namespace) -> int:
     """Shows what the record will name, and writes it only when the owner types the
     environment's name (docs/deploy-server.md)."""
@@ -1266,11 +1279,7 @@ def _authorize(args: argparse.Namespace) -> int:
         print(f"most lost in a day: {cfg.risk.max_daily_loss_usd} USD, largest position: "
               f"{cfg.risk.position_notional_cap_usd} USD (both can be changed in the app)")
         print("This allows trading with real money once live trading is turned on.")
-        try:
-            typed = input(f"Type {found.environment} to authorize: ")
-        except EOFError:  # no terminal to type in (docker run without -it)
-            typed = ""
-        if typed.strip() != found.environment:
+        if not _typed(found.environment, "to authorize"):
             print("nothing was written")
             return 1
         authorize.write(found)
@@ -1278,6 +1287,74 @@ def _authorize(args: argparse.Namespace) -> int:
         print(f"refused: {exc}")
         return 1
     print(f"written: {found.path}, revision {found.revision}")
+    return 0
+
+
+class _NoKey:
+    """The broker of an account no key reads: nothing can be read or sent."""
+
+    def __getattr__(self, name: str) -> object:
+        raise BrokerError("no key reads this account")
+
+
+def _unread(cfg: config_module.Config, armed: Switch) -> str | None:
+    """The digest of the account the key in place reads, None without a key. ManualRefused if it
+    is the one live trading ran on, or if which one it is cannot be told: never taken as gone."""
+    from tickr.live.control import Winding
+
+    named = dataclasses.replace(cfg, run=dataclasses.replace(cfg.run,
+                                                             environment=armed.environment))
+    key = config_module.committed_key(named, named.environment)
+    if isinstance(key, config_module.GateResult):
+        if key.cause != config_module.NO_KEY:
+            raise ManualRefused(key.cause)
+        return None
+    if key.account_digest != armed.account_digest:
+        return key.account_digest
+    if armed.winding is Winding.LIMITS:
+        raise ManualRefused("live trading waits for its changed money limits: confirm them or "
+                            "turn it off in the app")
+    raise ManualRefused("the key in place is for the account live trading ran on, so the bot turns "
+                        "it off itself once nothing is open; if that account is gone, remove its "
+                        "key on the site first")
+
+
+def _give_up_live(args: argparse.Namespace) -> int:
+    """Turn a Live switch off whose account no key reads any more (docs/operations.md)."""
+    from tickr.live.control import LiveRefused, State, StoreUnusable
+    from tickr.live.environments import live_environments, open_store
+
+    cfg = config_module.load(args.config)
+    name = args.environment
+    if name not in live_environments(cfg):
+        raise ManualRefused(f"live trading cannot be turned on for {name}")
+    try:
+        store = open_store(cfg)
+        armed = store.switch(name)
+        if armed.state is not State.WINDING_DOWN:
+            raise ManualRefused("live trading is not being turned off")
+        _unread(cfg, armed)
+        with _engine(args.config, cast(Broker, _NoKey()), opens_trades=False, recover=False,
+                     environment=name) as engine:
+            print("Look in the broker's app first: whatever the old account still holds stays "
+                  "there, and the bot will not watch it.")
+            for trade in engine.trades():
+                print(f"open in the records, closed there only: {trade.trade_id} {trade.symbol}")
+            for order in engine.live_orders():
+                print(f"order in the records, ended there only: {order.client_order_id} "
+                      f"{order.symbol}")
+            if not _typed(name, "to turn live trading off"):
+                print("nothing was changed")
+                return 1
+            # Again: the site and its key worker ran on while the name was typed.
+            store.give_up(name, _unread(cfg, armed), NOW(), engine.write_off_account)
+    except StoreUnusable as exc:
+        raise ManualRefused(str(exc)) from exc
+    except LiveRefused as exc:
+        raise ManualRefused(exc.cause.value) from exc
+    except sqlite3.Error as exc:
+        raise ManualRefused(f"the records cannot be used ({type(exc).__name__})") from exc
+    print("live trading is off: the bot goes back to paper at its next start")
     return 0
 
 
@@ -1380,6 +1457,10 @@ def main(argv: list[str] | None = None) -> int:
                                "environment that requires one, for the broker key and the "
                                "configuration in place now (docs/deploy-server.md)")
     authorize.add_argument("environment", help="the environment's name in [environments]")
+    give_up = sub.add_parser("give-up-live", help="with the bot stopped: turn live trading off "
+                             "when the account it ran on is no longer read by any key "
+                             "(docs/operations.md)")
+    give_up.add_argument("environment", help="the environment's name in [environments]")
     sub.add_parser("clear-stop", help="allow starts again after an operator stop-bot command")
     sub.add_parser("probe-news-delay", help="read-only, runs until Ctrl-C: polls Massive news, "
                    "Benzinga news and earnings and records each record's receipt time "
@@ -1444,6 +1525,8 @@ def main(argv: list[str] | None = None) -> int:
             return _close_gone(args)
         if args.command == "authorize-environment":
             return _authorize(args)
+        if args.command == "give-up-live":
+            return _give_up_live(args)
         if args.command == "clear-stop":
             return _clear_stop(args.config)
         if args.command == "check-config":

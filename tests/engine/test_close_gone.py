@@ -69,6 +69,25 @@ def test_a_trade_gone_with_the_reset_closes_and_its_fences_clear(store):
     assert realized_loss_today(e, now) is None and realized_loss_week(e, now) is None
 
 
+@pytest.mark.parametrize("closed", [False, True])
+def test_an_account_no_key_reads_is_written_off_without_a_read(store, monkeypatch, closed):
+    b, e, t = held_then_reset(store)
+    if closed:  # a trade that ended with an order whose outcome was never read
+        with store.transaction():
+            e._close_row(e.trade(t), "test")
+    assert e.live_orders()
+    sent = len(b.sent)
+    for read in ("order_detail", "positions", "open_orders"):
+        monkeypatch.setattr(b, read, None)  # calling one fails
+    e.write_off_account()
+    assert (e.trades(), e.live_orders(), len(b.sent)) == ([], [], sent)
+    (row,) = store.query("SELECT close_cause FROM trades")
+    assert row["close_cause"] == ("test" if closed else GONE_CLOSED)
+    (entry,) = legs(e, t, Leg.ENTRY)
+    assert entry.client_order_id in {r.key for r in store.journal(ORDER_RESOLVED)}
+    assert realized_loss_today(e, datetime.now(UTC)) is None
+
+
 def test_unsold_shares_with_no_live_order_make_the_money_unknown(store):
     b, e, t = held_then_reset(store)
     with store.transaction():  # its stop already ended in our records

@@ -79,7 +79,8 @@ they are and the exposure is reported, never managed from another account.
 
 `tickr.live.control.Cause`: `live_not_off`, `live_still_ending`, `authority_pending`, `not_the_owner`,
 `session_revoked`, `intent_unknown`, `intent_closed`, `intent_expired`, `intent_stale`,
-`proof_used`, `proof_mismatch`, `live_not_winding_down`, `not_flat`, `admissions_unresolved`.
+`proof_used`, `proof_mismatch`, `live_not_winding_down`, `not_flat`, `account_still_read`,
+`admissions_unresolved`.
 
 `tickr.live.dispatch.Refusal`: `live_off`, `entries_stopped`, `authority_changed`,
 `authority_unknown`, `old_sender`, `exposure_unknown`, `over_reconciled_quantity`,
@@ -107,6 +108,11 @@ bought, and with nothing open the bot stays where it is until the owner confirms
 turns Live off. Every other cause (`off`, `authority`, `security`) ends in `off` once a broker
 read begun after the last send shows nothing of the bot's open. Entries see all of this as a closed
 trading gate with its own code; the fence decides about each order by itself.
+
+If the armed account is read by no key any more, no such read can come and Live stays winding down.
+Nothing opens, and the operator ends it with `tickr give-up-live` ([operations.md](operations.md)):
+in one step it ends that account's trades and orders in the bot's records and turns Live off. It
+refuses while the key in place reads that account, or which account it reads is unknown.
 
 ## Storage
 
@@ -145,5 +151,3 @@ the authority.
 
 - The apps do not send Apple's proof of their step-up key yet, so with `[api]
   step_up_attested_only` no device can turn Live on (`docs/backlog.md` M8).
-- **A stuck wind-down.** If the armed account is gone, no flat read is possible; the owner sees
-  it and has a path to act.

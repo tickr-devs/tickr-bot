@@ -77,6 +77,18 @@ API follow within seconds. A pause of new entries goes along.
 - Never edit or delete the environment file by hand: the bot's switch, not the file, says whether
   Live is on, and after its next start the bot moves again to where the switch says.
 
+- **It stays on "Turning off"** because the account Live ran on is gone, or its key was removed or
+  replaced, so no read can show that nothing is open there:
+  1. If its key is still connected, remove it on the site at once. While a key for that account is in
+     place, or its state is unknown or changing, the command below refuses.
+  2. Look at that account in the broker's app, if it still opens, and close what it holds.
+  3. Stop the bot, then `tickr give-up-live <environment>`. It lists the open trades and orders of
+     the bot's records and asks for the environment's name. Then it closes those trades and ends
+     those orders in the records only: it reads nothing at the broker and sends no order.
+     `close-gone` is not needed, and would ask the account of the new key. The trades close as
+     `gone-at-broker-closed-by-operator`, with their money unknown.
+  4. Start the bot: it goes back to paper.
+
 ## Exit codes
 
 `python -m tickr.runtime preflight` and `run-bot`:
