@@ -444,3 +444,22 @@ def test_a_browser_page_signs_the_accounts_other_devices_out(settings, serve, pr
     cookie, _, _ = opened(server, provider)
     with page(server, cookie) as ws:
         assert ask(ws, "d1", "DELETE", "/devices?others=1")["status"] == 404
+
+
+def test_a_browser_page_reads_and_sets_the_accounts_mark(settings, serve, provider):  # noqa: F811
+    routes = frozenset({"/account/onboarding"})
+    on = replace(settings, web=replace(settings.web, read_routes=routes))
+    server = serve(on)
+    assert sign_in(server, grant(provider, sv=0), "Dana iPhone")[0].status == 200
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as ws:
+        assert ask(ws, "r1", "GET", "/account/onboarding")["body"]["tour_seen_at"] is None
+        answer = ask(ws, "w1", "POST", "/account/onboarding/tour-seen", body={})
+        assert answer["status"] == 200, answer
+        assert answer["body"]["tour_seen_at"] is not None
+    # Over HTTP the cookie sets nothing, and a page that does not read the marks cannot set them.
+    assert web(server, "POST", "/account/onboarding/tour-seen", cookie, body={})[0].status == 403
+    server = serve(replace(on, web=replace(settings.web, read_routes=frozenset({"/status"}))))
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as ws:
+        assert ask(ws, "w1", "POST", "/account/onboarding/tour-seen", body={})["status"] == 404
