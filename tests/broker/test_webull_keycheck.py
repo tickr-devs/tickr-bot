@@ -3,11 +3,17 @@ that a short silence of the broker is never taken for a refusal."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
-from tickr.broker.enrollment import EnrollmentRefused, TokenState
+from tickr.broker import webull
+from tickr.broker.enrollment import Candidate, EnrollmentRefused, TokenState
 from tickr.broker.webull.keycheck import CheckUnavailable, KeyRefused, Token, WebullKeyCheck
+from tickr.config import load
 
+ROOT = Path(__file__).parents[2]
 ACCOUNTS = [{"account_id": "ID-1", "account_number": "5XA14821", "account_label": "Margin",
              "account_class": "INDIVIDUAL_MARGIN"},
             {"account_id": "ID-2", "account_number": "5XA11190", "account_class": "CRYPTO"}]
@@ -101,3 +107,23 @@ def test_no_answer_later_only_means_ask_again():
 def test_a_token_state_nobody_knows_is_refused_not_guessed():
     with pytest.raises(EnrollmentRefused, match="does not know"):
         WebullKeyCheck(Session(created=["VERIFIED"])).begin()
+
+
+@pytest.mark.parametrize("name", ["sandbox", "production"])
+@pytest.mark.parametrize("running", ["sandbox", "production"])
+def test_a_key_is_asked_about_at_its_own_environments_host(monkeypatch, name, running):
+    shipped = load(ROOT / "config" / "bot.toml")
+    config = replace(shipped, run=replace(shipped.run, environment=running))
+    asked = []
+    monkeypatch.setattr(webull, "CandidateSession", lambda *args: asked.append(args))
+    webull.key_check(config, name, Candidate("KEY-1", "SECRET-1"))
+    [(settings, key, secret)] = asked
+    there = config.webull_connections[name]
+    assert (settings.trading_host, settings.http_port, settings.allowed_hosts,
+            settings.region_id) == (there.http_host, there.http_port, there.hosts, there.region_id)
+    assert (key, secret) == ("KEY-1", "SECRET-1")
+
+
+def test_the_two_environments_have_different_hosts():
+    links = load(ROOT / "config" / "bot.toml").webull_connections
+    assert links["sandbox"].http_host != links["production"].http_host

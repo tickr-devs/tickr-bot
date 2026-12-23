@@ -10,10 +10,7 @@ never waits for their ~40 market-data reads. That thread only reads market data,
 records (`CaptureWriter`, one lock around every write) and folds the session bars (`SessionFolds`,
 one lock); the loop collects a finished pass on a later pass (`collect`, never waits) and does
 everything else itself: the journal, the discovery.jsonl pass record, the candidate list. Strategy
-evaluation is `runtime.evaluation`; the service copies its WATCH set into `watch`. The
-screener-signal observer (`observers.ignition`, optional) gets each pass's
-screener rows and snapshot quotes on the discovery thread and the stream's quotes on the
-provider's thread (it has its own lock); its open paper trades are followed on the stream.
+evaluation is `runtime.evaluation`; the service copies its WATCH set into `watch`.
 """
 
 from __future__ import annotations
@@ -55,7 +52,6 @@ from tickr.data.discovery import (
 from tickr.data.folds import SessionFolds
 from tickr.data.health import FanOut, StreamHealth, StreamState
 from tickr.engine.core import Engine, Leg
-from tickr.observers.ignition import Ignition
 from tickr.runtime.profiles import ProfileRecorder
 from tickr.runtime.screeners import ScreenerRecorder, decision_session
 from tickr.store import Store
@@ -69,10 +65,6 @@ DISCOVERY_FAILED = "discovery-failed"
 # A capture record outside discovery (the screener recorder's lists or a bot-start event) not
 # written: `what` names it; the run goes on without it.
 CAPTURE_FAILED = "capture-failed"
-# The screener-signal observer failed in a pass (discovery and trading go on).
-IGNITION_FAILED = "ignition-failed"
-# `[observers] ignition` could not be loaded at start (the bot runs without it).
-IGNITION_NOT_LOADED = "ignition-not-loaded"
 PROFILE_RECORDER = "profile-recorder"  # its `what` for the profile recorder after a pass
 # The day's discovery.jsonl could not seed the refused-symbol memory (the bot starts with it empty).
 REFUSED_SYMBOLS_UNREAD = "refused-symbols-unread"
@@ -216,47 +208,6 @@ class DiscoveryOutcome:
     seconds: float  # how long the pass took (monotonic clock)
     result: DiscoveryResult | None  # None when it failed
     error: Exception | None  # why it failed (any exception: never raised into the loop)
-    ignition_error: Exception | None = None  # the screener-signal observer's failure, if any
-
-
-class _Tee:
-    """Discovery's capture sink: the capture writer, then the screener-signal observer. An
-    observer failure is kept (journaled by the loop) and never reaches discovery."""
-
-    def __init__(self, capture: CaptureWriter | None, ignition: Ignition) -> None:
-        self.capture = capture
-        self.ignition = ignition
-        self.error: Exception | None = None
-
-    def _observe(self, call: Callable[[], None]) -> None:
-        try:
-            call()
-        except Exception as exc:  # noqa: BLE001 - an observer never stops discovery
-            self.error = self.error or exc
-
-    def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime,
-                 *, session: ScreenerSession | None = None) -> None:
-        """Captured to screener.jsonl, an extended pass's lists with their session; only
-        regular-session lists reach the ignition observer."""
-        if self.capture is not None:
-            self.capture.screener(rows, provider, receipt_time, session=session)
-        if session is None:
-            self._observe(lambda: self.ignition.screener(rows, provider, receipt_time))
-
-    def screener_skipped(self, kinds: Sequence[ScreenerKind], cause: str, source: str,
-                         receipt_time: datetime) -> None:
-        if self.capture is not None:
-            self.capture.screener_skipped(kinds, cause, source, receipt_time)
-
-    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime,
-             *, session: ScreenerSession | None = None) -> None:
-        if self.capture is not None:
-            self.capture.bars(bars, provider, receipt_time, session=session)
-
-    def quotes(self, quotes: Sequence[Quote], provider: str, source: str) -> None:
-        if self.capture is not None:
-            self.capture.quotes(quotes, provider, source)
-        self._observe(lambda: self.ignition.quotes(quotes, provider, source))
 
 
 Spawn = Callable[[Callable[[], None]], threading.Thread | None]
@@ -363,7 +314,7 @@ class MarketRuntime:
                  health: StreamHealth, inbox: StreamInbox, capture: CaptureWriter | None,
                  calendar: SessionCalendar | None,
                  now: Callable[[], datetime], monotonic: Callable[[], float],
-                 spawn: Spawn = daemon_thread, ignition: Ignition | None = None) -> None:
+                 spawn: Spawn = daemon_thread) -> None:
         self.engine = engine
         self.config = config
         self.source = source
@@ -374,14 +325,11 @@ class MarketRuntime:
         self.session_folds = SessionFolds()  # each symbol's session, from pass to pass
         self.now = now
         self.monotonic = monotonic
-        self.ignition = ignition
         listeners: list[QuoteListener] = [health, inbox]
         self.captured_quotes: TradedQuotes | None = (
             None if capture is None else TradedQuotes(capture))
         if self.captured_quotes is not None:
             listeners.append(self.captured_quotes)
-        if ignition is not None:
-            listeners.append(ignition)
         self.listener = FanOut(*listeners, on_error=inbox.on_listener_error)
         self.settings = DiscoverySettings.from_config(config)
         self.subscribed: set[str] = set()
@@ -501,12 +449,6 @@ class MarketRuntime:
             return set()
         return {c.instrument.symbol for c in self.discovery.candidates}
 
-    def _observer_symbols(self) -> set[str]:
-        """The symbols the observers watch, the screener-signal observer's open paper trades
-        included."""
-        paper = set() if self.ignition is None else self.ignition.watching()
-        return self.observer_watch | paper
-
     def _sync_subscriptions(self) -> None:
         """One pass of `_apply_subscriptions`; a change of the bot's subscribed set is
         journaled as `stream-subscriptions`: the symbols `added` and `removed` by this pass,
@@ -536,7 +478,7 @@ class MarketRuntime:
         essential = self._position_symbols() | self._entry_symbols() | self.watch
         if self.captured_quotes is not None:
             self.captured_quotes.symbols = frozenset(essential)
-        desired = essential | self._candidate_symbols() | self._observer_symbols()
+        desired = essential | self._candidate_symbols() | self.observer_watch
         removed = self.subscribed - desired
         if removed:
             try:
@@ -659,9 +601,7 @@ class MarketRuntime:
         # Everything the thread uses is taken here; it never touches the store, the engine,
         # subscriptions or this object's state.
         source = _StopsBetweenRequests(self.source, self._worker.stopping)
-        settings, screen, ignition = self.settings, self.screen, self.ignition
-        tee = None if ignition is None else _Tee(self.capture, ignition)
-        capture = self.capture if tee is None else tee
+        settings, screen, capture = self.settings, self.screen, self.capture
         refused, checked, folds, clock, monotonic = (
             self._refused_symbols, self._checked_symbols, self.session_folds, self.now,
             self.monotonic)
@@ -673,14 +613,7 @@ class MarketRuntime:
                                   refused, folds, checked, session)
             except Exception as exc:  # noqa: BLE001 - collected and journaled by the loop
                 return DiscoveryOutcome(now, clock(), monotonic() - begun, None, exc)
-            failed: Exception | None = None
-            if tee is not None and ignition is not None:
-                failed = tee.error
-                try:
-                    ignition.after_pass(day, result.universe_symbols(), clock())
-                except Exception as exc:  # noqa: BLE001 - journaled by the loop
-                    failed = failed or exc
-            return DiscoveryOutcome(now, clock(), monotonic() - begun, result, None, failed)
+            return DiscoveryOutcome(now, clock(), monotonic() - begun, result, None)
 
         if self._worker.start(job):
             self._discovery_anchor = anchor
@@ -696,13 +629,6 @@ class MarketRuntime:
         outcome = self._worker.take()
         if outcome is None:
             return
-        if outcome.ignition_error is not None:
-            exc = outcome.ignition_error
-            with self.engine.store.transaction():
-                self.engine.store.append(IGNITION_FAILED, {
-                    "error": type(exc).__name__,
-                    "detail": str(exc)[:self.config.market_data.failure_detail_max_chars]},
-                    run_id=self.engine.run_id)
         result = outcome.result
         if result is None:
             assert outcome.error is not None
