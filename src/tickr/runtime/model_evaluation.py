@@ -151,7 +151,9 @@ class ModelEvaluator:
         self.evaluated_at = now
         self._lists(market, now)
         self.scores.hold(frozenset(open_positions(self.engine)))
-        market.model_symbols = self.scores.symbols
+        symbols = self.scores.symbols
+        if symbols or self._minute is None:  # the last minute still needs its quotes
+            market.model_symbols = symbols
         failed = self.scores.failed
         if failed is not None and failed != self._failed:
             self._journal(SCORES_FAILED, {"cause": failed})

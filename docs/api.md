@@ -870,8 +870,8 @@ the apps ask whether the position was sold by hand and send `sold-by-hand` on a 
 
 `quotes` is the bot's `quotes-v1` file: `{written_at, quotes: [{symbol, bid, ask, quoted_at,
 received_at}]}`, every symbol on its quote stream (open positions, the strategy's WATCH
-symbols, candidates and observer symbols) whose newest quote is valid (a bid above zero and not
-above the ask), by symbol. `quoted_at` is the provider's time, `received_at` the bot's. A thread
+symbols, candidates and observer symbols; not those it follows for the model alone) whose newest
+quote is valid (a bid above zero and not above the ask), by symbol. `quoted_at` is the provider's time, `received_at` the bot's. A thread
 of its own looks at the stream every `[api] quotes_write_seconds` and rewrites the file (temp
 file + rename, like status) only when a quote changed or another arrived, so the trading loop never
 waits for it. `stream_received_at` (added after version 1 shipped; `null` before the first quote)

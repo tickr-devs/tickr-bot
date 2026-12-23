@@ -1256,7 +1256,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[model] relay_max_waiting_bytes must be at least 1 and "
                           "relay_mark_seconds above 0")
     check_model_switch(model)
-    check_sizing(built["confidence_sizing"], built["risk"], model)
+    check_sizing(built["confidence_sizing"])
     parity: ParityConfig = built["parity"]
     if (min(parity.disk_reserve_gb, parity.memory_reserve_gb, parity.duckdb_memory_gb,
             parity.probe_rows) < 1 or parity.disk_poll_seconds <= 0):
@@ -1516,17 +1516,12 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     )
 
 
-def check_sizing(sizing: SizingConfig, risk: RiskConfig, model: ModelConfig) -> None:
-    """Size by confidence (backlog R30): refuse ON unless its inputs and bounds are sound. While
-    it is off the bounds are not read. The cap is `[risk] position_notional_cap_usd`, not a copy."""
-    if not sizing.by_confidence:
-        return
-    if not model.enabled:
-        raise ConfigError("[confidence_sizing] by_confidence cannot be on: the model probability "
-                          "is not available ([model] enabled is false)")
-    if not 0 < sizing.min_usd <= sizing.max_usd <= risk.position_notional_cap_usd:
-        raise ConfigError("[confidence_sizing] min_usd and max_usd must satisfy "
-                          "0 < min_usd <= max_usd <= [risk] position_notional_cap_usd")
+def check_sizing(sizing: SizingConfig) -> None:
+    """Size by confidence (backlog R30): refused until the order path sizes by it, never accepted
+    and ignored. Its bounds are `risk.confidence_sizing`'s to check."""
+    if sizing.by_confidence:
+        raise ConfigError("[confidence_sizing] by_confidence cannot be on: the order path does "
+                          "not size by the model's probability yet")
 
 
 def check_offsite_alarm(offsite: OffsiteAlarmConfig) -> None:

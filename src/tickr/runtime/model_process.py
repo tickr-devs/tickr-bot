@@ -59,6 +59,7 @@ class _Day:
                    cfg.massive.files_secret_variable}
         self.day = day
         self.failed: str | None = None  # set once, by the reader, when the day's answers ended
+        self.ended = False  # set after `failed`, by the reader: no further minute comes
         self.symbols: frozenset[str] = frozenset()  # what the child asked for so far
         self.minutes: collections.deque[ScoredMinute] = collections.deque()
         inbox, self._messages = Pipe(duplex=False)
@@ -103,6 +104,7 @@ class _Day:
             cause = ANSWER_UNREADABLE
         finally:
             self.failed = cause
+            self.ended = True
             self.stop(0)
             self.process.wait()  # killed or ending by itself: nothing of it stays behind
 
@@ -157,7 +159,10 @@ class ModelProcess:
 
     @property
     def symbols(self) -> frozenset[str]:
-        return frozenset() if self._day is None else self._day.symbols
+        """What the loop follows quotes of: none once the day has ended and its last minute is
+        taken, for no score can come."""
+        day = self._day
+        return frozenset() if day is None or (day.ended and not day.minutes) else day.symbols
 
     def take(self) -> ScoredMinute | None:
         self._follow_clock()

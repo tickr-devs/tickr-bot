@@ -340,6 +340,22 @@ def test_one_symbols_error_and_a_failed_source_are_journaled_and_the_loop_goes_o
     assert rig.market.model_symbols == {"AAA"}
 
 
+def test_the_last_minute_keeps_its_quotes_until_it_is_decided(tmp_path):
+    rig = Rig(tmp_path)
+    rig.minute(LOW=(0.3, 0.0), TOP=(0.9, 0.0))
+    rig.tick()  # TOP's order goes first; LOW waits for it
+    followed = rig.market.model_symbols
+    assert followed
+    rig.scores.symbols = frozenset()  # the day has ended
+    rig.tick()
+    assert rig.market.model_symbols == followed
+    rig.fill(rig.engine.trades()[0])
+    rig.tick()
+    rig.tick()
+    assert [t.symbol for t in rig.engine.trades()] == ["TOP", "LOW"]
+    assert rig.market.model_symbols == frozenset()
+
+
 def test_the_lists_go_on_once_a_minute(tmp_path):
     rig = Rig(tmp_path)
     rig.tick()
