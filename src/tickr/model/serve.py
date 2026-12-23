@@ -100,7 +100,7 @@ class DayScores:
         self.held = held
         self.patience = float(cfg.model.stream_gap_hold_seconds)
         self._holding: float | None = None  # since when the closes wait for a drop's repair
-        self.step = float(cfg.model.history_step_seconds)  # neither they nor a repair wait for a mark
+        self.step = float(cfg.model.history_step_seconds)  # what waits for no mark of the bot's
 
     def _ready_ns(self, minute: int) -> int:
         return self.live._end(minute) + self.wait_ns
