@@ -275,10 +275,10 @@ def test_bars_before_login_are_refused(creds):
 
 
 def test_a_dropped_connection_is_a_recorded_gap(creds, monkeypatch):
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: False)
     first = FakeSocket([[{"ev": "status", "status": "auth_success"}]], drop=True)
     second = FakeSocket([])
     stream, stop, bars, made = run_stream([], sockets=[first, second])
+    monkeypatch.setattr(stop, "wait", lambda t=None: False)
     stream.run(stop)
     assert len(made) == 2 and len(bars.gaps) == 1
     assert bars.gaps[0][2] == "ConnectionError"  # what ended it is kept
