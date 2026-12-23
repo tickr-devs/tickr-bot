@@ -97,6 +97,14 @@ def refresh(devices: tuple[Device, ...], presented: str, now: datetime, lifetime
     return tuple(fresh if d.name == device.name else d for d in devices), issued
 
 
+def live_refresh(devices: tuple[Device, ...], presented: str) -> bool:
+    """Whether `presented` is the current refresh token of one of `devices` (a retired one is
+    not)."""
+    shown = digest(presented)
+    return any(d.session is not None and hmac.compare_digest(shown, d.session.refresh_sha256)
+               for d in devices)
+
+
 def access_expired(device: Device, now: datetime) -> bool:
     """Whether a signed-in device's access token has run out (a paired device's never does)."""
     return device.session is not None and now >= device.session.access_expires_at

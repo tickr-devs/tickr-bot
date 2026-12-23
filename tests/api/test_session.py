@@ -282,6 +282,21 @@ def test_failed_refreshes_count_against_the_pair_budget(settings, serve):
     token = doc(sign_in(server)[1])["refresh_token"]
     assert refresh(server, "nodot")[0].status == 401
     assert refresh(server, "nodot")[0].status == 401
+    assert refresh(server, "nodot")[0].status == 429
+    # The signed-in device behind the blocked address still renews its tokens; the token it just
+    # used up is a guess like any other there: refused, and it signs nothing out.
+    resp, payload = refresh(server, token)
+    assert resp.status == 200, payload
+    assert refresh(server, token)[0].status == 429
+    assert remote(server, "GET", "/status",
+                  token=doc(payload)["access_token"])[0].status == 404  # authorized; no status file
+
+
+def test_a_blocked_address_still_refuses_an_unreadable_device_list(settings, serve):
+    server = serve(replace(settings, pair_failures=1))
+    token = doc(sign_in(server)[1])["refresh_token"]
+    assert refresh(server, "nodot")[0].status == 401
+    settings.devices_path.write_text("{", "utf-8")
     assert refresh(server, token)[0].status == 429
 
 

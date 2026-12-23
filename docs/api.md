@@ -270,9 +270,14 @@ waiting, expired or wrong code), `POST /session` (a refused grant) or `POST /ses
 refused refresh token) against the stricter pair budget, `remote_pair_failures` per
 `remote_pair_window_seconds` (at least the code's lifetime). A `400` (malformed body) tests no
 credential and counts nothing. An address over a budget gets `429 auth_rate_limited` with
-`Retry-After` (seconds until its oldest counted failure leaves the window) before its token or
-code is looked at, so neither the answer nor its timing says anything about it. A success resets
-no count, so an attacker behind the owner's address gains nothing from the owner's successes.
+`Retry-After` (seconds until its oldest counted failure leaves the window). A pairing code or grant
+is not looked at then, so neither the answer nor its timing says anything about it. A device's own
+token still is: a request with a paired device's bearer token, a live site cookie or a device's
+current refresh token is served from a blocked address, because a mobile carrier puts many phones
+behind one address and a stranger's failures must not lock the owner's device out. These are
+random secrets (`remote_token_bytes`) that no number of guesses finds; a wrong one gets the `429`.
+A success resets no count, so an attacker behind the owner's address gains nothing from the
+owner's successes.
 Checks are taken one at a time, so parallel connections get no more guesses than sequential ones.
 
 The client address is the TCP peer, except when the peer is `[api] remote_auth_trusted_proxy`
@@ -284,7 +289,7 @@ ignored. An IPv6 address counts as its `remote_auth_ipv6_prefix_length` network.
 
 Memory is bounded: each budget tracks at most `remote_auth_max_addresses` addresses, dropping the
 one whose last failure is oldest once it no longer counts. When every tracked address still
-counts, a new address is refused `429` too (fail closed). The start of each block is one line in
+counts, a new address is refused `429` the same way (fail closed). The start of each block is one line in
 api.log (the address and the budget, never a token or code) and the `remote-auth-blocked` alert;
 a full table is one line and one alert per spell. The local port has no such limit (no token).
 

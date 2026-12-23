@@ -1,16 +1,22 @@
 """Failed-authentication limit of the remote port, per client address.
 
 Each budget (the device token, POST /pair) counts failed checks per client address in a sliding
-window, in memory. An address with `failures` failed checks inside the window is refused before
-its credential is looked at, until the oldest of them leaves the window. A success resets nothing,
-so an attacker sharing an address with a paired device gains nothing from the device's successes.
+window, in memory. An address with `failures` failed checks inside the window is refused until the
+oldest of them leaves the window. A success resets nothing, so an attacker sharing an address with
+a paired device gains nothing from the device's successes.
+
+A blocked address blocks guesses, not devices: a carrier puts many phones behind one address, so a
+request carrying a paired device's own token (bearer, site cookie or current refresh token) is
+served from it all the same (api/server.py). Those are random secrets (`[api] remote_token_bytes`)
+that no number of guesses finds. A pairing code or sign-in grant is never looked at while the
+address is blocked.
 
 Concurrent requests reserve their attempt before the check (`acquire`) and settle it after
 (`release`): a burst of parallel connections gets the same budget as a sequential one.
 
 Memory is bounded: at most `max_addresses` addresses are tracked, the one whose last failure is
 the oldest is dropped first, and only once it no longer counts. When every tracked address still
-counts, an address not in the table is refused (fail closed) rather than checked unlimited.
+counts, an address not in the table is refused the same way (fail closed).
 
 The client address comes from `client_key`: the last X-Forwarded-For entry when the TCP peer is
 the trusted proxy (Caddy on the server, `tailscale serve` on the Mac, both from loopback: each

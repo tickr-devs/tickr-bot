@@ -306,10 +306,11 @@ def test_a_signed_out_tab_never_spends_the_shared_address_budget(settings, serve
     server = serve(settings)
     for _ in range(settings.auth_failures + 2):  # opening with no cookie
         assert turned_away(server) == live.ACCESS_EXPIRED
-    assert opened(server, provider)[0]  # the budget is untouched: a sign-in still works
+    cookie = opened(server, provider)[0]  # the budget is untouched: a sign-in still works
     for _ in range(settings.auth_failures + 1):  # a cookie that matches nothing does count
         code = turned_away(server, "__Host-tickr_session=forged")
     assert code == live.TOO_MANY
+    assert reads(server, cookie)  # the signed-in browser behind that address still opens it
 
 
 def test_a_lapsed_browser_session_is_removed_at_the_next_sign_in(settings, serve, provider):  # noqa: F811
