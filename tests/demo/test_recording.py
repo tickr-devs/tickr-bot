@@ -50,7 +50,8 @@ GET_SCHEMAS = {
     "/jobs": "jobs-v1", "/journal": "journal-v1",
     "/events": "day-events-v1", "/symbols": "symbols-v1", "/movers": "movers-v1",
     "/settings": "settings-v1",
-    "/config": "config-v1", "/commands/pending": "pending-commands-v1",
+    "/config": "config-v1", "/readiness": "readiness-v1",
+    "/commands/pending": "pending-commands-v1",
     "/performance": "performance-v1", "/advisor": "advisor-runs-v1",
     "/lab/replay": "lab-replay-v1"}
 POST_SCHEMAS = {"/commands/start-bot": "bot-start-v1", "/lab/replay": "lab-replay-v1",
@@ -211,6 +212,11 @@ def test_record_runs_the_real_bot_and_writes_what_the_apps_read(tmp_path):
     day = index["demo_day"]
     status, body = answer(index, pieces, "/status", 0)
     assert status == 200 and json.loads(body)["status"]["environment"] == scenario.environment
+    # The checks before live trading: Settings and the tour's tip about them show the demo's own.
+    status, body = answer(index, pieces, "/readiness", 0)
+    readiness = json.loads(body)
+    assert status == 200 and errors(committed_schema("readiness-v1"), readiness) == []
+    assert readiness["environment"] == scenario.environment and readiness["checklist"]
     status, body = answer(index, pieces, f"/days/{day}", 0)
     assert [t["symbol"] for t in json.loads(body)["trades"]] == ["AAA"]
     assert answer(index, pieces, rec.route("/chart", {"symbol": "AAA", "interval": "1d",

@@ -12,8 +12,8 @@ service stopped. The recording is made here, with the real bot on the simulated 
    (the apps' status poll), the bot is held while every API resource the apps read is asked of
    the demo's own API (`api/server.py`, on a free loopback port): status, account, flow,
    watching, observers, skipped, the day and its trades, jobs, journal, settings, config,
-   performance, advisor, Lab replay, and per symbol of the day its decisions and bars; once a
-   minute its charts in every range and interval the apps offer; once, the past days.
+   readiness, performance, advisor, Lab replay, and per symbol of the day its decisions and
+   bars; once a minute its charts in every range and interval the apps offer; once, the past days.
 3. Right after that cycle, every command the apps can send (each kind, flatten per symbol) is
    POSTed to the demo's API, one every `[recording] command_seconds`, so the real bot acts on it:
    the API's answer and the bot's record of the outcome are kept, stop-bot last. After the bot
@@ -368,7 +368,7 @@ class Sampler:
         for position in document["positions"] if document else ():
             self.held.setdefault(position["symbol"], second)
         for path in ("/account", "/commands/pending", "/jobs", "/journal",
-                     "/settings", "/config", "/advisor", "/lab/replay", "/days",
+                     "/settings", "/config", "/readiness", "/advisor", "/lab/replay", "/days",
                      f"/days/{self.day}"):
             self.get(frame, path)
         for path in ("/flow", "/watching", "/observers", "/skipped", "/symbols", "/movers",
