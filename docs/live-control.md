@@ -21,16 +21,16 @@ normal exit rules, on the account they were opened on.
 
 1. `issue` creates an intent for one session: it binds the environment, the authority, the
    switch revision it expects, the owner, the session family and its security version. A newer
-   intent voids older open ones. Issuing needs the switch `off`, or
-   `winding_down` on the same owner, account and key, no pending authority change, the
-   session's account to be the owner, and a security version at or above that account's floor.
+   intent voids older open ones. Issuing needs the switch `off`,
+   `winding_down` on the same owner, account and key, or `on` with changed limits to confirm; it
+   also needs no pending authority change, the session's account to be the owner, and a security version at or above that account's floor.
 2. The client confirms the exact bytes of `Intent.message()` (ASCII lines, prefix
    `tickr-live-on/v2`). A native app signs them with its step-up key (ECDSA P-256 over one
    SHA-256 pass); the site presents a fresh user-verified passkey proof from tickr-auth whose
    binding is `base64url(SHA-256(message))` without padding. A fixed vector in
    `tests/live/test_control.py` pins the bytes.
 3. `commit_native` / `commit_web` check the proof, spend it once, and check that nothing changed
-   since issue: the switch state and revision, the authority, the session epoch, the security
+   since issue: the switch state and revision, the authority, the sign-in, the security
    version and its floor. Any change voids the intent; it is never re-created. Success turns the
    switch `on` and stores a receipt the owner can read back.
 
@@ -42,7 +42,7 @@ cancel the owner's pending confirmation.
 | Event | Effect |
 |---|---|
 | Off from any client | Voids open intents (also while already off, so a confirmation on its way lands on a closed intent, after a restart too). `on` becomes `winding_down`. |
-| Logout or session change | Voids that session's intents. An active switch stays as it is. |
+| Logout or a new sign-in | Its intents can no longer be confirmed: a confirmation counts only from the sign-in that asked. An active switch stays as it is. |
 | Raised security floor | Voids intents below it; a switch armed below it goes `winding_down`. Older or repeated floor notices change nothing. |
 | Staged or changed authority | Blocks issuing and committing; a switch armed under another authority or other money limits (`settings_schema` `money_limit`) goes `winding_down` within one loop pass of the bot, or at the next admission, committed even when that send is refused. Restoring identical content does not turn Live back on. |
 
@@ -77,7 +77,7 @@ they are and the exposure is reported, never managed from another account.
 
 ## Refusal codes
 
-`tickr.live.control.Cause`: `live_not_off`, `authority_pending`, `not_the_owner`,
+`tickr.live.control.Cause`: `live_not_off`, `live_still_ending`, `authority_pending`, `not_the_owner`,
 `session_revoked`, `intent_unknown`, `intent_closed`, `intent_expired`, `intent_stale`,
 `proof_used`, `proof_mismatch`, `live_not_winding_down`, `not_flat`, `admissions_unresolved`.
 

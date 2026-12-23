@@ -2874,7 +2874,7 @@ authorization is enabled and takes its keys from the site.
   shows the intent's `limits`, asks for Face ID or Touch ID, signs the UTF-8 bytes of `message` as
   they are (ECDSA P-256 SHA-256, DER, base64) and sends the signature before `expires_at` (`[live]
   confirm_seconds`). A newer intent replaces an older one, and each is spent by its first valid
-  signature. When a limit, the key, the account or the authorization changed in between, the
+  signature. When a limit, the key, the account, the authorization or the sign-in changed in between, the
   answer is `409` `confirmation_stale` and nothing is turned on: ask again. After a lost answer
   the app reads GET /broker.
 
@@ -2886,9 +2886,12 @@ authorization is enabled and takes its keys from the site.
   stop. `changed` names the settings keys of the limits that differ from the confirmed ones, or
   from today's; empty when that is not known.
 
-  Refusals (`409`): `authorization_missing`, `not_owner`, `live_already_on`, `sign_in_too_old`,
+  Refusals (`409`): `authorization_missing`, `not_owner`, `live_already_on`,
+  `live_still_ending` (what an earlier key, account or authorization opened is not closed yet),
+  `sign_in_too_old`,
   `confirmation_unknown`, `confirmation_used`, `confirmation_late`, `confirmation_stale`,
-  `step_up_invalid`; `503` `live_switch_unreadable`. Turning it on raises the
+  `step_up_invalid`; `503` `live_switch_unreadable`, also when the
+  next trading day's limits cannot be told. Turning it on raises the
   `risk-command-used` alert.
 
 The command kinds `live-on` and `live-off` and POST /commands/challenge are from before these

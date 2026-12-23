@@ -769,6 +769,8 @@ _PROSE = _shapes(
     ("authorization_missing", r"no valid authorization for live trading with this key"),
     ("not_owner", r"only the owner can turn live trading on"),
     ("live_already_on", r"live trading is already on"),
+    ("live_still_ending", r"live trading is still ending for an earlier key, account or "
+                          r"authorization: ask again once it is off"),
     ("sign_in_too_old", r"this sign-in is older than the account's last security change: sign in "
                         r"again"),
     ("confirmation_unknown", r"this confirmation is not known: ask again"),

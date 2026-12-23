@@ -45,6 +45,8 @@ ROUTES = (INTENT_ROUTE, CONFIRM_ROUTE, OFF_ROUTE)
 # What the owner reads for each refusal; the app has its own words by the code (api/reasons.py).
 TEXTS = {
     Cause.NOT_OFF: "live trading is already on",
+    Cause.STILL_ENDING: "live trading is still ending for an earlier key, account or "
+                        "authorization: ask again once it is off",
     Cause.PENDING: "no valid authorization for live trading with this key",
     Cause.NOT_OWNER: "only the owner can turn live trading on",
     Cause.BELOW_FLOOR: "this sign-in is older than the account's last security change: sign in "
@@ -100,15 +102,16 @@ class LiveTrading:
         path, root = self._paths.config_file, self._paths.root
         return _parsed(config_module.effective(path, root), path, root, environment)
 
-    def _next(self, environment: str) -> Config | None:
-        """The config the bot's next day starts with, when a saved change of a money limit waits
-        for it."""
+    def _next(self, environment: str) -> Config:
+        """The config the bot's next day starts with: today's, unless a saved change waits."""
         text = next_day_text(self._paths)
-        return None if text is None else _parsed(text, self._paths.config_file, self._paths.root,
-                                                 environment)
+        if text is None:
+            raise config_module.ConfigError("the next trading day's limits cannot be told")
+        return _parsed(text, self._paths.config_file, self._paths.root, environment)
 
     def _authority(self, config: Config, following: Config | None) -> Authority:
-        """What the bot would trade under. No key or no authorization: `pending`."""
+        """What the bot would trade under. No key or no authorization: `pending`. `following`:
+        None where the next day's limits are not asked about."""
         env = config.environment
         limits = config_module.config_digests(config).limits
         after = None if following is None else config_module.config_digests(following).limits
@@ -122,8 +125,9 @@ class LiveTrading:
                          else after)
 
     def view(self, environment: str) -> View:
-        authority = self._authority(self._config(environment), self._next(environment))
         switch = self._store.switch(environment)
+        authority = self._authority(self._config(environment), self._next(environment)
+                                    if switch.state is State.ON else None)
         state = self._state(switch, authority)
         return View(not authority.pending, state, state is LiveState.LIMITS_CHANGED or (
             switch.state is State.ON and authority.next_limits_digest not in (
@@ -133,7 +137,8 @@ class LiveTrading:
         if switch.state is State.OFF:
             return LiveState.OFF
         # The bot winds down within one pass of its loop: said here already.
-        winding = switch.winding or unlike(switch, authority)
+        why = unlike(switch, authority)
+        winding = why if why is Winding.AUTHORITY else switch.winding or why
         if winding is Winding.LIMITS:
             return LiveState.LIMITS_CHANGED
         if winding is not None:
@@ -145,11 +150,11 @@ class LiveTrading:
         told."""
         config, following = self._config(environment), self._next(environment)
         authority = self._authority(config, following)
-        switch = self._store.switch(environment)
-        intent = self._store.issue(authority, _session(sign_in), now, self._lifetime)
-        confirms = (LiveConfirms.NEXT_LIMITS if switch.state is State.ON
-                    else LiveConfirms.LIMITS if switch.winding is Winding.LIMITS
-                    else LiveConfirms.LIVE_ON)
+        intent, switch = self._store.issue(authority, _session(sign_in), now, self._lifetime)
+        on = switch.state is State.ON  # maybe the bot did not see today's changed limits yet
+        winding = unlike(switch, authority) if on else switch.winding
+        confirms = (LiveConfirms.LIMITS if winding is Winding.LIMITS
+                    else LiveConfirms.NEXT_LIMITS if on else LiveConfirms.LIVE_ON)
         waits = following if authority.next_limits_digest is not None else None
         asked = [config_module.config_digests(c) for c in (config, waits) if c is not None]
         for found in asked:
@@ -170,8 +175,8 @@ class LiveTrading:
                 now: datetime) -> None:
         """Raises like `intent`."""
         authority = self._authority(self._config(environment), self._next(environment))
-        done = self._store.commit_native(intent_id, sign_in.account or "", _key(sign_in),
-                                         signature, authority, now, self._keep)
+        done = self._store.commit_native(intent_id, _session(sign_in), _key(sign_in), signature,
+                                         authority, now, self._keep)
         if done.outcome != State.ON.value:
             raise LiveRefused(Cause(done.outcome))
 
@@ -188,7 +193,7 @@ def _key(sign_in: SignIn) -> bytes:
 
 
 def _session(sign_in: SignIn) -> Session:
-    return Session(sign_in.family, sign_in.family, sign_in.account or "",
+    return Session(sign_in.family, sign_in.account or "",
                    sign_in.security_version or 0, hashlib.sha256(_key(sign_in)).hexdigest())
 
 

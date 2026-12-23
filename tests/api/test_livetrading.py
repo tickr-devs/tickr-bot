@@ -7,6 +7,7 @@ import base64
 import json
 import sqlite3
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -19,6 +20,7 @@ from tickr.live import authorize
 from tickr.live.control import Cause, State, Store, StoreUnusable
 
 from .live_call import over_live
+from .test_contract import FIXTURES
 from .test_remote import REMOTE, remote, with_remote_hosts
 from .test_server import doc
 from .test_session import NAME, alerts, serve  # noqa: F401 - fixtures
@@ -38,7 +40,11 @@ class Phone:
         body = {"grant": GRANTS["tokens"]["valid"], "name": NAME}
         if with_key:
             body["step_up_key"] = base64.b64encode(point).decode()
-        response, payload = remote(server, "POST", "/session", body=body)
+        self.sign_in(body)
+
+    def sign_in(self, body):
+        self.body = body
+        response, payload = remote(self.server, "POST", "/session", body=body)
         assert response.status == 200, payload
         self.token = doc(payload)["access_token"]
 
@@ -64,6 +70,10 @@ class Phone:
         status, found = over_live(self.server, "GET", "/broker", self.token)
         assert status.status == 200, found
         return _row(json.loads(found), environment)
+
+
+def _code(refused):
+    return refused["cause_codes"][0]["code"]
 
 
 def _row(broker, environment):
@@ -113,14 +123,16 @@ def test_until_the_bot_moved_it_is_starting(server, repo):  # noqa: F811
         "starting", False)
 
 
-def test_a_changed_limit_waits_for_a_confirmation_of_the_new_one(server, repo):  # noqa: F811
+@pytest.mark.parametrize("seen", [False, True])  # by the bot
+def test_a_changed_limit_waits_for_a_confirmation_of_the_new_one(server, repo, seen):  # noqa: F811
     phone, name = Phone(server), repo.environment_name
     phone.turn_on(name)
     _own(repo, max_daily_loss_usd=4000)
     assert phone.row(name) == (True, "limits_changed", True, True)
-    # The bot saw it too.
-    server.live_trading._store.authority_changed(
-        server.live_trading._authority(server.live_trading._config(name), None))
+    if seen:
+        server.live_trading._store.authority_changed(
+            server.live_trading._authority(server.live_trading._config(name), None))
+        assert phone.row(name) == (True, "limits_changed", True, True)
     status, intent = phone.intent(name)
     assert (intent["confirms"], intent["limits"][LIMIT]) == ("limits", "4000")
     assert (intent["changed"], intent["next_from"]) == ([f"risk.{LIMIT}"], None)
@@ -141,6 +153,93 @@ def test_a_limit_of_the_next_day_is_confirmed_ahead(server, repo, monkeypatch): 
     assert intent["next_from"] > intent["expires_at"]
     assert _row(phone.confirm(intent)[1], name) == (True, "on", True, False)
     assert phone.intent(name)[1]["cause"] == livetrading.TEXTS[Cause.NOT_OFF]
+
+
+def test_todays_changed_limit_is_named_also_while_another_waits(server, repo, monkeypatch):  # noqa: F811
+    phone, name = Phone(server), repo.environment_name
+    phone.turn_on(name)
+    _own(repo, max_daily_loss_usd=4000)
+    monkeypatch.setattr(livetrading, "next_day_text", lambda paths: repo.text)
+    _, intent = phone.intent(name)
+    assert (intent["confirms"], intent["changed"]) == ("limits", [f"risk.{LIMIT}"])
+    assert (intent["limits"][LIMIT], intent["next_limits"][LIMIT]) == (
+        "4000", str(repo.risk.max_daily_loss_usd))
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_next_day_limits_that_cannot_be_told_are_not_signed_around(server, repo, broken):  # noqa: F811
+    phone, name = Phone(server), repo.environment_name
+    _, intent = phone.intent(name)
+    history = json.loads((FIXTURES / "settings-history-v1.json").read_text("utf-8"))
+    history["versions"][-1]["state"] = "writing"
+    path = server.live_trading._paths.history
+    path.write_text("not json" if broken else json.dumps(history), "utf-8")
+    assert phone.row(name)[1] == "off"  # nothing of the next day is asked while it is off
+    for status, refused in (phone.intent(name), phone.confirm(intent)):
+        assert (status, _code(refused)) == (503, "live_switch_unreadable")
+    path.unlink()
+    assert _row(phone.confirm(intent)[1], name)[1] == "on"
+    path.write_text("not json", "utf-8")
+    assert over_live(server, "GET", "/broker", phone.token)[0].status == 503
+
+
+def test_a_confirmation_that_is_not_the_asked_one_changes_nothing(server, repo):  # noqa: F811
+    phone, name = Phone(server), repo.environment_name
+    _, first = phone.intent(name)
+    _, second = phone.intent(name)
+    unsigned = {"environment": name, "intent_id": second["intent_id"],
+                "signature": base64.b64encode(b"not a signature").decode()}
+    for (status, refused), code in (
+            (phone.confirm(first), "confirmation_used"),  # a newer one replaced it
+            (phone.confirm(second | {"intent_id": "unknown"}), "confirmation_unknown"),
+            (phone.confirm(second | {"message": first["message"]}), "step_up_invalid"),
+            (phone.post(livetrading.CONFIRM_ROUTE, **unsigned), "step_up_invalid")):
+        assert (status, _code(refused)) == (409, code)
+        assert phone.row(name)[1] == "off"
+    assert _row(phone.confirm(second)[1], name)[1] == "on"  # the open one stayed open
+
+
+def test_a_confirmation_counts_only_for_the_configured_seconds(server, repo):  # noqa: F811
+    phone, name = Phone(server), repo.environment_name
+    lifetime = timedelta(seconds=repo.live.confirm_seconds)
+    _, intent = phone.intent(name)
+    server.clock.now += lifetime
+    status, refused = phone.confirm(intent)
+    assert (status, _code(refused)) == (409, "confirmation_late")
+    assert phone.row(name)[1] == "off"
+    _, intent = phone.intent(name)
+    server.clock.now += lifetime - timedelta(seconds=1)
+    assert phone.confirm(intent)[0] == 200
+
+
+def test_a_new_sign_in_cannot_confirm_what_the_ended_one_asked(server, repo):  # noqa: F811
+    phone, name = Phone(server), repo.environment_name
+    _, intent = phone.intent(name)
+    assert remote(server, "DELETE", "/session", token=phone.token)[0].status == 204
+    phone.sign_in(phone.body | {"grant": GRANTS["tokens"]["valid_mac_list_audience"]})
+    status, refused = phone.confirm(intent)
+    assert (status, _code(refused)) == (409, "confirmation_stale")
+    assert phone.row(name)[1] == "off"
+
+
+def test_a_sign_in_older_than_a_security_change_turns_nothing_on(server, repo):  # noqa: F811
+    phone, name = Phone(server), repo.environment_name
+    _, intent = phone.intent(name)
+    server.live_trading.raise_floor("1", 99)
+    status, refused = phone.intent(name)
+    assert (status, _code(refused)) == (409, "sign_in_too_old")
+    assert phone.confirm(intent)[0] == 409
+    assert phone.row(name)[1] == "off"
+
+
+def test_what_an_earlier_key_opened_ends_before_live_is_turned_on_again(server, repo):  # noqa: F811
+    phone, name = Phone(server), repo.environment_name
+    phone.turn_on(name)
+    commit(repo, account_digest="cd" * 32)
+    authorize.write(authorize.draft(repo, name, NOW))
+    assert phone.row(name)[1] == "turning_off"
+    status, refused = phone.intent(name)
+    assert (status, _code(refused)) == (409, "live_still_ending")
 
 
 def test_what_changes_between_the_question_and_the_answer_refuses_it(server, repo):  # noqa: F811
@@ -202,7 +301,7 @@ def test_a_wrong_body_or_an_unreadable_switch_changes_nothing(server, repo, monk
 
     def locked(*_):
         raise sqlite3.OperationalError("locked")
-    monkeypatch.setattr(Store, "switch", locked)
+    monkeypatch.setattr(Store, "read_switch", locked)
     status, refused = phone.intent(name)
     assert (status, refused["cause_codes"][0]["code"]) == (503, "live_switch_unreadable")
 
