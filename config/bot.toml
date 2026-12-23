@@ -2014,7 +2014,8 @@ loop_seconds = 5
 approve_seconds = 300
 # Seconds the accounts of a checked key stay offered for a choice; read by the credentials worker.
 choose_seconds = 300
-# Random bytes in an attempt's id and in an account's one-use handle; read by the credentials worker.
+# Random bytes in an attempt's id and in an account's one-use handle; at most 48, since tickr-auth takes an id of at most
+# 64 characters (auth/keygrant.py); read by the credentials worker.
 handle_bytes = 16
 # Last characters of an account number the page shows; read by the credentials worker.
 shown_digits = 4

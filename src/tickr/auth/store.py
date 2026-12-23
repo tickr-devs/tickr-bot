@@ -262,7 +262,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               2: SCHEMA_3,
               # The client (app or site) a sign-in challenge was asked for; '' for a proof.
               3: "ALTER TABLE challenges ADD COLUMN client TEXT NOT NULL DEFAULT '';",
-              # The bot's binding a Live challenge was asked for (base64url SHA-256); '' else.
+              # What a challenge was asked for: the bot's Live binding (base64url SHA-256) or a
+              # broker key request (keygrant.bound); '' else.
               4: "ALTER TABLE challenges ADD COLUMN binding TEXT NOT NULL DEFAULT '';",
               5: SCHEMA_6,
               6: SCHEMA_7,
@@ -410,8 +411,9 @@ class Ceremony:
     def add_challenge(self, challenge: bytes, purpose: str, expires_at: float,
                       requester: str = "", client: str = "", binding: str = "") -> None:
         """`requester` (the client address key) is kept as a digest only; `client` is the
-        app or site the ceremony was started for ('' for a factor proof); `binding` the bot's
-        binding of a Live challenge ('' for any other)."""
+        app or site the ceremony was started for ('' for a factor proof); `binding` what it was
+        asked for: the bot's binding of a Live challenge, or the canonical broker key request
+        (`keygrant.bound`) that is signed from here ('' for any other)."""
         self.db.execute("INSERT INTO challenges (digest, purpose, expires_at, requester, client, "
                         "binding) VALUES (?, ?, ?, ?, ?, ?)",
                         (digest(challenge), purpose, expires_at,
