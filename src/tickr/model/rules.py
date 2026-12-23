@@ -5,7 +5,7 @@ They are part of what was evaluated, so they live in the bundle's manifest (`dec
 and another level or another exit rule is another version. The entry bundle says
 
     "decision": {"heads": ["enthit", "entup"], "level": "0.25", "stop_fraction": "0.1",
-                 "sessions": ["regular"]}
+                 "sessions": ["regular"], "evaluation": "<the report and its md5>"}
 
 - `heads`: the entry heads whose probabilities are multiplied (ENT);
 - `level`: one level for the product ENT, not one per head; at or above it a symbol enters at its
@@ -17,13 +17,19 @@ and another level or another exit rule is another version. The entry bundle says
 
 and the exit bundle
 
-    "decision": {"head": "exdn", "level": "0.2", "profit_target": null, "max_minutes": null}
+    "decision": {"head": "exdn", "level": "0.2", "profit_target": null, "max_minutes": null,
+                 "entry": "l1-2026-12-01a", "evaluation": "<the report and its md5>"}
 
 - `head`, `level`: a held symbol exits when this head's probability reaches the level, 0..1;
 - `profit_target`: it also exits at a minute whose bid is this fraction above its entry price, above
   0; null: the version has no such rule;
 - `max_minutes`: it also exits this many minutes after its entry minute, a whole number of at least
-  1; null: the version has no such rule.
+  1; null: the version has no such rule;
+- `entry`: the entry bundle (`<name>-<version>`) these exits were evaluated with. Beside another one
+  they refuse `bundles_not_a_pair`.
+
+`evaluation`, in both, names where the numbers come from: text for a reader, never interpreted, but
+never empty.
 
 Numbers are written as text (their exact decimal form). A level that was evaluated as a double is
 written with all its digits, the shortest text that reads back as that double (Python's `repr`): 1/6
@@ -41,8 +47,9 @@ from tickr.model.bundle import DECISION_KEY, Bundle
 from tickr.model.errors import ModelRefused
 from tickr.risk.timers import WindowKind
 
-ENTRY_KEYS = frozenset({"heads", "level", "stop_fraction", "sessions"})
-EXIT_KEYS = frozenset({"head", "level", "profit_target", "max_minutes"})
+ENTRY_KEYS = frozenset({"heads", "level", "stop_fraction", "sessions", "evaluation"})
+EXIT_KEYS = frozenset({"head", "level", "profit_target", "max_minutes", "entry",
+                       "evaluation"})
 ZERO, ONE = Decimal(0), Decimal(1)
 
 
@@ -72,6 +79,8 @@ def _given(bundle: Bundle, keys: frozenset[str]) -> dict[str, Any]:
         raise ModelRefused("decision_missing", bundle.identity)
     if not isinstance(given, dict) or set(given) != keys:
         raise _refuse(bundle, f"{DECISION_KEY} needs exactly {', '.join(sorted(keys))}")
+    if not isinstance(given["evaluation"], str) or not given["evaluation"].strip():
+        raise _refuse(bundle, "evaluation names nothing")
     return given
 
 
@@ -114,9 +123,12 @@ def entry_rules(bundle: Bundle) -> EntryRules:
                       frozenset(WindowKind(s) for s in sessions))
 
 
-def exit_rules(bundle: Bundle) -> ExitRules:
-    """The rules of an exit bundle (module text), or a refusal."""
+def exit_rules(bundle: Bundle, entry: Bundle) -> ExitRules:
+    """The rules of an exit bundle beside the entry bundle `entry` (module text), or a refusal."""
     given = _given(bundle, EXIT_KEYS)
+    if given["entry"] != entry.identity:
+        raise ModelRefused("bundles_not_a_pair", f"{bundle.identity} was evaluated with "
+                                                 f"{given['entry']}, not with {entry.identity}")
     target, minutes = given["profit_target"], given["max_minutes"]
     if target is not None:
         target = _number(bundle, "profit_target", target)

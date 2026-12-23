@@ -52,9 +52,9 @@ def model_evaluator(config: Config, engine: Engine, inbox: StreamInbox,
     process = ModelProcess(config, stream, calendar, now)
 
     def decider() -> ModelDecider:  # a day's first scores: its process verified the same bundles
-        return ModelDecider(entry_rules(read_bundle(bundle_folder(config, ENTRY_BUNDLE))),
-                            exit_rules(read_bundle(bundle_folder(config, EXIT_BUNDLE))),
-                            name.version)
+        entry = read_bundle(bundle_folder(config, ENTRY_BUNDLE))
+        exits = read_bundle(bundle_folder(config, EXIT_BUNDLE))
+        return ModelDecider(entry_rules(entry), exit_rules(exits, entry), name.version)
 
     return ModelEvaluator(engine, config, scores=process,
                           decider=decider, desk=desk, inbox=inbox, calendar=calendar,

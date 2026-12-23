@@ -194,7 +194,7 @@ def build(cfg: Config, calendar: SessionCalendar, market_day: MarketDay, stream:
     """The day's `DayScores` (module text)."""
     entry, exits = load_configured(cfg), load_configured(cfg, EXIT_BUNDLE)
     entry_rules(entry.bundle)  # a version without its rules decides nothing: refused before the day
-    exit_rules(exits.bundle)
+    exit_rules(exits.bundle, entry.bundle)
     policies = {b.bundle.session_policy for b in (entry, exits)}
     if len(policies) != 1:
         raise ModelRefused("session_policies_differ", ", ".join(sorted(policies)))

@@ -97,17 +97,17 @@ def model_part(config: Config) -> dict[str, Any]:
     """The identity and manifest hash of the bundles that decide entries and exits, after their
     files verify. The manifests carry the rules the scores are read with (`tickr.model.rules`): one
     that does not is refused here, before anything is decided."""
-    part: dict[str, Any] = {}
-    for key, rules in ((ENTRY_BUNDLE, entry_rules), (EXIT_BUNDLE, exit_rules)):
-        try:
-            bundle = read_bundle(bundle_folder(config, key))
-            rules(bundle)
-        except ModelRefused as exc:
-            raise SettingsVersionRefused("model_bundle", str(exc)) from exc
-        except OSError as exc:  # an unreadable folder or file: refused like a bundle that fails
-            raise SettingsVersionRefused("model_bundle", f"{type(exc).__name__}: {exc}") from exc
-        part[key] = {"bundle": bundle.identity, "manifest_sha256": bundle.manifest_sha256}
-    return part
+    try:
+        entry, exits = (read_bundle(bundle_folder(config, key))
+                        for key in (ENTRY_BUNDLE, EXIT_BUNDLE))
+        entry_rules(entry)
+        exit_rules(exits, entry)
+    except ModelRefused as exc:
+        raise SettingsVersionRefused("model_bundle", str(exc)) from exc
+    except OSError as exc:  # an unreadable folder or file: refused like a bundle that fails
+        raise SettingsVersionRefused("model_bundle", f"{type(exc).__name__}: {exc}") from exc
+    return {key: {"bundle": bundle.identity, "manifest_sha256": bundle.manifest_sha256}
+            for key, bundle in ((ENTRY_BUNDLE, entry), (EXIT_BUNDLE, exits))}
 
 
 def compute(platform: Mapping[str, Any], model: Mapping[str, Any]) -> SettingsVersion:

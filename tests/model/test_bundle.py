@@ -264,10 +264,11 @@ def test_the_manifest_hash_names_the_verified_bundle_in_the_settings_version(tmp
     folder = write_bundle(
         tmp_path / cfg.run.data_dir / cfg.model.bundles_dir, rows,
         decision={"heads": ["h30e"], "level": "0.3", "stop_fraction": "0.1",
-                  "sessions": ["regular"]})
+                  "sessions": ["regular"], "evaluation": "report"})
     exits = folder.with_name(f"exits-{VERSION}")
     shutil.copytree(folder, exits)
-    rules = {"head": "t10e", "level": "0.2", "profit_target": None, "max_minutes": None}
+    rules = {"head": "t10e", "level": "0.2", "profit_target": None, "max_minutes": None,
+             "entry": folder.name, "evaluation": "report"}
     rewrite(exits, name="exits", decision=rules)
     assert B.open_bundle(folder).manifest_sha256 == sha256(folder / B.MANIFEST)
     model = dataclasses.replace(cfg.model, enabled=True, bundle=folder.name,

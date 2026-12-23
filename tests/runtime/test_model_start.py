@@ -41,8 +41,10 @@ def switch_on(tmp_path, but: str = ""):
     return path
 
 
-ENTRY = {"heads": ["enthit"], "level": "0.3", "stop_fraction": "0.1", "sessions": ["regular"]}
-EXIT = {"head": "exdn", "level": "0.2", "profit_target": None, "max_minutes": None}
+ENTRY = {"heads": ["enthit"], "level": "0.3", "stop_fraction": "0.1", "sessions": ["regular"],
+         "evaluation": "report"}
+EXIT = {"head": "exdn", "level": "0.2", "profit_target": None, "max_minutes": None,
+        "entry": "entry-1", "evaluation": "report"}
 
 
 def write_bundle(tmp_path, name: str, head: str, **more) -> None:
@@ -137,4 +139,14 @@ def test_a_bundle_without_its_rules_leaves_the_bot_without_entries(tmp_path, run
     store, _ = run(bot_toml)
     (row,) = store.journal(service.STRATEGY_NOT_LOADED)
     assert "decision_missing: exit-1" in row.body["cause"]
+    store.close()
+
+
+def test_exits_evaluated_with_another_entry_version_leave_the_bot_without_entries(tmp_path, run):
+    bot_toml = switch_on(tmp_path)
+    write_bundle(tmp_path, "entry", "enthit", decision=ENTRY)
+    write_bundle(tmp_path, "exit", "exdn", decision={**EXIT, "entry": "entry-0"})
+    store, _ = run(bot_toml)
+    (row,) = store.journal(service.STRATEGY_NOT_LOADED)
+    assert "bundles_not_a_pair" in row.body["cause"]
     store.close()

@@ -77,6 +77,11 @@ def test_a_level_of_all_its_digits_decides_as_the_doubles_do():
     assert level < 0.07
     d = ModelDecider(dataclasses.replace(ENTRY, level=D(repr(level))), EXITS, "v")
     assert d.entry_score(_score(0.1, 0.7)) == D(repr(level))
+    for a in (math.nextafter(0.1, 0), 0.1, math.nextafter(0.1, 1)):  # around it on either head
+        for b in (math.nextafter(0.7, 0), 0.7, math.nextafter(0.7, 1)):
+            d.crossed.clear()
+            got = d.decide(_score(a, b), QUOTE, None, SIZING)
+            assert (got.verdict is Verdict.ENTER) == (a * b >= level)
     d = ModelDecider(dataclasses.replace(ENTRY, level=D("0.07")), EXITS, "v")
     assert d.decide(_score(0.1, 0.7), QUOTE, None, SIZING).verdict is Verdict.IGNORE
 

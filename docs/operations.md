@@ -155,7 +155,10 @@ place, and the observers do not run. Before the switch:
    `model_libraries_missing` and the bot makes no entries.
 2. Both bundles lie under `<[run] data_dir>/<[model] bundles_dir>/`, named in `[model] bundle` (entry)
    and `exit_bundle`. Each manifest carries its `decision` rules: the levels, the stop, the exits and
-   the sessions the version was evaluated in (`tickr.model.rules`). To change one, make a new version.
+   the sessions the version was evaluated in (`tickr.model.rules`). The exit bundle names the entry
+   bundle it was evaluated with; another pair refuses (`bundles_not_a_pair`). To change a rule, make
+   a new version, and change versions only while the bot holds nothing: an open position is decided
+   by the exit rules of the version that runs.
 3. `[model] live_wait_after_minute_seconds` is set from a measurement on the live stream, and
    `live_marker_quote = true`.
 4. For the pre- and post-market the entry bundle names these sessions **and** `model-l1` is in
