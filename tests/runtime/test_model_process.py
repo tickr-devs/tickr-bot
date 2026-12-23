@@ -115,9 +115,11 @@ def test_the_child_s_wishes_are_followed_on_the_bot_s_stream(make):
     model, _, stream = make("stays")
     model.take()
     until(lambda: stream.tapped == {"AAPL"})
+    assert model.symbols == {"AAPL"}  # the loop follows their quotes too
     process = model._day.process
     model.close(5)
     until(lambda: not process.is_alive() and not stream.tapped and stream.tap is None)
+    assert model.symbols == frozenset()
 
 
 @pytest.mark.parametrize(("what", "cause"), [("dies", "process_ended"),

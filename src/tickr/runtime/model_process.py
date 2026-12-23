@@ -1,7 +1,8 @@
 """The bot's side of the model's process: one child a trading day, its scores for the loop.
 
-Not wired: `[model] enabled` is refused true. `ModelProcess` is the `ScoreSource` of
-`runtime.model_evaluation.ModelEvaluator`, which asks it once a pass; nothing here waits.
+`runtime.model_start` builds it while `[model] enabled` is true. `ModelProcess` is the
+`ScoreSource` of `runtime.model_evaluation.ModelEvaluator`, which asks it once a pass; nothing
+here waits.
 
 - `[model] process_lead_minutes` before 04:00 New York of a trading day it starts the day's child
   (`tickr.model.serve`) and attaches the relay to the bot's Massive stream (`tickr.model.relay`).
@@ -51,6 +52,7 @@ class _Day:
         self.day = day
         self.failed: str | None = None
         self.ready = False
+        self.symbols: frozenset[str] = frozenset()  # what the child asked for so far
         self.minutes: collections.deque[ScoredMinute] = collections.deque()
         self.relay = FrameRelay(cfg, stream, self._messages.send)
         self.process = context.Process(
@@ -69,6 +71,7 @@ class _Day:
             while True:
                 kind, *rest = self._answers.recv()
                 if kind == serve.FOLLOW:
+                    self.symbols |= frozenset(rest[0])  # one writer: this thread
                     self.relay.follow(rest[0])
                 elif kind == serve.READY:
                     self.ready = True
@@ -119,6 +122,10 @@ class ModelProcess:
         if self._day is None:
             return self._late
         return self._day.failed or self._day.relay.failed
+
+    @property
+    def symbols(self) -> frozenset[str]:
+        return frozenset() if self._day is None else self._day.symbols
 
     def take(self) -> ScoredMinute | None:
         self._follow_clock()

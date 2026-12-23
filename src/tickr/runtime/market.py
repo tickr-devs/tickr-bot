@@ -401,6 +401,9 @@ class MarketRuntime:
         self.watch: set[str] = set()  # the strategy's WATCH symbols, set by the service
         # Observers' WATCH and ENTER symbols, set by the service; lowest priority on the stream
         self.observer_watch: set[str] = set()
+        # The model's symbols of the day (runtime.model_evaluation): their quotes only, so one
+        # is there at the minute the model enters; not captured, like a candidate's.
+        self.model_symbols: frozenset[str] = frozenset()
         self.discovery: DiscoveryState | None = None
         self._refused_symbols = RefusedSymbols()  # unknown to a route, kept for the session
         self._checked_symbols = CheckedSymbols()  # last decided, read least recent first
@@ -541,15 +544,16 @@ class MarketRuntime:
     def _apply_subscriptions(self) -> None:
         """Quotes for the open positions, the working entries and the strategy's WATCH symbols
         (spec 6), the discovery candidates (so a quote is there the first minute the strategy
-        says ENTER) and the observers' symbols, in one subscribe of what is new and one
-        unsubscribe of what is no longer wanted. The stream has one connection for the whole
+        says ENTER), the model's and the observers' symbols, in one subscribe of what is new and
+        one unsubscribe of what is no longer wanted. The stream has one connection for the whole
         market (runtime.massive_market): following a symbol is bookkeeping, so no set is
         capped, paused or ordered. Only the position, entry and WATCH symbols' quotes are
         written to the capture (`captured_quotes`)."""
         essential = self._position_symbols() | self._entry_symbols() | self.watch
         if self.captured_quotes is not None:
             self.captured_quotes.symbols = frozenset(essential)
-        desired = essential | self._candidate_symbols() | self._observer_symbols()
+        desired = (essential | self._candidate_symbols() | self._observer_symbols()
+                   | self.model_symbols)
         removed = self.subscribed - desired
         if removed:
             try:

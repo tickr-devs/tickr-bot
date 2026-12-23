@@ -73,7 +73,7 @@ def test_on_is_refused_without_the_probability(tmp_path):
 @pytest.mark.parametrize("bounds", ["min_usd = 100\nmax_usd = 5000", "min_usd = 600\nmax_usd = 500",
                                     "min_usd = 0\nmax_usd = 500"])
 def test_bad_bounds_are_refused_when_on(tmp_path, bounds):
-    # The model switch itself is refused today, so the bounds check is exercised directly.
+    # The model switch needs more than its flag, so the bounds check is exercised directly.
     cfg = config.load(BOT)
     from dataclasses import replace
     sizing = replace(cfg.confidence_sizing, by_confidence=True)

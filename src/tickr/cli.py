@@ -64,6 +64,7 @@ if TYPE_CHECKING:
     from tickr.runtime.account import DisplayReads
     from tickr.runtime.evaluation import Evaluator
     from tickr.runtime.market import StreamInbox
+    from tickr.runtime.model_process import ModelProcess
 
 
 def data_paths(cfg: config_module.Config) -> tuple[Path, Path]:
@@ -1056,6 +1057,7 @@ def _run(path: Path) -> int:
         chart_file: ChartLiveFile | None = None
         feed: MassiveFeed | None = None
         watch_feed: ExtendedWatchFeed | None = None
+        model: ModelProcess | None = None
         try:
             alerter = Alerter(cfg.alerts, f"{ALERT_TITLE} {cfg.environment_name}",
                               NOTIFIER(cfg), clock=NOW,
@@ -1123,8 +1125,19 @@ def _run(path: Path) -> int:
             entries_off = None
             evaluator, observers = None, None
             try:
-                wired = _evaluator(cfg, engine, source, inbox, calendar,
-                                   lambda: bot.last_broker_read_at, observers_refused)
+                if cfg.model.enabled:  # the model decides instead of the strategy
+                    wired = None
+                    if calendar is not None:
+                        from tickr.runtime.model_start import model_evaluator
+                        evaluator, model = model_evaluator(
+                            cfg, engine, source, inbox, calendar, feed.stream,
+                            last_broker_read_at=lambda: bot.last_broker_read_at, now=NOW,
+                            alert=lambda text: watch.alert(AlertKind.STRATEGY_NOT_LOADED, text))
+                        strategy = dataclasses.replace(
+                            strategy, settings_version=evaluator.desk.settings_version)
+                else:
+                    wired = _evaluator(cfg, engine, source, inbox, calendar,
+                                       lambda: bot.last_broker_read_at, observers_refused)
             except ObserverError as exc:  # the bot still protects and exits; no entries
                 wired, entries_off = None, _entries_off(store, watch, run_id, exc)
             if wired is not None:
@@ -1168,6 +1181,7 @@ def _run(path: Path) -> int:
             # The discovery pass in flight ends before the capture files close.
             discovery_stop = float(cfg.runtime.discovery_stop_seconds)
             for step in ((adapters.stop_stream if adapters is not None else None),
+                         ((lambda: model.close(0)) if model is not None else None),
                          ((lambda: feed.stop(0)) if feed is not None else None),
                          ((lambda: watch_feed.close()) if watch_feed is not None else None),
                          ((lambda: account_reads.stop(0)) if account_reads is not None

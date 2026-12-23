@@ -1,6 +1,6 @@
 """The model's entry and exit decisions from its scores of one closed minute.
 
-Prep only: the model stays off (`[model] enabled` is refused true) and no runner calls this. Like
+Called by `runtime.model_evaluation` while `[model] enabled` is true. Like
 a strategy (hard rule 8) it receives data and returns a `strategy.base.Decision` with its checks,
 tagged `STRATEGY` and the version it is given (the bundles it scores with); it never sends an
 order and never loosens platform risk: admission, the stop and the flatten stay the platform's.

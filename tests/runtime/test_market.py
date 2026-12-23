@@ -385,6 +385,17 @@ def test_observer_symbols_follow_the_observers_with_no_cap(tmp_path):
     assert rig.source.subscribed == {"WAT", "AAA"}
 
 
+def test_the_models_symbols_have_quotes_and_no_capture(tmp_path):
+    rig = tiered(tmp_path)
+    rig.market.watch, rig.market.model_symbols = {"WAT"}, frozenset({"AAA", "MOD"})
+    rig.market.tick()
+    assert rig.source.subscribed == {"WAT", "AAA", "MOD"}
+    assert "MOD" not in rig.market.ticked
+    rig.market.model_symbols = frozenset()  # the day is over
+    rig.market.tick()
+    assert rig.source.subscribed == {"WAT", "AAA"}
+
+
 def test_observer_symbols_still_change_while_a_position_is_open(tmp_path):
     rig = tiered(tmp_path)
     rig.market.bind()

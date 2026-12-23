@@ -961,6 +961,24 @@ def check_model_levels(model: ModelConfig) -> None:
             raise ConfigError(str(exc)) from None
 
 
+# What the model needs before it may decide; each is empty until it is chosen or measured.
+MODEL_NEEDS = ("bundle", "exit_bundle", *MODEL_LEVELS, *MODEL_FRACTIONS,
+               "live_wait_after_minute_seconds")
+
+
+def check_model_switch(model: ModelConfig) -> None:
+    """[model] enabled = true only with everything the model decides by: both bundles, its
+    levels, the measured wait, and the marker quote its tick features were compared with. Nothing
+    is decided by default."""
+    if not model.enabled:
+        return
+    missing = [key for key in MODEL_NEEDS if getattr(model, key) == ""]
+    if missing or not model.live_marker_quote:
+        raise ConfigError("[model] enabled cannot be true: " + ", ".join(
+            [f"{key} is empty" for key in missing]
+            + ([] if model.live_marker_quote else ["live_marker_quote is false"])))
+
+
 # The probe settings of each broker the code has an adapter for (`[brokers.<name>.probe]`).
 BROKER_PROBES: dict[str, type] = {"webull": WebullProbeConfig}
 
@@ -1230,10 +1248,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if built["observers"].history_sends_per_pass < 1:
         raise ConfigError("[observers] history_sends_per_pass must be at least 1")
     model: ModelConfig = built["model"]
-    if model.enabled:
-        raise ConfigError("[model] enabled must stay false: the trained model is not wired into "
-                          "the trading loop yet (the bundle loader and the shared feature code "
-                          "are; the live data feed and the decision path follow)")
     if model.tick_groups < 1:
         raise ConfigError("[model] tick_groups must be at least 1")
     if model.live_wait_after_minute_seconds != "" and live_wait_seconds(model) is None:
@@ -1252,6 +1266,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[model] relay_max_waiting_bytes must be at least 1 and "
                           "relay_mark_seconds above 0")
     check_model_levels(model)
+    check_model_switch(model)
     check_sizing(built["confidence_sizing"], built["risk"], model)
     trailing: TrailingStopConfig = built["trailing_stop"]
     if trailing.enabled:

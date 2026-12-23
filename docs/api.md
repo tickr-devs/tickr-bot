@@ -1542,7 +1542,8 @@ machine's own services follow under `host`, so a bot on a server keeps the rest 
   `cause` the loader's ModelRefused code, e.g. `bundle_file_sha256`) are reserved for when the
   bot records its loads; until then an enabled model is `state` null with `cause`
   `model_load_not_recorded`, because the API process never loads a bundle itself. Config load
-  refuses `enabled = true` today, so the API sends `off`. The model's live data feed is not
+  refuses `enabled = true` while a bundle, a level or the measured wait is empty, so the API
+  sends `off` until then. The model's live data feed is not
   part of this block yet: it comes as its own key once the feed is wired (R24).
 
 No part of this document is per user: a later bot or account identity is one more key.

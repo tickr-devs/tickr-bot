@@ -201,7 +201,12 @@ def _no_quote(symbol: str) -> Quote | None:  # noqa: ARG001 - no market: no quot
 
 def strategy_id(config: Config) -> api.StrategyId:
     """Name and version of the active strategy, from its strategy.toml. Its settings version
-    is set by the bot once the entry desk is wired (the one its records reference)."""
+    is set by the bot once the entry desk is wired (the one its records reference). While the
+    model decides, the model's name and its bundles (`runtime.model_start.model_id`)."""
+    if config.model.enabled:
+        from tickr.runtime.model_start import model_id
+
+        return model_id(config)
     path = config.root / STRATEGIES_DIR / config.strategy.active / STRATEGY_FILE
     with path.open("rb") as handle:
         section = tomllib.load(handle)["strategy"]
