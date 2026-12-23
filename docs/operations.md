@@ -350,8 +350,9 @@ then pair again. Refused commands raise nothing. The watchdog relays it to Teleg
 
 The API raises one of these whenever a device signs in with tickr.bot (`POST /session`: the
 device name, the tickr.bot account and app), signs out (`DELETE /session`), or is signed out by
-the bot because a refresh token that was already used came back or its sign-in expired
-(docs/api.md, `POST /session/refresh`). It names the device and the time, never a token or grant.
+the bot because a refresh token that was already used came back (from a blocked address too) or its
+sign-in expired (docs/api.md, `POST /session/refresh`). It names the device and the time, never a
+token or grant.
 A sign-in you did not make means someone holds your tickr.bot sign-in or tickr.bot's signing key:
 revoke the device now (`python -m tickr.api revoke --name <device>`) first, change your
 tickr.bot password and passkeys, and set `remote_signin_accounts = []` until it is understood.

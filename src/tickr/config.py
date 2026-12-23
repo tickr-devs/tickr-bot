@@ -332,6 +332,7 @@ class ApiConfig:
     web_cors_max_age_seconds: int
     web_read_routes: tuple[str, ...]
     devices_enabled: bool
+    onboarding_file: str
     device_sign_out_limit: int
     device_sign_out_window_seconds: int
     remote_access_token_seconds: int

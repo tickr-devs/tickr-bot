@@ -322,7 +322,9 @@ Unattended days:
 - **A13** The Live Activity alert title in EN and ES through the app's strings (today the product
   name, which needs no translation). Status: proposed.
 - **T21** The per-address token limit of the sign-in API (old repo #874) can lock the owner's phone
-  out behind a carrier NAT, where many phones share one address (review of old repo #874). Status: proposed.
+  out behind a carrier NAT, where many phones share one address (review of old repo #874). Status: done
+  (a paired device's own token is served from a blocked address, `api/authlimit.py`). tickr-auth's own
+  per-address budgets ([limits] in `config/auth.toml`) guard a fresh sign-in and are unchanged.
 - **T22** The API's own alerts (old repo #874, #875) reached only the server's feed file, but for
   device sign-ins and tickr-auth's authority. Status: done (the watchdog relays every kind the API
   raises to Telegram and push; blocked addresses of one check as one message).
