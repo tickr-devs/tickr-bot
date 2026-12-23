@@ -328,6 +328,21 @@ def test_a_night_ended_by_the_request_limit_keeps_what_it_read(tmp_path, seeded)
                                                   nightly.CURRENT)
 
 
+def test_an_unfinished_step_of_another_universe_is_read_anew(tmp_path):
+    folder = seed(tmp_path)
+    with pytest.raises(BacktestError, match="HTTP 429"):
+        night(tmp_path, _Limited(source(), 0), at(NEW_DAY, 20), seed_folder=folder)
+    # The seed is fetched again under the same name, with a new listing.
+    fetch._write_lines(folder / fetch.UNIVERSE_FILE,
+                       [{"symbol": s} for s in ("ADDED", "NEW", "OLD", "UP")])
+    history = source()
+    history.daily["ADDED"] = [replace(b, symbol="ADDED") for b in history.daily["NEW"]]
+    history.minutes["ADDED"] = [replace(b, symbol="ADDED") for b in history.minutes["NEW"]]
+    night(tmp_path, history, at(NEW_DAY, 23), seed_folder=folder)
+    pool = read_pool(tmp_path / "nightly" / nightly.CURRENT / "pool.csv")
+    assert ("ADDED", NEW_DAY) in {(e.symbol, e.session_date) for e in pool}
+
+
 def test_an_unfinished_step_is_finished_first_when_more_sessions_are_missing(tmp_path):
     folder = seed(tmp_path)
     with pytest.raises(BacktestError, match="HTTP 429"):

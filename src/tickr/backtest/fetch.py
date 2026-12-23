@@ -90,9 +90,11 @@ class Steady:
     failure is raised. A read of several requests that got further than its first one starts
     that count over: the source keeps the answers it has.
 
-    From the first 429 on, the source is paced for the rest of the run: at most
-    `limited_reads_per_minute` requests a minute. Before it there is no pause, so a key without
-    a limit is read at full speed.
+    From the first 429 on, the reads are paced for the rest of the run: after each one, the wait
+    its requests take at `limited_reads_per_minute` a minute. Before it there is no pause, so a
+    key without a limit is read at full speed. The pace holds between reads: a read of more
+    requests than the limit (the daily bars of many sessions) runs into it, waits the minute out
+    and goes on.
 
     Reads only (market data), so a repeat changes nothing anywhere. Any other refusal passes
     through at once."""
@@ -410,8 +412,8 @@ def fetch_minutes(source: HistorySource, cfg: Config, settings: BacktestSettings
     again repeats one request and not a group's. Symbols are written in waves of `[backtest]
     symbols_per_wave`. Per symbol: `minutes/<SYMBOL>.jsonl` (replay bar format) and one status
     line per run in `minutes_status.jsonl`. A rerun skips symbols whose file exists and was read
-    for the same runs; a wave's status lines are written before its bar files, so a file that
-    exists has its status."""
+    for the same runs. A wave's old bar files go first, then its status lines are written, then
+    its bar files, so a file that exists always has its own status."""
     directory = out / MINUTES_DIR
     status_path = out / MINUTES_STATUS_FILE
     statuses = [s for s in load_statuses(out) if (directory / f"{s['symbol']}.jsonl").exists()]
@@ -433,6 +435,8 @@ def fetch_minutes(source: HistorySource, cfg: Config, settings: BacktestSettings
                                               settings.minute_bars_per_page)
                     _accept(cursor, page, settings.minute_max_pages_per_run)
                 statuses.append(asdict(_status(cursor)))
+        for symbol in wave:
+            (directory / f"{symbol}.jsonl").unlink(missing_ok=True)
         _write_lines(status_path, statuses)
         for symbol, cursors in wave.items():
             bars = sorted((b for c in cursors for b in c.bars.values()), key=lambda b: b.start)

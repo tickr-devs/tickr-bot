@@ -33,6 +33,7 @@ holds the bars of one wave of symbols in memory, never a whole folder's.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -298,9 +299,11 @@ def _next_step(settings: BacktestSettings, root: Path, base: Path, missing: Sequ
                log: Callable[[str], None]) -> list[MarketDay]:
     """The next sessions to add, with `step/` ready for them: the step an earlier night left
     unfinished, when it starts at the oldest missing session and its daily files hold the same
-    symbols (same base folder, same chunk size), else a new one of at most
+    symbols (same universe, same chunk size), else a new one of at most
     `nightly_max_new_sessions` in an empty folder."""
-    daily_files = {"base": base.name, "symbols_per_read": settings.symbols_per_read}
+    symbols = sorted(r["symbol"] for r in fetch.read_lines(base / fetch.UNIVERSE_FILE))
+    daily_files = {"universe": hashlib.sha256("\n".join(symbols).encode()).hexdigest(),
+                   "symbols_per_read": settings.symbols_per_read}
     folder = root / STEP
     days = [d.ny_date.isoformat() for d in missing]
     try:

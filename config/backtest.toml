@@ -25,8 +25,9 @@ symbols_per_wave = 10
 read_failures_in_a_row = 5
 # Seconds waited before a read that got no answer or a 5xx is sent again; seconds; read by backtest/fetch.py (Steady).
 read_failure_wait_seconds = 30
-# Market-data requests sent per minute once one was refused with HTTP 429 (too many requests), for the rest of that run;
-# before the first 429 there is no pause. Massive's limit for a key without a paid stocks plan is 5 a minute (paid plans
+# Pace of the market-data reads once one was refused with HTTP 429 (too many requests), for the rest of that run: after
+# each read, the wait its requests take at this rate. Before the first 429 there is no pause; one read of more requests
+# than this (daily bars of many sessions) runs into the limit and waits it out. Massive's limit for a key without a paid stocks plan is 5 a minute (paid plans
 # have none). The refused read itself is sent again after one minute; count per minute; read by backtest/fetch.py (Steady).
 limited_reads_per_minute = 5
 # Worker processes for the strategy run (one symbol per task); count; read by backtest/run.py.

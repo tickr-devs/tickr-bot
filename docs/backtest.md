@@ -19,8 +19,9 @@ python -m tickr.backtest run --out data/backtest --results out/backtest \
 `fetch-all` = `fetch-universe`, `fetch-daily`, `select`, `fetch-minutes` (each also runs alone).
 Every fetch step is resumable: finished files are skipped, so rerun the same command after an
 interruption. All reads go to Massive REST (`backtest/massive.py`), never to the broker. A read
-that gets no answer, an HTTP 429 or a 5xx is sent again after `read_failure_wait_seconds`,
-up to `read_failures_in_a_row` failures of the same read (reads only); then the step refuses and
+that gets no answer or a 5xx is sent again after `read_failure_wait_seconds`, one refused with
+HTTP 429 after a minute ("Request limit" under Nightly, the same for every fetch step), up to
+`read_failures_in_a_row` failures of the same read (reads only); then the step refuses and
 a rerun resumes. The first response of each kind and every failed one are kept in `<out>/raw/`.
 
 1. **Universe** (`universe.jsonl`): Massive's active tickers (`/v3/reference/tickers`, paged by
@@ -114,8 +115,10 @@ with: a new listing enters the pool only after `current/` is removed or replaced
 
 Request limit: Massive answers HTTP 429 when a key without a paid stocks plan sends more than 5
 requests a minute (paid plans have no limit). Every fetch step then waits a minute, sends the
-refused read again and keeps to `limited_reads_per_minute` for the rest of the run; without a 429
-it never pauses. Minute bars are read one symbol per read, so a repeat costs one request. At 5 a
+refused read again and, for the rest of the run, waits after each read as long as its requests take
+at `limited_reads_per_minute`; without a 429 it never pauses. A read of more requests than the limit
+(the daily bars of many sessions) runs into it, waits the minute out and goes on: a repeat that got
+further than its first request starts the count of failures over. Minute bars are read one symbol per read, so a repeat costs one request. At 5 a
 minute a step of about 1,000 symbols takes over three hours, so the first nights of a new folder
 may add one step each.
 
