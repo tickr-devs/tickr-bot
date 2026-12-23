@@ -16,8 +16,8 @@ Tickr reads no market data from Webull: lists, profiles for discovery, bars, quo
 (the stream and its REST reads), and the manual probe commands take their quotes from Massive's last NBBO
 (`data/massive_quote.py`). The Webull market-data routes (screeners, snapshot, bars, depths, ticks), the L1 stream and
 the facts probed about them (M2-M6, M3/M3b, C, Q1, K) were removed with the code that read them; they are in the git
-history of this file. Webull is read for orders, positions, fills, balance, stops and the tradability check's instrument
-reads (M1 below) only.
+history of this file. Webull is read for orders, positions, fills, balance, and stops
+only; the instrument profile facts (M1 below) are kept as probed, nothing reads them.
 
 ## Rate limits
 - Sandbox: 30 requests per 60 s per route (docs; probe: Detail polled about once per second returned HTTP 429 `TOO_MANY_REQUESTS` after about 33 calls).
@@ -93,11 +93,11 @@ Route: `GET /trading/instruments/stocks/profiles/list` (SDK `list_instruments`, 
 - One symbol can return more than one row: OPENW returned two `instrument_id`s (one `status=NT`, one `status=CO`). Identity must be by `instrument_id`, and a symbol with several rows must be resolved (or refused), not taken first-match.
 - `status` values seen: `OC` (AAPL, SPY, TSM, BABA), `CO` (warrants), `NT` (stale OPENW row). Meaning not documented; treat as unverified.
 - Warrant rows: `marginable=false`, `shortable=false`, `fractionable=false`, margin fields `1.0`; the `NT` row omits margin fields entirely (optional fields).
-- Short terms in the profile: `shortable`, `easy_to_borrow`, `marginable` (booleans) and `intraday_margin_short`, `maintenance_margin_short`, `margin_requirement_short` (decimal strings). No row states a borrow or locate quantity or a borrow fee, and no route in the SDK reads one: what is borrowable beyond "easy to borrow" is unknown. Discovery takes its profiles from Massive; only the tradability check reads these rows.
+- Short terms in the profile: `shortable`, `easy_to_borrow`, `marginable` (booleans) and `intraday_margin_short`, `maintenance_margin_short`, `margin_requirement_short` (decimal strings). No row states a borrow or locate quantity or a borrow fee, and no route in the SDK reads one: what is borrowable beyond "easy to borrow" is unknown. Discovery takes its profiles from Massive; nothing reads these rows.
 - `exchange_code` values seen: `NSQ`, `NYSE`, `PSE` (SPY), `NMS` (SOUNW).
 - Numbers are decimal strings (`"0.2500000000"`).
 
-Fixture: `tests/fixtures/webull/instruments_stocks_profiles_list_mixed_types.json`.
+- A halted stock is not visible here: the profile `status` of stocks halted at their exchange stayed `OC`, and `GET /trade/instrument` (the SDK's `trade_policy` / `forbid_reason`) answered 404 for every symbol, AAPL included (probed 2026-12-22, Sandbox).
 
 ## F5 — replace (SDK reading 2026-11-14; probed 2026-11-27, Sandbox)
 

@@ -52,7 +52,6 @@ from tickr.broker.webull import (
     read_order_detail,
     read_order_rows,
     read_positions,
-    read_profiles,
     read_replace_ack,
 )
 from tickr.types import OrderDetail, OrderState, OrderType, Side
@@ -915,30 +914,3 @@ def test_recorded_error_fixtures_on_every_trading_route():
             with pytest.raises(error_type):
                 send(b)
             assert len(t.sent) == 1
-
-
-# --------------------------------------------------------------------------------------------
-# Instrument profiles
-# --------------------------------------------------------------------------------------------
-
-
-def test_profiles_random_mutations():
-    rng = random.Random(55)
-    base = load("instruments_stocks_profiles_list_mixed_types.json")
-    for _ in range(800):
-        body = random_mutation(base, rng, MUTANTS)
-        got, error = outcome(lambda b=body: read_profiles(b))
-        if error is not None:
-            assert isinstance(error, MalformedResponse)
-            continue
-        rows = body if isinstance(body, list) else body["data"]
-        by_id: dict[str, list[Mapping]] = {}
-        for row in rows:
-            by_id.setdefault(str(row["instrument_id"]), []).append(row)
-        assert set(got) == set(by_id)
-        for iid, profile in got.items():
-            for row in by_id[iid]:  # every row of one id says the same thing
-                assert profile.symbol == str(row["symbol"])
-                raw = get(row, "sub_category")
-                assert profile.security_type == (None if absent(raw) else str(raw)) or (
-                    blank(raw) and profile.security_type is None)

@@ -32,7 +32,6 @@ from tickr.research import (
     slippage,
 )
 from tickr.research import gate as gate_report
-from tickr.research.collar import collar_report
 from tickr.research.errors import ResearchError
 from tickr.research.latency import QUOTE_KEYS, capture_times, latency_report
 from tickr.research.outcomes import outcomes
@@ -125,14 +124,6 @@ def _parser() -> argparse.ArgumentParser:
     places_source(p)
     p.add_argument("--out", type=Path, required=True, help="output directory")
 
-    p = sub.add_parser("collar", help="entry price distance to the last bar and previous quote")
-    p.add_argument("--quotes", type=Path, nargs="+", required=True, help="captured quotes.jsonl")
-    p.add_argument("--bars", type=Path, nargs="+", required=True, help="captured bars.jsonl")
-    p.add_argument("--decisions", type=Path, nargs="*", default=[],
-                   help="decision JSONL: also measure the recorded ENTER limits")
-    places_source(p)
-    p.add_argument("--out", type=Path, required=True, help="output directory")
-
     p = sub.add_parser("refusals", help="per day and setup: first failed checks, refusals, entries")
     p.add_argument("--decisions", type=Path, nargs="+", required=True, help="decision JSONL")
     p.add_argument("--strategy", help="NAME or NAME:VERSION to keep")
@@ -192,10 +183,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 # Every command of the parser; each is named in one [sealed] list of config/research.toml.
-COMMANDS = frozenset({"outcomes", "whatif", "decide", "observers", "diff", "latency", "collar",
+COMMANDS = frozenset({"outcomes", "whatif", "decide", "observers", "diff", "latency",
                       "refusals", "slippage", "calibration", "fill-quality", "gate", "sizing"})
 # Commands whose reports round to the replay settings' output_decimal_places (its only home).
-REPORT_COMMANDS = frozenset({"outcomes", "diff", "latency", "collar", "refusals", "slippage",
+REPORT_COMMANDS = frozenset({"outcomes", "diff", "latency", "refusals", "slippage",
                              "calibration", "sizing"})
 
 
@@ -343,12 +334,6 @@ def _run(args: argparse.Namespace) -> dict:
         result = latency_report(args.quotes, args.source, settings.session_timezone)
         return report.write_latency(result, args.source, args.out,
                                     places)
-    if args.command == "collar":
-        records = _records("--decisions", args.decisions) if args.decisions else []
-        _captured("--quotes", args.quotes, QUOTE_KEYS)
-        _captured_bars(args.bars)
-        result = collar_report(args.quotes, args.bars, records)
-        return report.write_collar(result, args.out, places)
     if args.command == "refusals":
         settings = load_research_settings(args.settings)
         records = load_records(args.decisions)  # the bot's own admission records
