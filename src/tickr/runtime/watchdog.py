@@ -643,8 +643,9 @@ class Sentinel:
 
     def operator_hold(self, now: datetime) -> None:
         """The day's one reminder of what holds trading until the operator ends it, set before the
-        reminder time: their stop, their entry-stop, the bot's own stops-refused. An unreadable database is journaled: a stop is reminded of anyway, saying that the
-        pause could not be read; without a stop it is tried again at the next check."""
+        reminder time: their stop, their entry-stop, the bot's own stops-refused. An unreadable
+        database is journaled: a stop is reminded of anyway, saying that the pause could not be
+        read; without a stop it is tried again at the next check."""
         local = now.astimezone(NEW_YORK)
         day = local.date().isoformat()
         at = jobtimes.hold_reminder(self.config.runtime)
