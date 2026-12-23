@@ -1,4 +1,4 @@
-"""Seeded end-to-end properties of the daily loss room and the per-symbol pause.
+"""Seeded end-to-end properties of the daily loss room.
 
 Trades are opened, filled and closed through a real Engine and Store on the fake broker
 (spec 13), with the store's clock moved to each close time. Then the room the platform
@@ -6,8 +6,8 @@ computes (`daily_loss_room`), the loss budget it hands the strategy (`Evaluator.
 the quantity the real active strategy sizes into it, and the admission of that
 decision by the EntryDesk are checked against a plain model of the daily rules:
 net realized result of the New York day (wins offset losses), 300 USD ceiling,
-size down near it, no entries below `min_daily_room_usd`, 30-minute pause per symbol after a
-loss (exactly at the end allowed), unknown fill prices count as a loss.
+size down near it, no entries below `min_daily_room_usd`, unknown fill prices
+count as a loss.
 """
 
 from __future__ import annotations

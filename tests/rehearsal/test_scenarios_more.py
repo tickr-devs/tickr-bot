@@ -1,5 +1,5 @@
 """More rehearsals through the real `tickr run`: partial fills, the exit teardown and its
-cancel-vs-fill races, the daily ceiling over a day with a win, the per-symbol pause, the
+cancel-vs-fill races, the daily ceiling over a day with a win, the next signal after a loss, the
 unprotected-position safeguard and a partial entry at the end of the day. Restarts are in
 test_scenarios_restarts.py, odd broker answers in test_scenarios_broker.py.
 

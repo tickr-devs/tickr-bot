@@ -156,8 +156,6 @@ class AdmissionInputs:
     Manual trades are ignored."""
     working_entries: int
     """The bot's own entries working in any symbol, against `max_working_entries`."""
-    """When the latest trade in the decision's symbol that closed today (New York date) at a
-    loss, or with an unknown result, closed; None = no such trade today."""
     decision: Decision
     limit_price: Decimal | None
     """Final entry LIMIT price that will be sent (tick-rounded); None = not computed."""

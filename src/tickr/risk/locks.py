@@ -1,4 +1,4 @@
-"""Loss locks beyond the per-symbol pause (backlog T11): the weekly loss ceiling and the
+"""Loss locks beyond the daily ceiling (backlog T11): the weekly loss ceiling and the
 stop-out streak lock. Pure: the caller counts the money and the streak from stored trades.
 
 Weekly: this New York week's net realized loss (Monday to today, wins offset losses, after the
