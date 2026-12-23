@@ -3,6 +3,7 @@
 *
 !ops/auth/requirements.txt
 !src/tickr/__init__.py
+!src/tickr/localsocket.py
 !src/tickr/auth/
 !src/tickr/api/__init__.py
 !src/tickr/api/authlimit.py

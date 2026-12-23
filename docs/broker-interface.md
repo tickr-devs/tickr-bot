@@ -2,13 +2,12 @@
 
 The bot trades through one broker adapter behind `tickr.broker.base.Broker`. Market data does
 not come from the broker (it comes from Massive); the adapter carries only trading: account and
-balance, positions, open orders, Detail, order history and cash activities, place, cancel,
-stop replace, and the tradability check where the broker has one. Only the adapter imports its
-broker's SDK.
+balance, positions, open orders, Detail, order history and cash activities, place, cancel
+and stop replace. Only the adapter imports its broker's SDK.
 
 The Webull adapter is the package `tickr.broker.webull`: `wire` (Webull's vocabulary, the
 `Transport` boundary, the tolerant readers and the order bodies, no I/O), `adapter`
-(`WebullBroker` and the instrument reads), `events` (gRPC trade events), `sdk` (the SDK transport)
+(`WebullBroker`), `events` (gRPC trade events), `sdk` (the SDK transport)
 and the package itself (the factories built from config). Only `sdk` and `events` import the
 SDK, and only lazily. `tickr.broker.registry` maps a broker name to its adapter package
 (`ADAPTER_PACKAGES`) and returns the active environment's (`adapter(config)`); the CLI and the
