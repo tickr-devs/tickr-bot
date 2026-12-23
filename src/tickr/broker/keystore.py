@@ -73,13 +73,15 @@ class SealedKeyStore:
         """Keep the key for `generation`, on disk when this returns; never replaces a file."""
         if generation <= 0:
             raise KeyStoreRefused("a stored key needs a generation")
+        if not isinstance(account_id, str) or not account_id:
+            raise KeyStoreRefused("a stored key needs its account")
         nonce = secrets.token_bytes(NONCE_BYTES)
         sealed = nonce + self._cipher.encrypt(nonce, json.dumps({
             "app_key": candidate.app_key, "app_secret": candidate.app_secret,
             "account_id": account_id}).encode("utf-8"), self._context(generation))
         path = self._path(generation)
         temp = self._folder / f".{uuid.uuid4().hex}.tmp"
-        cause = None
+        cause, linked = None, False
         try:
             fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
             with os.fdopen(fd, "wb") as out:
@@ -87,11 +89,14 @@ class SealedKeyStore:
                 out.flush()
                 os.fsync(out.fileno())
             os.link(temp, path)  # unlike a rename, fails when the generation is there already
+            linked = True
             fsync_dir(self._folder)
         except FileExistsError:
             cause = "this generation already has a key"
         except OSError:
             cause = "the key could not be written"
+            if linked:  # not known to survive a power cut, so not stored
+                path.unlink(missing_ok=True)
         finally:
             temp.unlink(missing_ok=True)
         if cause is not None:

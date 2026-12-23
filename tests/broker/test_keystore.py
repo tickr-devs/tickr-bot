@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from tickr.broker import keystore
 from tickr.broker.enrollment import Candidate
 from tickr.broker.keystore import KeyStoreRefused, SealedKeyStore
 
@@ -48,6 +52,10 @@ def test_a_generation_is_stored_once(store, folder):
     assert _names(folder) == ["1.key"]
     with pytest.raises(KeyStoreRefused, match="needs a generation"):
         store.put(0, FIRST, "ACC-1")
+    for account in ("", None):
+        with pytest.raises(KeyStoreRefused, match="needs its account"):
+            store.put(2, FIRST, account)
+    assert _names(folder) == ["1.key"]
 
 
 def test_a_file_opens_only_as_what_it_was_stored_as(store, folder):
@@ -87,15 +95,61 @@ def test_nothing_is_deleted_when_the_key_to_keep_does_not_open(store, folder):
     assert store.get(1).candidate == FIRST
 
 
-def test_a_failed_write_leaves_nothing_and_says_nothing_of_the_key(store, folder, monkeypatch):
+@pytest.mark.parametrize("step", [(os, "link"), (keystore, "fsync_dir")])
+def test_a_failed_write_leaves_nothing_and_says_nothing_of_the_key(
+        store, folder, monkeypatch, step):
     def fails(*_args):
         raise OSError(f"disk full writing {FIRST.app_secret}")
 
-    monkeypatch.setattr(os, "link", fails)
+    monkeypatch.setattr(*step, fails)
     with pytest.raises(KeyStoreRefused, match="could not be written") as refused:
         store.put(1, FIRST, "ACC-1")
     assert refused.value.__context__ is None
     assert _names(folder) == []
+    with pytest.raises(KeyStoreRefused, match="no key"):
+        store.get(1)
+
+
+@pytest.mark.parametrize("content", [
+    ["app_key", "app_secret", "account_id"],
+    {"app_key": "k", "app_secret": "s"},
+    {"app_key": "k", "app_secret": "s", "account_id": "a", "extra": "x"},
+    {"app_key": "k", "app_secret": "", "account_id": "a"},
+    {"app_key": "k", "app_secret": "s", "account_id": 1},
+])
+def test_a_well_sealed_file_of_another_shape_is_refused(store, folder, content):
+    nonce = bytes(12)
+    (folder / "1.key").write_bytes(nonce + AESGCM(KEY).encrypt(
+        nonce, json.dumps(content).encode(), store._context(1)))
+    with pytest.raises(KeyStoreRefused, match="does not open"):
+        store.get(1)
+
+
+def test_an_unreadable_file_is_refused(store, folder):
+    (folder / "1.key").mkdir()
+    with pytest.raises(KeyStoreRefused, match="unreadable"):
+        store.get(1)
+
+
+def test_a_failed_deletion_is_refused_and_can_be_repeated(store, folder, monkeypatch):
+    def fails(*_args, **_kwargs):
+        raise OSError("busy")
+
+    store.put(1, FIRST, "ACC-1")
+    store.put(2, SECOND, "ACC-2")
+    with monkeypatch.context() as broken:
+        broken.setattr(Path, "unlink", fails)
+        with pytest.raises(KeyStoreRefused, match="could not be deleted"):
+            store.keep_only(2)
+    assert store.get(2).candidate == SECOND
+    store.keep_only(2)
+    assert _names(folder) == ["2.key"]
+
+
+def test_a_folder_of_another_account_is_refused(folder, monkeypatch):
+    monkeypatch.setattr(os, "geteuid", lambda: folder.stat().st_uid + 1)
+    with pytest.raises(KeyStoreRefused, match="another account"):
+        SealedKeyStore(folder, "paper", KEY)
 
 
 def test_a_folder_another_account_can_enter_is_refused(folder, tmp_path):
