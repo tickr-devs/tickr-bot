@@ -246,7 +246,7 @@ def enter_decision(now: datetime):
 
 def loss_budget(rig: Rig, now: datetime) -> D | None:
     """The budget the Evaluator hands the strategy at `now` (its own method, its own inputs)."""
-    desk = SimpleNamespace(in_force=CFG)
+    desk = SimpleNamespace(in_force=CFG, refresh_equity=lambda now: None)
     return Evaluator._loss_budget(SimpleNamespace(engine=rig.engine, desk=desk), now)
 
 

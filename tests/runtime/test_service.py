@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from api.schema_check import errors  # tests/ is on the path: each test package sits in it
@@ -116,6 +117,8 @@ def test_entries_not_wired_is_the_block_reason_while_running(tmp_path):
 
 
 class StubEvaluator:
+    desk = SimpleNamespace(taken_ceiling_usd=None)  # no entry admitted through a real desk
+
     def __init__(self) -> None:
         self.watch = {"WAT"}
         self.calls: list[list[str]] = []

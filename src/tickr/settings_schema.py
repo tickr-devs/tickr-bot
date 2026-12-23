@@ -203,6 +203,24 @@ RECORDS: tuple[Setting, ...] = (
             "Margen mínimo de pérdida diaria en el que se dimensiona una nueva operación; por "
             "debajo se detienen las entradas.",
             _PROTECT, _DOWN, minimum=D(0)),
+    Setting(_P, "risk.planned_loss_percent", Kind.DECIMAL, Unit.PERCENT, "risk.position",
+            "Planned loss of one trade as a percent of the account; the smaller of this and the "
+            "dollar limit counts; 0 = off.",
+            "Pérdida prevista de una operación como porcentaje de la cuenta; cuenta el menor entre "
+            "este y el límite en dólares; 0 = desactivado.",
+            _PROTECT, Loosens.RAISE_OR_OFF, minimum=D(0)),
+    Setting(_P, "risk.position_notional_cap_percent", Kind.DECIMAL, Unit.PERCENT, "risk.position",
+            "Largest value of one position as a percent of the account; the smaller of this and "
+            "the dollar limit counts; 0 = off.",
+            "Valor máximo de una posición como porcentaje de la cuenta; cuenta el menor entre "
+            "este y el límite en dólares; 0 = desactivado.",
+            _PROTECT, Loosens.RAISE_OR_OFF, minimum=D(0)),
+    Setting(_P, "risk.max_daily_loss_percent", Kind.DECIMAL, Unit.PERCENT, "risk.daily_loss",
+            "Daily loss ceiling as a percent of the account; the smaller of this and the dollar "
+            "limit counts; 0 = off.",
+            "Límite de pérdida diaria como porcentaje de la cuenta; cuenta el menor entre este y "
+            "el límite en dólares; 0 = desactivado.",
+            _PROTECT, Loosens.RAISE_OR_OFF, minimum=D(0)),
     Setting(_P, "risk.max_weekly_loss_usd", Kind.DECIMAL, Unit.USD, "risk.loss_locks",
             "Weekly loss ceiling: this week's net realized loss plus open reservations plus the "
             "new trade's planned loss; 0 = off.",

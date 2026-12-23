@@ -269,6 +269,7 @@ class Evaluator:
                 None if budget is None else Decimal(budget))
 
     def _loss_budget(self, now: datetime) -> Decimal | None:
+        self.desk.refresh_equity(now)
         return loss_budget(self.engine, self.desk.in_force, now)
 
     def tick(self, market: CandidateSource) -> None:
@@ -662,6 +663,8 @@ class Evaluator:
             quote = usable_quote(quote, self.now(),
                                  timedelta(seconds=float(risk.max_quote_age_seconds)),
                                  timedelta(seconds=float(risk.max_clock_skew_seconds)))
+        if not late:
+            self.desk.refresh_equity(self.now())
         context = SymbolContext(symbol, bars, prior, quote, position, self._budget,
                                 session_open, SizingLimits.of(self.desk.in_force.risk),
                                 extended=self._session is not ScreenerSession.REGULAR,

@@ -957,6 +957,10 @@ the cause.
 - `positions`: every non-zero position the broker listed (`avg_price` null when the broker row
   does not show it). `last_price`, `market_value_usd`, `unrealized_pl_usd` and `day_pl_usd` are
   the broker's own figures for the position, display only (null when absent or unreadable).
+- `limits_in_force`: the dollar limits a new entry meets now, `planned_loss_usd`,
+  `position_notional_cap_usd` and `max_daily_loss_usd`: each the USD setting, or the percent of
+  the equity (`risk.*_percent`, 0 = off) when that is on and smaller. Null while a percent is on
+  and no equity has been read (entries are then refused, `EQUITY_UNKNOWN`), and from an older bot.
 - `fills`: today's orders with a fill, oldest first, from the broker's order history
   (`GET /trading/orders/historical-orders/list` with the day's `start_time`/`end_time` window, at most
   `[brokers.webull.*] history_max_pages` pages, kept to the New York date), read on the same
