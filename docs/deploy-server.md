@@ -211,7 +211,19 @@ every release.
    the bot until the message is on the owner's phone.
 7. API: `docker compose -f /srv/tickr/etc/compose.yaml up -d api`;
    `curl -s http://127.0.0.1:8766/` on the server.
-8. Production only: uncomment the authorization bind mount in `compose.yaml`.
+8. Production only: uncomment the authorization bind mount in `compose.yaml`, read-only for the
+   bot and the API. The owner writes the record in a terminal session on the server, with the same
+   folder mounted writable into a container of its own that gets no env file:
+   ```sh
+   sudo docker run --rm -it --network none --user 0:0 --entrypoint python \
+     -v /srv/tickr/etc/bot.toml:/app/config/bot.toml:ro -v /srv/tickr/data:/app/data:ro \
+     -v /srv/tickr-keys/state:/srv/tickr-keys/state:ro \
+     -v /srv/tickr/authorization:/app/authorization \
+     <release image> -m tickr.cli authorize-environment <environment>
+   ```
+   It shows the broker key and the money limits and writes only when the environment's name is
+   typed. A new key, another account or a release that changes a value no app can change voids the
+   record, so the command runs again after it.
 9. Schedule the jobs with systemd timers (below). Stop the bot with
    `docker compose -f /srv/tickr/etc/compose.yaml stop bot`; logs with `... logs -f bot`.
    Before rebooting the server, the same rule as the Mac: wait for the `bot-exit` line.

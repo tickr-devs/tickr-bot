@@ -40,6 +40,7 @@ STATEMENT = "I approve trading with real money at the configured limits."
 def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     shutil.copytree(ROOT / "config" / "calendar", tmp_path / "config" / "calendar")
+    shutil.copy(ROOT / "config" / "settings_schema.toml", tmp_path / "config")
     return config.load(ROOT / "config" / "bot.toml", root=tmp_path)
 
 
@@ -56,7 +57,8 @@ def _enabled(cfg: config.Config, name: str) -> config.Config:
 
 
 def _authorize(cfg: config.Config, name: str, **fields: str) -> Path:
-    record = {"environment": name, "config_digest": cfg.digest, "approved_on": "2026-11-20",
+    record = {"environment": name, "config_digest": config.config_digests(cfg).fixed,
+              "revision": 1, "approved_on": "2026-11-20",
               "statement": STATEMENT, **fields}
     path = cfg.root / cfg.environments[name].authorization_file
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,7 +94,7 @@ def test_endpoint_answers_its_schema_and_refuses_post(cfg):
         server.shutdown()
         server.server_close()
     assert body["environment"] == cfg.environment_name
-    assert body["config_digest"] == cfg.digest
+    assert body["config_digest"] == config.config_digests(cfg).fixed
     clean = next(c for c in body["checklist"] if c["code"] == "clean_days")
     assert (clean["state"], clean["value"]) == ("fail", f"0 / {cfg.api.readiness_clean_days}")
 

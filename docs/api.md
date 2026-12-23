@@ -1543,15 +1543,17 @@ The readiness view of Settings › Environment (Mac) and Settings › Safety (iO
 `src/tickr/api/readiness.py`. It only informs: the single barrier stays `trading_gate()` in
 `src/tickr/config.py` (rule 5), which this view calls and never changes. The API never writes
 the config or the authorization file, and has no route that enables an environment: the owner
-edits `[environments.<name>] trading_enabled` and creates the authorization file by hand.
+edits `[environments.<name>] trading_enabled` and writes the authorization file on the server with
+`tickr authorize-environment` (`docs/deploy-server.md`).
 Which environments the checklist is about comes from the config alone (those with
 `requires_owner_authorization`); the code never names an environment. (The plan in
 `docs/api-planned.md` called it `GET /production`; no source file may contain an environment's
 name, `tests/test_config.py`.)
 
-- `environment`: the environment the API process loaded; `config_digest`: `config.digest` of
-  the file it loaded, the value an authorization record's `config_digest` must equal (a hash of
-  the committed config, not a secret). A config edited after the API started shows in GET
+- `environment`: the environment the API process loaded; `config_digest`: the value
+  an authorization record's `config_digest` must equal: a hash of every value of the loaded config
+  that no app can change (`config.config_digests`), not a secret. A setting changed from an app
+  leaves the record valid; a release that changes another value voids it. A config edited after the API started shows in GET
   /config `changed_since_start`; restart the API to see its digest here.
 - `gate`: `trading_gate()` of the loaded environment, `{open, cause, code, params}` as
   `status.trading_gate` (codes under "Reason codes").

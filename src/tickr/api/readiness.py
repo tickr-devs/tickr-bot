@@ -37,6 +37,7 @@ from tickr.config import (
     EnvironmentConfig,
     GateResult,
     _authorization_valid,
+    config_digests,
     credential_state,
     trading_gate,
 )
@@ -87,7 +88,8 @@ def readiness_document(settings: ReadinessSettings, served_at: datetime,
         if env.requires_owner_authorization:
             checklist += _target(env, recorded_day if env.name in recorded else None)
     return api.ReadinessV1(
-        served_at=served_at, environment=cfg.environment_name, config_digest=cfg.digest,
+        served_at=served_at, environment=cfg.environment_name,
+        config_digest=config_digests(cfg).fixed,
         gate=_gate(trading_gate(cfg)), environments=environments, checklist=tuple(checklist))
 
 
@@ -153,7 +155,7 @@ def _authorization(cfg: Config, env: EnvironmentConfig) -> api.AuthorizationReco
         file=env.authorization_file, present=present,
         environment=_shown(record.get("environment")),
         approved_on=_shown(record.get("approved_on")),
-        digest_matches=None if digest is None else digest == cfg.digest,
+        digest_matches=None if digest is None else digest == config_digests(cfg).fixed,
         valid=check.open, cause=check.cause, code=reason.code, params=reason.params)
 
 
