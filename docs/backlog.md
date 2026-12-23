@@ -43,7 +43,7 @@ later version by priority.
 | Version | Goal | Done when (built, not waited for) |
 |---|---|---|
 | **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done |
-| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, R27, T13, T21, T22 and A8 merged and released; T8, T10 and X3 turned on |
+| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, R27, T13, T21, T22 and A8 merged and released; X3 turned on |
 | **v3** | The owner sets the bot up from the apps | S2, S4, S6 merged in both apps; R30 turned on if R29 passes; X5 only if its condition holds |
 | **v4** | Real money at small size | R23 passed, M2-M7 done, T11 and X2 turned on; enabling Production stays an owner decision |
 | **v5** | The product: one cloud bot per user, accounts on tickr.bot | W1 agreed with the owner, W3-W7, W15-W17 and the kept P items built |
@@ -125,12 +125,12 @@ The bot, its safety and its server:
   comes later as a second channel), several device tokens in the API,
   the Mac app paired by address and token like the iPhone, `render-systemd` and a server deploy that
   refuses unless flat, an off-server heartbeat alarm, and the infrastructure as code. Cut over on a
-  weekend while flat, not before V2; the Mac stays the fallback for two weeks, then Tailscale goes.
+  weekend while flat, not before V2; the Mac stays the fallback for two weeks, then Tailscale went (O7).
   Trading-critical and auth parts: independent review. Status: done 2026-11-27: the bot runs on the AWS
   server (api.tickr.bot); device tokens (old repo #794), systemd and flat-only deploy (#803), Telegram
   (#809) and the iMessage removal (#823) merged; APNs push tickr-bot#7 and Live Activity tickr-bot#8
-  merged (switched on later, A7). Follow-ups: T20 (done), T21, T22; the Mac fallback
-  and Tailscale removal are owner tasks O6 and O7.
+  merged (switched on later, A7). Follow-ups: T20 (done), T21, T22; the Mac's
+  data copy is owner task O6; Tailscale is gone (O7, done).
 - **T16** Discovery stamps candle completeness per request; no symbol starved (#750).
 - **T17** Reads scale with today's work, not with history (#749).
 - **T18** Daily backup retried the same day after a failure (#745).
@@ -212,6 +212,9 @@ Items from earlier versions of this file that are built:
 - Screener rank and source, acceleration check: studied on history 2026-11-15 (R7 rechecks live).
 - **O1** Merge-queue timeout 30 to 60 minutes in the GitHub repository settings (decided
   2026-11-18). Status: done: the merge queue's check timeout is 60 minutes.
+- **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
+  iPhone after its reinstall). Status: done (nothing on the Mac serves or listens on 8767; the port stays
+  on the server, where Caddy forwards api.tickr.bot to it).
 
 ## Owner's own tasks (open, outside the repository, any time)
 
@@ -229,8 +232,6 @@ Items from earlier versions of this file that are built:
   releases are removed and the repository no longer has a Mac mode (there is no Mac rollback); the
   6.9 GB data copy stays until about 2026-12-11, deleted only with the owner's yes. Status: waiting
   on the owner (date).
-- **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
-  iPhone after its reinstall). Status: waiting on the owner.
 - **O9** First TestFlight upload in Xcode on the Mac (Archive, Distribute, internal testing); the
   repository side is ready. Status: waiting on the owner.
 - **O8** Live checks on the owner's devices: the Mac app's chart pinch zoom and first-open build-up
@@ -300,12 +301,6 @@ All sessions:
   which model fixed-time exits only as targets. Status: decided, not started.
 
 Built and switched off, turned on in v2 once the owner gives the probe or the numbers:
-- **T8** Tradability and halts: instrument profile `status` and trade-instrument
-  `trade_policy`/`forbid_reason` (CLOSE_ONLY, DENIED, HALTED) refuse entries with a typed cause and
-  never block exits; probe first how a halt and the LULD band show in snapshot, profile and stream
-  (old #158). A halt with a position open follows Q2. Status: merged off (old repo #800); the owner runs the probe, then the check is turned on. Before Production it also gates price-action-v3's spike setup, which
-  enters right after a sharp move, where LULD pauses are most likely (review of #476).
-  Moved from v1 (built, switched off) on 2026-11-28.
 - **X3** Limit-exit chase before a market exit. Old-tracker answer, reconfirm when it starts: SELL
   LIMIT one tick through the bid, re-price every 10 s at most 6 times, never worse than 0.5 ATR from
   the first reference, then MARKET in the regular session (old Q22, Q110). Needed by X4: outside the regular session
@@ -314,15 +309,14 @@ Built and switched off, turned on in v2 once the owner gives the probe or the nu
   optional and not needed for X4. Status: merged off (old repo #813); the owner
   reconfirms the 4 numbers.
   Moved from v1 (built, switched off) on 2026-11-28.
-- **T10** Price collar: refuse an entry whose price is implausibly far from the last completed bar
-  and the previous quote. Status: merged off (old repo #807); the owner picks the width.
-  Moved from v1 (built, switched off) on 2026-11-28.
 
 Unattended days:
 - **A13** The Live Activity alert title in EN and ES through the app's strings (today the product
   name, which needs no translation). Status: proposed.
 - **T21** The per-address token limit of the sign-in API (old repo #874) can lock the owner's phone
-  out behind a carrier NAT, where many phones share one address (review of old repo #874). Status: proposed.
+  out behind a carrier NAT, where many phones share one address (review of old repo #874). Status: done
+  (a paired device's own token is served from a blocked address, `api/authlimit.py`). tickr-auth's own
+  per-address budgets ([limits] in `config/auth.toml`) guard a fresh sign-in and are unchanged.
 - **T22** The API's own alerts (old repo #874, #875) reached only the server's feed file, but for
   device sign-ins and tickr-auth's authority. Status: done (the watchdog relays every kind the API
   raises to Telegram and push; blocked addresses of one check as one message).
@@ -493,7 +487,7 @@ from being redone later. Each lists the items it applies to; a PR on those items
 the rule.
 
 - **W9** Apps talk only to the API, over a server address plus a bearer token, never to bot files
-  and never assuming Tailscale or a LAN (Tailscale is only today's transport). The token check sits
+  and never assuming a VPN or a LAN. The token check sits
   in one place, so an account token can replace pairing tokens later. Applies to: V5, A1, A2, V4,
   S4, S6, every app screen.
 - **W10** One bot instance = one config folder + one data folder. Nothing global outside them, so

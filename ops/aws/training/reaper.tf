@@ -81,6 +81,8 @@ data "aws_iam_policy_document" "reaper" {
     resources = [
       "${aws_s3_bucket.research.arn}/${var.reaper_heartbeat_key}",
       "${aws_s3_bucket.research.arn}/l1/search/*/run/*/dispatch/*.end",
+      "${aws_s3_bucket.research.arn}/Models/Entry/*/run/*/dispatch/*.end",
+      "${aws_s3_bucket.research.arn}/Models/Exit/*/run/*/dispatch/*.end",
       "${aws_s3_bucket.research.arn}/${var.reaper_obligation_prefix}*",
     ]
   }
@@ -102,6 +104,8 @@ data "aws_iam_policy_document" "reaper" {
     actions = ["s3:PutObject"]
     resources = [
       "${aws_s3_bucket.research.arn}/l1/search/*/run/*/dispatch/*.end",
+      "${aws_s3_bucket.research.arn}/Models/Entry/*/run/*/dispatch/*.end",
+      "${aws_s3_bucket.research.arn}/Models/Exit/*/run/*/dispatch/*.end",
       "${aws_s3_bucket.research.arn}/${var.reaper_heartbeat_key}",
       "${aws_s3_bucket.research.arn}/${var.reaper_obligation_prefix}*",
     ]

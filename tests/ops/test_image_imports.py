@@ -25,6 +25,8 @@ ALLOWED = {
     ("model/massive.py", "pandas"),
     # Tick tables for the training and replay; the bot reads only the stream's message types.
     ("model/ticks.py", "pandas"),
+    # The feed-arrival report, run off the server; the bot only writes captures (`Capture`).
+    ("model/arrival.py", "numpy"), ("model/arrival.py", "pandas"),
     # The trained model's scoring and feature code: imported inside the functions that score,
     # which `tickr run` does not call while no model trades (the image has no model extra).
     ("model/bundle.py", "lightgbm"), ("model/bundle.py", "numpy"),

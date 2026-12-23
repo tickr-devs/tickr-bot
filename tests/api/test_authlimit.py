@@ -1,5 +1,6 @@
 """Failed-authentication limit of the remote port (api/authlimit.py): per client address, a
-sliding window per budget, 429 before the credential is checked, bounded memory, fail closed."""
+sliding window per budget, 429 for everything but a paired device's own token, bounded memory,
+fail closed."""
 
 from __future__ import annotations
 
@@ -23,9 +24,10 @@ from tickr.api.server import (
 from .test_remote import NOW, PHONE, REMOTE, link_code, paired, redeem, remote, with_remote_hosts
 from .test_server import ROOT, Clock, doc
 
-PROXY = "127.0.0.1"  # the test client's TCP peer, as Caddy's and tailscale serve's
+PROXY = "127.0.0.1"  # the test client's TCP peer, as Caddy's
 CLIENT = "203.0.113.5"  # documentation addresses (RFC 5737)
 OTHER = "203.0.113.6"
+SERVED = 404  # GET /status past authorization: these servers have no bot status file
 
 
 class Monotonic:
@@ -181,20 +183,24 @@ def via_proxy(client):
     return {"X-Forwarded-For": client}
 
 
-def test_bad_tokens_then_429_before_the_good_token_is_checked(make_remote, capsys):
+def test_a_blocked_address_refuses_guesses_and_still_serves_the_paired_device(make_remote, capsys):
     server, settings, alerts = make_remote()
     token = paired(server, settings)
     budget = settings.auth_failures
     for _ in range(budget):
         resp, _ = remote(server, "GET", "/status", token="wrong", headers=via_proxy(CLIENT))
         assert resp.status == 401
-    resp, payload = remote(server, "GET", "/status", token=token, headers=via_proxy(CLIENT))
-    assert resp.status == 429 and doc(payload)["error"] == "auth_rate_limited"
-    assert int(resp.headers["Retry-After"]) == settings.auth_window_seconds
-    assert token not in payload.decode()
-    # Another address, and the same device from it, is not affected.
-    assert remote(server, "GET", "/status", token=token, headers=via_proxy(OTHER))[0].status \
-        != 429
+    for guess in ("wrong", None):
+        resp, payload = remote(server, "GET", "/status", token=guess, headers=via_proxy(CLIENT))
+        assert resp.status == 429 and doc(payload)["error"] == "auth_rate_limited"
+        assert int(resp.headers["Retry-After"]) == settings.auth_window_seconds
+    # The device behind the same carrier address keeps working, and so does it from another one;
+    # its success frees no guess.
+    for client in (CLIENT, OTHER):
+        assert remote(server, "GET", "/status", token=token,
+                      headers=via_proxy(client))[0].status == SERVED
+    assert remote(server, "GET", "/status", token="wrong",
+                  headers=via_proxy(CLIENT))[0].status == 429
     err = capsys.readouterr().err
     blocks = [line for line in err.splitlines() if "auth limit" in line]
     assert len(blocks) == 1 and CLIENT in blocks[0] and TOKEN_ROUTE_KIND in blocks[0]
@@ -259,10 +265,11 @@ def test_a_full_table_fails_closed_for_new_addresses(make_remote, capsys):
     token = paired(server, settings)
     for client in ("198.51.100.1", "198.51.100.2"):
         remote(server, "GET", "/status", token="wrong", headers=via_proxy(client))
-    resp, payload = remote(server, "GET", "/status", token=token, headers=via_proxy(CLIENT))
-    assert resp.status == 429 and doc(payload)["error"] == "auth_rate_limited"
+    for client in (CLIENT, OTHER):
+        resp, payload = remote(server, "GET", "/status", token="wrong", headers=via_proxy(client))
+        assert resp.status == 429 and doc(payload)["error"] == "auth_rate_limited"
     assert remote(server, "GET", "/status", token=token,
-                  headers=via_proxy(OTHER))[0].status == 429
+                  headers=via_proxy(CLIENT))[0].status == SERVED  # a paired device is no guess
     assert len(server.auth_limits[TOKEN_ROUTE_KIND]) == 2
     assert len(alerts) == 1  # once per spell, not once per refused request
     assert token not in capsys.readouterr().err

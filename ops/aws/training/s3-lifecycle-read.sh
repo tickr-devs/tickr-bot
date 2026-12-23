@@ -6,7 +6,7 @@
 #   bash s3-lifecycle-read.sh
 set -u
 export AWS_PROFILE=${AWS_PROFILE:-tickr} AWS_REGION=${AWS_REGION:-us-east-1}
-PREFIXES="l1/search/ scripts/l1/ jobs/train/"   # the prefixes the pilot writes (runs and checkpoints, its scripts, the control objects and boot logs)
+PREFIXES="l1/search/ scripts/l1/ jobs/train/ Models/Entry/ Models/Exit/ scripts/train2/"   # the prefixes the pilot writes: runs and checkpoints (l1/search/, and Models/Entry/ and Models/Exit/ with each run's controls and logs), its scripts (scripts/l1/, scripts/train2/), the shared control objects and boot logs (jobs/train/)
 A=$(aws sts get-caller-identity --query Account --output text 2>/dev/null) && [ -n "$A" ] || { echo "NOT READ: the account could not be read (sign in to the profile first)"; exit 2; }
 B=tickr-research-$A; E=$(mktemp) || { echo "NOT READ: no temporary file"; exit 2; }; trap 'rm -f "$E"' EXIT
 if OUT=$(aws s3api get-bucket-lifecycle-configuration --bucket "$B" --output json 2>"$E"); then

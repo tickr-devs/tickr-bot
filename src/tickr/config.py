@@ -110,9 +110,6 @@ class RiskConfig:
     planned_loss_percent: Decimal
     position_notional_cap_percent: Decimal
     max_daily_loss_percent: Decimal
-    tradability_check_enabled: bool
-    entry_collar_bar_ratio: Decimal
-    entry_collar_quote_ratio: Decimal
 
 
 @dataclass(frozen=True)
@@ -332,6 +329,7 @@ class ApiConfig:
     web_cors_max_age_seconds: int
     web_read_routes: tuple[str, ...]
     devices_enabled: bool
+    onboarding_file: str
     device_sign_out_limit: int
     device_sign_out_window_seconds: int
     remote_access_token_seconds: int
@@ -512,6 +510,7 @@ class ModelConfig:
     live_marker_quote: bool
     live_wait_after_minute_seconds: str
     live_table_workers: int
+    tick_enter_symbols: int
     entry_heads: tuple[str, ...]
     exit_head: str
     entry_level: str
@@ -589,12 +588,14 @@ class MassiveConfig:
     news_probe_earnings_lookback_days: int
     news_probe_dir: str
     arrival_dir: str
+    arrival_log_enabled: bool
     arrival_flush_seconds: Decimal
     arrival_loop_seconds: Decimal
     arrival_tail_seconds: int
     arrival_report_points_seconds: tuple[Decimal, ...]
     stream_day_dir: str
     revision_report_quantiles: tuple[Decimal, ...]
+    security_types_dir: str
     profile_cache_dir: str
     profile_security_types: dict[str, str]
     profile_unknown_refresh_seconds: Decimal
@@ -1232,6 +1233,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "yet) or a number of seconds of at least 0 written as text")
     if model.live_table_workers < 1:
         raise ConfigError("[model] live_table_workers must be at least 1")
+    if model.tick_enter_symbols < 1:
+        raise ConfigError("[model] tick_enter_symbols must be at least 1")
     check_model_levels(model)
     check_sizing(built["confidence_sizing"], built["risk"], model)
     trailing: TrailingStopConfig = built["trailing_stop"]
@@ -1363,9 +1366,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[risk] max_entry_rest_bars must be at least 1")
     if risk.entry_snapshot_interval_seconds <= 0:
         raise ConfigError("[risk] entry_snapshot_interval_seconds must be above 0")
-    if risk.entry_collar_bar_ratio < 0 or risk.entry_collar_quote_ratio < 0:
-        raise ConfigError("[risk] entry_collar_bar_ratio and entry_collar_quote_ratio must be "
-                          "at least 0 (0 = that side of the collar off)")
     if not 0 <= risk.min_daily_room_usd < risk.max_daily_loss_usd:
         raise ConfigError("[risk] min_daily_room_usd must be >= 0 and below max_daily_loss_usd")
     if risk.buying_power_max_age_seconds <= 0:
