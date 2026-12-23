@@ -102,7 +102,7 @@ def test_an_entry_that_never_filled_keeps_the_money_known(store):
 
 def test_operator_fences_stay_for_clear_fence(store):
     """A stop refusal and an unconfirmed replace set before the reset point at the broker
-    refusing our orders: only the operator clears them."""
+    refusing our orders: they stay for the running bot's reads (`_settle_fences`)."""
     def refused(e, t):
         (stop,) = [o for o in legs(e, t, Leg.STOP) if o.live]
         e._set_fence(Fence.STOP_REJECTED, t, "stop refused")

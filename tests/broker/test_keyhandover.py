@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from tickr.broker.enrollment import Candidate
-from tickr.broker.keyhandover import Handover, HandoverRefused, Names
+from tickr.broker.keyhandover import Handover, HandoverRefused, Names, handed
 from tickr.broker.keystore import StoredKey
 from tickr.broker.webull import keytoken
 
@@ -54,6 +54,17 @@ def test_the_start_reads_exactly_the_key_that_was_handed_over(handover, folder, 
                                         "TOKEN-1", "3"]
     assert (folder / "paper.env").stat().st_mode & 0o777 == 0o640
     assert [path.name for path in folder.iterdir()] == ["paper.env"]
+
+
+def test_the_bot_reads_only_the_number_of_the_key_its_next_start_loads(handover, folder):
+    assert handed(folder, "paper", NAMES.generation) is None  # no key
+    handover.give(3, KEY)
+    assert handed(folder, "paper", NAMES.generation) == 3
+    assert handed(folder, "other", NAMES.generation) is None
+    assert handed(folder, "paper", "T_OTHER") is None
+    for text in (b"T_GENERATION='x'\n", b"T_GENERATION=''\n", b"\xff"):
+        (folder / "paper.env").write_bytes(text)
+        assert handed(folder, "paper", NAMES.generation) is None
 
 
 def test_a_key_without_a_token_leaves_the_variable_empty(handover, folder, tmp_path):

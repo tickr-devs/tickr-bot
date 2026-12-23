@@ -40,11 +40,9 @@ PINNED: dict[tuple[str, str], str] = {
 
 # (section, key) -> TOML value of the Mac host, the launchd jobs' machine before the server
 # cutover (2026-11-26): the shipped config/bot.toml holds the server's values, and the tests of
-# the Mac's launchd paths (kickstart, power assertions, the Tickr app) set these on top of it.
+# the Mac's launchd paths (kickstart, the Tickr app) set these on top of it.
 MAC_HOST: dict[tuple[str, str], str] = {
     ("api", "start_bot_command"): '["/bin/launchctl", "kickstart", "gui/{uid}/local.tickr.bot"]',
-    ("api", "system_services"): '"mac"',
-    ("api", "sleep_check_command"): '["/usr/bin/pmset", "-g", "assertions"]',
     ("runtime", "watchdog_restart_command"):
         '["/bin/launchctl", "kickstart", "gui/{uid}/local.tickr.bot"]',
 }

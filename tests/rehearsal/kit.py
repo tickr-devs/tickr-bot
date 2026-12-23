@@ -21,7 +21,6 @@ import pytest
 
 from rehearsal.harness import DAY, Rehearsal, history
 from rehearsal.world import Exchange, World, build_day, ny
-from tickr import cli
 from tickr.broker.base import Acknowledgement, OutcomeUnknown
 from tickr.strategy.base import Check, Decision, SymbolContext, Verdict
 from tickr.strategy.price_action_v1 import PriceActionV1
@@ -222,13 +221,6 @@ def fence_names(r: Rehearsal) -> list[str]:
         return [row["name"] for row in store.query("SELECT name FROM fences ORDER BY name")]
     finally:
         store.close()
-
-
-def clear_fence(r: Rehearsal, monkeypatch: pytest.MonkeyPatch, name: str) -> int:
-    """The operator's `tickr clear-fence <name>` between two runs, against the world's
-    exchange (the command reconciles before it clears)."""
-    monkeypatch.setattr(cli, "BROKER_FACTORY", lambda cfg: r.world.exchange)
-    return cli.main(["--config", str(r.bot_toml), "clear-fence", name])
 
 
 def run_until_crash(r: Rehearsal, clock: str) -> None:
