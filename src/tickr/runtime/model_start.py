@@ -31,7 +31,7 @@ from tickr.runtime.model_process import ModelProcess
 
 def model_id(config: Config) -> StrategyId:
     """The name and version the model's decisions, trades and runs carry: both bundles' names."""
-    return StrategyId(STRATEGY, f"{config.model.bundle}+{config.model.exit_bundle}")
+    return StrategyId(STRATEGY, config.model.version)
 
 
 def model_evaluator(config: Config, engine: Engine, inbox: StreamInbox,

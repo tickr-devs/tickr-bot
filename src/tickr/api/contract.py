@@ -54,7 +54,7 @@ from tickr.settings_schema import Compare as SettingCompare
 from tickr.settings_schema import Kind as SettingKind
 from tickr.settings_schema import Loosens as SettingLoosens
 from tickr.settings_schema import Unit as SettingUnit
-from tickr.strategy.base import Check, Decision, Role, Verdict
+from tickr.strategy.base import MODEL_STRATEGY, Check, Decision, Role, Verdict
 
 API_VERSION = 1
 STATUS_SCHEMA_VERSION = 1
@@ -286,14 +286,13 @@ def strategy_name(strategy: StrategyId) -> StrategyName:
 
 class DeciderKind(StrEnum):
     STRATEGY = "strategy"  # a hand-written strategy module (strategies/<folder>)
-    MODEL = "model"  # a trained model bundle (backlog R26); not sent before the model decides
+    MODEL = "model"  # the trained model (a record tagged MODEL_STRATEGY)
 
 
 @dataclass(frozen=True)
 class DeciderV1:
-    """Who made a decision: its kind, name and version (docs/api.md, "Decider"). Today every
-    decision is a strategy's, so it is the strategy identity next to it; a model decider will be
-    recorded with the decision when the model decides, never inferred."""
+    """Who made a decision: its kind, name and version (docs/api.md, "Decider"), from the strategy
+    identity recorded with it: the model's decisions carry MODEL_STRATEGY as their name."""
 
     kind: DeciderKind
     name: str
@@ -304,7 +303,8 @@ def strategy_decider(name: str | None, version: str | None) -> DeciderV1 | None:
     """The decider of a strategy-tagged record; null when the record names no strategy."""
     if name is None or version is None:
         return None
-    return DeciderV1(DeciderKind.STRATEGY, name, version)
+    kind = DeciderKind.MODEL if name == MODEL_STRATEGY else DeciderKind.STRATEGY
+    return DeciderV1(kind, name, version)
 
 
 def _decider_of_id(document: Any) -> DeciderV1 | None:
@@ -1816,8 +1816,9 @@ class SettingsV1:
     # copy only asks for the same hold again. Added after v1 shipped (2026-11-25); null
     # from an older API, and then the apps keep no key.
     command_max_age_seconds: Decimal | None = _added_later(None)
-    # Who decides entries: the active strategy's name and version from its strategy.toml, as the
-    # API read it at its start; null with `decider_cause` (a code) when that file cannot be read.
+    # Who decides entries: the model and its bundles while `[model] enabled`, else the active
+    # strategy's name and version from its strategy.toml, as the API read it at its start; null
+    # with `decider_cause` (a code) when that file cannot be read.
     # Added after v1 shipped (2026-11-25); null from an older API.
     decider: DeciderV1 | None = _added_later(None)
     decider_cause: str | None = _added_later(None)

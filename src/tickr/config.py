@@ -502,6 +502,11 @@ class ModelConfig:
     live_tick_dir: str
     relay_mark_seconds: Decimal
 
+    @property
+    def version(self) -> str:
+        """The version the model's decisions carry: both bundles' names."""
+        return f"{self.bundle}+{self.exit_bundle}"
+
 
 @dataclass(frozen=True)
 class SizingConfig:
