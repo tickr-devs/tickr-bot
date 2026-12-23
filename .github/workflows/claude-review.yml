@@ -22,6 +22,10 @@ jobs:
       issues: write
       id-token: write
     uses: tickr-devs/tickr-infra/.github/workflows/claude-review.yml@main
-    # Only the merge App's key, for the called workflow's queue job; no other secret is passed.
+    # The merge App's key, for the called workflow's queue job, and the Claude subscription's token,
+    # for its review job when the subscription pays. The token exists only in the environment
+    # claude-review, so it is empty here and the called job reads it from there. No other secret is
+    # passed.
     secrets:
       TICKR_MERGE_APP_KEY: ${{ secrets.TICKR_MERGE_APP_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

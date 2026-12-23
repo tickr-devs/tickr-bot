@@ -640,9 +640,10 @@ remote_auth_trusted_proxy = "127.0.0.1"
 # reach); a judgment between lockout and noise, flagged for the owner's review; read by the api server.
 remote_auth_window_seconds = 600
 # Failed device-token checks per client address per remote_auth_window_seconds before the address is refused 429
-# auth_rate_limited, count. The owner never types a token; a correct device fails only in the race where it is re-paired
-# while its reads are in flight with the old token, at most one per polling loop of the iOS app (about 10), so 10
-# failures never lock out a device that then uses its new token. Flagged for review; read by the api server.
+# auth_rate_limited (a request with a paired device's own token is still served from it: api/authlimit.py), count. The
+# owner never types a token; a correct device fails only in the race where it is re-paired while its reads are in flight
+# with the old token, at most one per polling loop of the iOS app (about 10). That race can block its address, but the
+# device is served there all the same once it uses its new token. Flagged for review; read by the api server.
 remote_auth_failures = 10
 # Sliding window of the POST /pair budget, seconds: at least remote_pairing_code_ttl_seconds (checked at start), so one
 # code's whole life is inside one window and each address gets at most remote_pair_failures guesses at any code; read
@@ -762,12 +763,26 @@ web_activity_write_seconds = 300
 web_cors_max_age_seconds = 600
 # GET paths a browser session may read and watch on the live socket; nothing else (no command, no Live, no settings
 # change) is reachable with the cookie, but DELETE /devices (sign the account's other devices out) on that socket when
-# "/devices" is listed; read by the api server.
-web_read_routes = ["/status", "/account", "/devices"]
+# "/devices" is listed, and POST /account/onboarding/tour-seen (mark the account's tour seen) when "/account/onboarding"
+# is; read by the api server.
+web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/account/onboarding"]
 # Whether a signed-in device may list its account's devices and sign others out (GET and DELETE /devices,
 # api/devicelist.py); off answers 404. The model, system and app a device reports at sign-in are kept either way; read by
 # the api server at start.
 devices_enabled = true
+# File of each account's first-run tour mark (GET /account/onboarding, POST /account/onboarding/tour-seen,
+# api/onboarding.py), relative to data_dir: display state shared by the site and the apps, never access, so it is kept
+# here and not in the sign-in store; read and written by the api server.
+onboarding_file = "onboarding.json"
+# DELETE /devices calls (sign one device out, or every other one) one sign-in may make per device_sign_out_window_seconds,
+# count; a call over it is refused 429 sign_out_rate_limited with Retry-After. Every call counts, whatever its answer.
+# Counted per calling sign-in, so a stolen sign-in that spends its own calls never blocks the owner's other devices
+# from signing it out. 10: the owner signs a handful of devices out one by one at most; the limit bounds a looping or
+# scripted caller, it does not stop one ?others=1 call; read by the api server (api/devicelist.py SignOutBudget).
+device_sign_out_limit = 10
+# Sliding window of device_sign_out_limit, seconds; also the longest a sign-in over the limit waits. 600 s (10 min),
+# as remote_auth_window_seconds; read by the api server.
+device_sign_out_window_seconds = 600
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
 # then (a token that expires and refreshes); read by the api server (POST /session, /session/refresh).

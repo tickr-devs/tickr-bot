@@ -182,6 +182,41 @@ def test_an_unreadable_floor_file_refuses_every_sign_in(settings, serve, provide
     assert sign_in(server, grant(provider, sv=1), name="Mac")[0].status == 503
 
 
+def blocked(serve, settings, provider):  # noqa: F811
+    """A server whose test client's address is blocked, and the tokens of a device signed in."""
+    server = serve(replace(settings, auth_failures=1, pair_failures=1))
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    assert remote(server, "GET", "/status", token="wrong")[0].status == 401
+    assert remote(server, "GET", "/status", token="wrong")[0].status == 429
+    assert refresh(server, "nodot")[0].status == 401
+    assert refresh(server, "nodot")[0].status == 429
+    return server, answer
+
+
+def test_a_blocked_address_with_an_expired_access_token_is_told_so(settings, serve, provider):
+    server, answer = blocked(serve, settings, provider)
+    server.clock.now += timedelta(seconds=settings.session_lifetimes.access_seconds)
+    resp, payload = remote(server, "GET", "/status", token=answer["access_token"])
+    assert resp.status == 401 and "has expired" in doc(payload)["cause"]
+
+
+def test_a_blocked_address_with_a_token_a_floor_ended_is_told_so(settings, serve, provider):
+    server, answer = blocked(serve, settings, provider)
+    settings.revocation_path.write_text(revocation.render(
+        revocation.raised(floors(settings), ACCOUNT, 2)), "ascii")
+    resp, payload = remote(server, "GET", "/status", token=answer["access_token"])
+    assert resp.status == 401 and doc(payload)["cause"] == revocation.REVOKED
+
+
+def test_a_blocked_address_and_unreadable_files(settings, serve, provider):
+    server, answer = blocked(serve, settings, provider)
+    settings.revocation_path.write_text("{", "ascii")  # the token matches: not a guess
+    assert remote(server, "GET", "/status", token=answer["access_token"])[0].status == 503
+    assert refresh(server, answer["refresh_token"])[0].status == 503
+    settings.devices_path.write_text("{", "ascii")  # nothing can match: refused as a guess
+    assert remote(server, "GET", "/status", token=answer["access_token"])[0].status == 429
+
+
 def test_a_paired_device_is_never_ended_by_a_revoke(settings, serve, provider):
     server = serve(settings)
     paired = devices.Device("Old phone", devices.digest("paired-token"), ISSUED, None)

@@ -1,16 +1,22 @@
 """Failed-authentication limit of the remote port, per client address.
 
 Each budget (the device token, POST /pair) counts failed checks per client address in a sliding
-window, in memory. An address with `failures` failed checks inside the window is refused before
-its credential is looked at, until the oldest of them leaves the window. A success resets nothing,
-so an attacker sharing an address with a paired device gains nothing from the device's successes.
+window, in memory. An address with `failures` failed checks inside the window is refused until the
+oldest of them leaves the window. A success resets nothing, so an attacker sharing an address with
+a paired device gains nothing from the device's successes.
+
+A blocked address blocks guesses, not devices: a carrier puts many phones behind one address, so a
+request carrying a paired device's own token (bearer, site cookie, or a refresh token that names
+its sign-in) is answered as from any other address (api/server.py); a used refresh token signs the
+device out. Those are random secrets (`[api] remote_token_bytes`) that no number of guesses finds.
+A pairing code or sign-in grant is never looked at while the address is blocked.
 
 Concurrent requests reserve their attempt before the check (`acquire`) and settle it after
 (`release`): a burst of parallel connections gets the same budget as a sequential one.
 
 Memory is bounded: at most `max_addresses` addresses are tracked, the one whose last failure is
 the oldest is dropped first, and only once it no longer counts. When every tracked address still
-counts, an address not in the table is refused (fail closed) rather than checked unlimited.
+counts, an address not in the table is refused the same way (fail closed).
 
 The client address comes from `client_key`: the last X-Forwarded-For entry when the TCP peer is
 the trusted proxy (Caddy on the server, `tailscale serve` on the Mac, both from loopback: each
@@ -31,6 +37,8 @@ from dataclasses import dataclass, field
 FORWARDED_FOR = "X-Forwarded-For"
 LIST_SEPARATOR = ","  # X-Forwarded-For entries (RFC 7239 section 7.4, protocol constant)
 MIN_RETRY_AFTER_SECONDS = 1  # Retry-After is a whole number of seconds, at least one
+# How the alert of a full table starts (api/server.py); the watchdog's relay never groups it.
+TABLE_FULL = "every new address refused on the remote port"
 BAD_FORWARDED_FOR = "X-Forwarded-For from the proxy does not end in an IP address"
 
 

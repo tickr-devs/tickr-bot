@@ -61,6 +61,7 @@ from tickr.api import (
     dpop,
     flow,
     live,
+    onboarding,
     revocation,
     sessions,
     settled,
@@ -205,6 +206,10 @@ SESSION_ROUTE = "/session"
 # GET: the account's signed-in devices (devices-v1, api/devicelist.py); DELETE ?id=<row id>
 # signs one out, DELETE ?others=1 every one but the caller. Off unless [api] devices_enabled.
 DEVICES_ROUTE = "/devices"
+# GET: the caller's account's onboarding marks (onboarding-v1, api/onboarding.py); POST
+# .../tour-seen sets the tour's once. A caller without a tickr.bot account gets 409.
+ONBOARDING_ROUTE = "/account/onboarding"
+TOUR_SEEN_ROUTE = "/account/onboarding/tour-seen"
 # On the remote port only: POST with a signed-in device's refresh token buys a new token pair.
 REFRESH_ROUTE = "/session/refresh"
 # POST on the remote port: a one-use live-on challenge for a signed-in device with a step-up key.
@@ -214,8 +219,8 @@ BODY_CREDENTIAL_ROUTES = (PAIR_ROUTE, SESSION_ROUTE, REFRESH_ROUTE)
 # Read-only GET routes a browser session may be given on its live socket (`[api] web_read_routes`
 # names a subset).
 # Commands, Live, settings, push and step-up routes are never here: a cookie cannot reach them.
-WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/alerts",
-                DEVICES_ROUTE)
+WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/events", "/alerts",
+                DEVICES_ROUTE, ONBOARDING_ROUTE)
 # Fewest random bytes in a token or pairing code: 128 bits, the usual floor for a bearer secret.
 MIN_SECRET_BYTES = 16
 ORIGIN = re.compile(r"^https://[a-z0-9.-]+$")  # a public origin: scheme and host only
@@ -306,6 +311,9 @@ class ApiSettings:
     universe: DiscoverySettings  # the universe filter GET /flow applies to captured passes
     journal_rows: int  # GET /journal: latest journal rows served
     devices_enabled: bool  # [api] devices_enabled: GET and DELETE /devices answer
+    onboarding_path: Path  # each account's first-run tour mark (api/onboarding.py)
+    sign_out_limit: int  # DELETE /devices calls per sign-in per window (api/devicelist.py)
+    sign_out_window_seconds: int
     advisor_dir: Path  # [advisor] proposals_dir: one folder per AI advisor run, GET /advisor
     advisor_runs: int  # GET /advisor: newest runs served
     closeness_places: int  # decimal places of GET /watching closeness
@@ -403,6 +411,9 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         ipaddress.ip_address(api.remote_auth_trusted_proxy)
     except ValueError:
         raise ConfigError("[api] remote_auth_trusted_proxy must be an IP address") from None
+    if min(api.device_sign_out_limit, api.device_sign_out_window_seconds) <= 0:
+        raise ConfigError("[api] device_sign_out_limit and device_sign_out_window_seconds must be "
+                          "positive")
     if min(api.remote_auth_window_seconds, api.remote_auth_failures, api.remote_pair_failures,
            api.remote_auth_max_addresses) <= 0:
         raise ConfigError("[api] remote_auth_window_seconds, remote_auth_failures, "
@@ -533,6 +544,9 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         universe=DiscoverySettings.from_config(cfg),
         journal_rows=api.journal_rows,
         devices_enabled=api.devices_enabled,
+        onboarding_path=data / api.onboarding_file,
+        sign_out_limit=api.device_sign_out_limit,
+        sign_out_window_seconds=api.device_sign_out_window_seconds,
         advisor_dir=data / cfg.advisor.proposals_dir,
         advisor_runs=api.advisor_runs,
         closeness_places=api.watching_closeness_decimal_places,
@@ -666,6 +680,11 @@ class ApiServer(ThreadingHTTPServer):
         # The last revoke alert per account (api/revoke.py): a retry that changes nothing is
         # not alerted again.
         self.revoke_alerted: dict[str, str] = {}
+        # One onboarding write at a time across both listeners (api/onboarding.py).
+        self.onboarding_lock = shared.onboarding_lock if shared is not None else threading.Lock()
+        # DELETE /devices calls per calling sign-in (api/devicelist.py), shared by both listeners.
+        self.sign_outs = shared.sign_outs if shared is not None else devicelist.SignOutBudget(
+            settings.sign_out_limit, settings.sign_out_window_seconds)
         # The remote port's failed-authentication budgets per client address (api/authlimit.py).
         self.auth_limits = {
             TOKEN_ROUTE_KIND: authlimit.AuthLimiter(
@@ -752,7 +771,7 @@ class ApiServer(ThreadingHTTPServer):
         if self._table_full_logged[kind]:
             return
         self._table_full_logged[kind] = True
-        self._report_block(f"every new address refused on the remote port: the {kind} table "
+        self._report_block(f"{authlimit.TABLE_FULL}: the {kind} table "
                            f"holds {limiter.max_addresses} addresses with failed checks inside "
                            f"{limiter.window} s")
 
@@ -1302,7 +1321,7 @@ _ERROR_CODES = {
     "method_not_allowed": 405, "length_required": 411, "payload_too_large": 413,
     "unsupported_media_type": 415, "bad_request": 400, "too_many_pending": 429,
     "internal": 500, "unavailable": 503, "unauthorized": 401, "conflict": 409,
-    "auth_rate_limited": 429, "biometric_required": 403,
+    "auth_rate_limited": 429, "sign_out_rate_limited": 429, "biometric_required": 403,
     "app_update_required": 409,
     # RFC 9449, sections 5 and 8: a DPoP proof that is none, and one that needs a new nonce.
     "invalid_dpop_proof": 400, "use_dpop_nonce": 400,
@@ -1316,7 +1335,7 @@ GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/d
               "/watching", "/performance", "/chart", CHART_LIVE, "/jobs", "/system", "/journal",
               "/config", "/readiness",
               "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
-              LIVE_ACTIVITY, LAB_REPLAY, DEVICES_ROUTE,
+              LIVE_ACTIVITY, LAB_REPLAY, DEVICES_ROUTE, ONBOARDING_ROUTE,
               "/settings/schema", "/settings/values", "/settings/history", "/alerts")
 MAX_NICENESS = 19  # POSIX nice: 19 is the lowest priority (protocol constant)
 MAX_PORT = 65535  # TCP ports are 16-bit (protocol constant)
@@ -1351,7 +1370,7 @@ LIVE_WRITES = frozenset({("POST", path) for path in COMMAND_ROUTES}
                         | {("POST", START_BOT), ("POST", LAB_REPLAY), ("POST", ADVISOR_DECISION),
                            ("POST", SETTINGS_VALIDATE), ("POST", SETTINGS_APPLY),
                            ("POST", SETTINGS_ROLLBACK), ("POST", CHALLENGE_ROUTE),
-                           ("PUT", ALERT_ROUTING)})
+                           ("PUT", ALERT_ROUTING), ("POST", TOUR_SEEN_ROUTE)})
 # Upgrade headers a request run on the socket does not inherit: the upgrade's own, and the body's.
 LIVE_DROPPED_HEADERS = frozenset({"connection", "upgrade", "content-length", "content-type",
                                   IDEMPOTENCY_HEADER.lower(), "origin", "cookie"})
@@ -1557,14 +1576,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _admit(self, kind: str) -> authlimit.Refused | None:
         """Reserve one `kind` check for this request's client address (None), or the refusal to
-        answer with `_refuse` before any credential is looked at. The caller holds `pair_lock`
-        (checks are one at a time) and settles every admission with `_settle`."""
+        answer with `_refuse`. A pairing code or grant is then never looked at; a device's own
+        token is, and only one that matches a device is served all the same. The caller holds
+        `pair_lock` (checks are one at a time) and settles every admission with `_settle`."""
         refused = self.server.auth_limits[kind].acquire(self._client)
         self.server.auth_table_full(kind, refused is not None and refused.table_full)
         return refused
 
     def _refuse(self, kind: str, refused: authlimit.Refused) -> None:
-        """429 `auth_rate_limited` with Retry-After: names no credential and tests none."""
+        """429 `auth_rate_limited` with Retry-After: names no credential."""
         cause = ("too many addresses failed authentication recently" if refused.table_full
                  else f"too many failed {kind} checks from this address")
         self._error("auth_rate_limited", f"{cause}; retry after {refused.retry_after} s",
@@ -1596,20 +1616,22 @@ class Handler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization") or ""
         with self.server.pair_lock, _pairing_lock(settings):
             refused = self._admit(TOKEN_ROUTE_KIND)
-            if refused is None:
-                paired: tuple[devices.Device, ...] | Exception = ()
-                device = None
-                ended: str | None = None
-                try:
-                    paired, device = self._match_device(header)
-                    if device is not None and device.session is not None:
-                        ended = revocation.refused(
-                            device.session, revocation.load(settings.revocation_path))
-                except revocation.FloorFileError as exc:
-                    paired = exc
-                finally:  # every answer below for a readable list without a match is a 401
+            paired: tuple[devices.Device, ...] | Exception = ()
+            device = None
+            ended: str | None = None
+            try:
+                paired, device = self._match_device(header)
+                if device is not None and device.session is not None:
+                    ended = revocation.refused(
+                        device.session, revocation.load(settings.revocation_path))
+            except revocation.FloorFileError as exc:
+                paired = exc
+            finally:  # every answer below for a readable list without a match is a 401
+                if refused is None:
                     self._settle(TOKEN_ROUTE_KIND, isinstance(paired, tuple) and device is None)
-        if refused is not None:
+        # A paired device is served from a blocked address too: many phones share one carrier
+        # address, and a stranger's failures behind it must not lock the owner's device out.
+        if refused is not None and device is None:
             self._refuse(TOKEN_ROUTE_KIND, refused)
             return False
         if not isinstance(paired, tuple):
@@ -1717,25 +1739,25 @@ class Handler(BaseHTTPRequestHandler):
         now = self.server.clock()
         with self.server.pair_lock, _pairing_lock(settings):
             refused = self._admit(TOKEN_ROUTE_KIND)
-            if refused is None:
-                paired: tuple[devices.Device, ...] | Exception = ()
-                device = None
-                ended: str | None = None
-                try:
-                    paired, device = self._match_device(f"{BEARER}{secret}" if secret else "")
-                    if device is not None and not websession.is_web(device):
-                        device = None  # an app's token is never a cookie
-                    if device is not None and device.session is not None:
-                        ended = revocation.refused(
-                            device.session, revocation.load(settings.revocation_path))
-                except revocation.FloorFileError as exc:
-                    paired = exc
-                finally:
-                    # Only a cookie that matches nothing is a failed credential: a signed-out tab
-                    # (no cookie) never spends the address budget the apps' tokens share.
+            paired: tuple[devices.Device, ...] | Exception = ()
+            device = None
+            ended: str | None = None
+            try:
+                paired, device = self._match_device(f"{BEARER}{secret}" if secret else "")
+                if device is not None and not websession.is_web(device):
+                    device = None  # an app's token is never a cookie
+                if device is not None and device.session is not None:
+                    ended = revocation.refused(
+                        device.session, revocation.load(settings.revocation_path))
+            except revocation.FloorFileError as exc:
+                paired = exc
+            finally:
+                # Only a cookie that matches nothing is a failed credential: a signed-out tab
+                # (no cookie) never spends the address budget the apps' tokens share.
+                if refused is None:
                     self._settle(TOKEN_ROUTE_KIND, isinstance(paired, tuple) and device is None
                                  and secret is not None)
-        if refused is not None:
+        if refused is not None and device is None:  # a known browser is served, as in _authorized
             self._refuse(TOKEN_ROUTE_KIND, refused)
             return False
         if not isinstance(paired, tuple):
@@ -1903,6 +1925,10 @@ class Handler(BaseHTTPRequestHandler):
                             {"Allow": "POST, DELETE"})
             elif path == DEVICES_ROUTE:
                 self._devices()
+            elif path == ONBOARDING_ROUTE:
+                self._onboarding(None)
+            elif path == TOUR_SEEN_ROUTE:
+                self._error("method_not_allowed", "use POST", {"Allow": "POST"})
             elif path == "/journal":
                 self._json(200, journal_document(self.server.settings.jobs.database,
                                                  self.server.settings.journal_rows))
@@ -1970,6 +1996,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == PUSH_TOKEN:
                 self._register_push_token()
+                return
+            if path == TOUR_SEEN_ROUTE:
+                self._onboarding(onboarding.TOUR_SEEN)
                 return
             if path == PAIR_ROUTE and self.server.remote:
                 self._redeem()
@@ -2656,8 +2685,9 @@ class Handler(BaseHTTPRequestHandler):
         presented token is retired in the same write. A retired token presented again signs the
         device out (a copy may exist) and raises `device-session`. A token bound to a key
         (api/dpop.py) needs a proof by it in the DPoP header and is not retired; without one it
-        signs the device out the same way. Every refused token is a 401 counted
-        against the POST /pair budget; neither token is ever logged or echoed."""
+        signs the device out the same way. Every refused token is a 401 counted against the
+        POST /pair budget; an address over it is refused 429 unless the token names a sign-in
+        here. Neither token is ever logged or echoed."""
         body = self._read_json_body()
         if body is None:
             return
@@ -2677,11 +2707,27 @@ class Handler(BaseHTTPRequestHandler):
                         answer = self._refresh_locked(body["refresh_token"], proof)
                 finally:  # every 401 here is a refresh token that failed; a 503 tested none
                     self._settle(PAIR_ROUTE_KIND, self._last_error == "unauthorized")
+            elif self._names_sign_in(body["refresh_token"]):
+                # A sign-in's token is no guess (its family is random): it gets the same answer from
+                # a blocked address, so a used one signs the device out there too.
+                refused = None
+                known, proof = self._proof(REFRESH_ROUTE)
+                if known:
+                    answer = self._refresh_locked(body["refresh_token"], proof)
         if refused is not None:
             self._refuse(PAIR_ROUTE_KIND, refused)
             return
         if answer is not None:
             self._json(200, answer)
+
+    def _names_sign_in(self, presented: str) -> bool:
+        """Whether the refresh token `presented` names a sign-in of the device list; False when
+        the list cannot be read. The caller holds the pairing locks."""
+        try:
+            sessions.signed_in(load_devices(self.server.settings), presented)
+        except (OSError, devices.DeviceFileError, sessions.RefreshRefused):
+            return False
+        return True
 
     def _refresh_locked(self, presented: str, proof: dpop.Proof | None) -> SessionV1 | None:
         """`_refresh` under the pairing locks: the answer with the new pair, or None once
@@ -2988,6 +3034,15 @@ class Handler(BaseHTTPRequestHandler):
         pairing locks for a change."""
         if self._devices_off():
             return None
+        found = self._my_account("has a device list")
+        if found is None:
+            return None
+        paired, account = found
+        return paired, devicelist.of_account(paired, account)
+
+    def _my_account(self, what: str) -> tuple[tuple[devices.Device, ...], str] | None:
+        """The registry and the caller's tickr.bot account id, or None once answered (409 for a
+        caller that is not a bound sign-in, `what` it lacks; 503 for an unreadable registry)."""
         try:
             paired = load_devices(self.server.settings)
         except (OSError, devices.DeviceFileError) as exc:
@@ -3000,10 +3055,46 @@ class Handler(BaseHTTPRequestHandler):
              and hmac.compare_digest(d.sha256, self.device_sha)), None)
         if me is None or me.session is None or me.session.account is None or (
                 me.session.family != self.device_family):
-            self._error("conflict", "only a device signed in with a tickr.bot account has a "
-                        "device list")
+            self._error("conflict", f"only a device signed in with a tickr.bot account {what}")
             return None
-        return paired, devicelist.of_account(paired, me.session.account)
+        return paired, me.session.account
+
+    def _onboarding(self, mark: str | None) -> None:
+        """GET /account/onboarding (`mark` None): 200 onboarding-v1 of the caller's account.
+        POST /account/onboarding/tour-seen (`mark` the tour's): set its time once, then the same
+        answer; a repeat keeps the first time. 409 for a caller without a tickr.bot account, 503
+        for an unreadable mark file (never rewritten)."""
+        try:
+            _query(urlsplit(self.path).query, frozenset())
+        except BadQuery as exc:
+            self._error("bad_request", safe_cause(exc))
+            return
+        if mark is not None:
+            body = self._read_json_body()
+            if body is None:
+                return
+            if body:
+                self._error("bad_request", "body must be {}")
+                return
+        found = self._my_account("has onboarding marks")
+        if found is None:
+            return
+        account = found[1]
+        path = self.server.settings.onboarding_path
+        with self.server.onboarding_lock:
+            try:
+                marks = onboarding.load(path)
+            except (OSError, onboarding.OnboardingFileError) as exc:
+                kind = type(exc).__name__
+                sys.stderr.write(f"api: the onboarding marks are unreadable ({kind})\n")
+                self._error("unavailable", f"onboarding_unreadable:{kind}")
+                return
+            changed = None if mark is None else onboarding.marked(marks, account,
+                                                                 self.server.clock())
+            if changed is not None:
+                _write_private(path, onboarding.render(changed))
+                marks = changed
+        self._json(200, onboarding.document(marks, account))
 
     def _devices_off(self) -> bool:
         """True once answered 404 because `[api] devices_enabled` is false (checked first, so
@@ -3029,8 +3120,10 @@ class Handler(BaseHTTPRequestHandler):
     def _sign_out_devices(self) -> None:
         """DELETE /devices?id=<row id>: sign that device of the caller's account out; DELETE
         /devices?others=1: every one of them but the caller. 204, or 404 for an id the account
-        does not have; the caller's own row is refused (DELETE /session signs it out). Each
-        ended device goes exactly as at DELETE /session, in one registry write."""
+        does not have; the caller's own row is refused (DELETE /session signs it out); 429
+        sign_out_rate_limited once this sign-in spent its budget (devicelist.SignOutBudget, every
+        well-formed call counts). Each ended device goes exactly as at DELETE /session, in one
+        registry write."""
         if self._devices_off():
             return
         either = frozenset({"id", "others"})
@@ -3050,6 +3143,13 @@ class Handler(BaseHTTPRequestHandler):
             if found is None:
                 return
             paired, mine = found
+            # Per calling sign-in, so one sign-in (a stolen one too) spends only its own calls
+            # and the account's other devices can still sign it out.
+            wait = self.server.sign_outs.take(self.device_family)
+            if wait is not None:
+                self._error("sign_out_rate_limited", "too many device sign-outs from this "
+                            f"sign-in recently; retry after {wait} s", {"Retry-After": str(wait)})
+                return
             ended = devicelist.names(mine, wanted, self.device_name)
             if ended is None:
                 self._error("not_found", "no signed-in device of this account has that id")
@@ -3484,10 +3584,12 @@ def _web_readable(web: websession.WebRules) -> Callable[[str], bool]:
 
 
 def _web_writable(web: websession.WebRules) -> Callable[[str, str], bool]:
-    """The writes of the site's page: the owner did something, and, while the page reads the
-    device list, signing the account's other devices out."""
+    """The writes of the site's page: the owner did something; while the page reads the device
+    list, signing the account's other devices out; while it reads the onboarding marks, marking
+    the tour seen."""
     writes = {("POST", websession.ACTIVE_ROUTE)} | (
-        {("DELETE", DEVICES_ROUTE)} if DEVICES_ROUTE in web.read_routes else set())
+        {("DELETE", DEVICES_ROUTE)} if DEVICES_ROUTE in web.read_routes else set()) | (
+        {("POST", TOUR_SEEN_ROUTE)} if ONBOARDING_ROUTE in web.read_routes else set())
     return lambda method, path: (method, path) in writes
 
 

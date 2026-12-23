@@ -342,6 +342,18 @@ def test_asking_for_nonces_counts_against_no_budget(on, serve, phone):  # noqa: 
     assert bound_refresh(server, phone, token)[0].status == 200
 
 
+def test_a_blocked_address_renews_a_bound_token_only_with_its_key(on, serve, phone, alerts):  # noqa: F811
+    server = serve(replace(on, pair_failures=1))
+    token = bound_sign_in(server, phone)["refresh_token"]
+    assert refresh(server, "nodot")[0].status == 401
+    assert refresh(server, "nodot")[0].status == 429
+    assert doc(bound_refresh(server, phone, token)[1])["refresh_token"] == token
+    assert refresh(server, "nodot")[0].status == 429  # the renewal freed no guess
+    assert refresh(server, token)[0].status == 401
+    assert listed(on) == () and "without the key of the device" in alerts.shown[-1][1]
+    assert refresh(server, token)[0].status == 429  # it names no sign-in any more
+
+
 @pytest.mark.parametrize("change", [
     {"bound_session_nonce_seconds": 0}, {"bound_session_origin": "http://api.tickr.bot"},
     {"bound_session_origin": "https://api.tickr.bot/"},
