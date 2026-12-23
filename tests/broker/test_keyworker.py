@@ -134,7 +134,7 @@ def _offered(worker, desk, generation=None):
     assert worker.create(desk.create(envelope, generation), envelope, NOW).state \
         is AttemptState.PENDING
     worker.poll(NOW)
-    view = worker.latest(desk.grant("read"), NOW)
+    view = worker.read(desk.grant("read"), NOW).attempt
     assert view.state is AttemptState.VALID
     return view
 
@@ -182,15 +182,15 @@ def test_a_repeated_read_never_asks_the_broker(worker, desk):
     worker.create(desk.create(envelope), envelope, NOW)
     token = desk.grant("read")
     for _ in range(3):
-        assert worker.latest(token, NOW).state is AttemptState.PENDING
+        assert worker.read(token, NOW).attempt.state is AttemptState.PENDING
     worker.poll(NOW)
-    assert worker.latest(token, NOW).state is AttemptState.VALID
+    assert worker.read(token, NOW).attempt.state is AttemptState.VALID
 
 
 def test_the_relay_cannot_swap_the_key(worker, desk):
     with pytest.raises(EnvelopeRefused, match="another envelope"):
         worker.create(desk.create(desk.seal()), desk.seal(), NOW)
-    assert worker.latest(desk.grant("read"), NOW) is None
+    assert worker.read(desk.grant("read"), NOW).attempt is None
 
 
 def test_a_change_under_way_or_an_old_view_starts_nothing(worker, desk, state):
@@ -242,7 +242,7 @@ def test_a_failed_store_keeps_the_active_key_and_says_nothing_of_the_new_one(
 
 def test_the_worker_takes_grants_for_its_environment_only(worker, desk, state, store):
     with pytest.raises(BrokerGrantRefused, match="environment"):
-        worker.latest(desk.grant("read", environment="other"), NOW)
+        worker.read(desk.grant("read", environment="other"), NOW)
     with pytest.raises(ValueError, match="only"):
         KeyWorker("other", opener=OPENER, grant_key=worker._grant_key, rules=RULES,
                   book=worker._book, state=state, store=store)
@@ -274,7 +274,7 @@ def test_a_removal_at_once_deletes_the_key_when_the_bot_runs_without_it(
     worker.remove(desk.grant("remove", generation=1, mode="now"), NOW)
     record = state.read()
     assert (record.generation, record.account_digest, record.pending) == (0, None, "remove_now")
-    assert worker.latest(desk.grant("read"), NOW) is None  # the key being checked is dropped
+    assert worker.read(desk.grant("read"), NOW).attempt is None  # the key being checked is dropped
     assert not worker.adopted(1)
     assert set(store.kept) == {1}
     assert worker.adopted(0)
@@ -323,7 +323,7 @@ def test_a_removal_that_does_not_fit_changes_nothing(worker, desk, state, store)
     with pytest.raises(BrokerGrantRefused, match="not for remove"):
         worker.remove(desk.grant("select", generation=1, attempt=view.attempt_id), NOW)
     assert (state.read(), set(store.kept)) == (before, {1})
-    assert worker.latest(desk.grant("read"), NOW).state is AttemptState.VALID
+    assert worker.read(desk.grant("read"), NOW).attempt.state is AttemptState.VALID
 
 
 def test_a_failed_deletion_leaves_the_change_pending_and_is_tried_again(

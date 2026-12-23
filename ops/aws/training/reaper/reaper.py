@@ -82,7 +82,10 @@ LIVE = ("pending", "running", "stopping", "stopped")
 READ_TERMINATED = "terminated without a termination time"
 GONE = ("shutting-down", "terminated")  # states an instance never leaves except to terminated
 CONTRACT = 4  # heartbeat and end receipt layout; a launcher refuses any other value
-RUN_RE = re.compile(r"l1/search/[0-9a-f]{8}/run/[a-z0-9][a-z0-9-]*")
+# A run a launcher starts: the l1/search runs, and the runs of the store's model layout under
+# Models/Entry/<pin8>/ and Models/Exit/<pin8>/ (run/<tag> beside the pin's fits). Its end
+# receipts are <run>/dispatch/<token>.end under the same root (reaper.tf grants exactly these).
+RUN_RE = re.compile(r"(l1/search|Models/(Entry|Exit))/[0-9a-f]{8}/run/[a-z0-9][a-z0-9-]*")
 TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 WHEN_RE = re.compile(r"\((\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) GMT\)")
 

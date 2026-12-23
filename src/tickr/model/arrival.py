@@ -84,9 +84,17 @@ class Capture:
             self._gz.write(data)
             self.counts[kind] = self.counts.get(kind, 0) + 1
             if now_m - self._flushed >= self._flush_ns:
-                self._gz.flush()
-                self._raw.flush()
-                self._flushed = now_m
+                self._flush(now_m)
+
+    def _flush(self, now_m: int) -> None:
+        self._gz.flush()
+        self._raw.flush()
+        self._flushed = now_m
+
+    def flush(self) -> None:
+        """Everything written so far is in the file, readable if the run is killed now."""
+        with self._lock:
+            self._flush(self.mono_ns())
 
     def close(self) -> None:
         with self._lock:

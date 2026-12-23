@@ -465,6 +465,45 @@ def test_no_end_is_written_without_a_time_or_a_valid_run_and_token(env):
     assert hb["held"] == ["i-notime"]  # a distinct hold, never a guessed time
 
 
+@pytest.mark.parametrize(
+    "root", ["Models/Exit/22932bdc/run/plan-x4", "Models/Entry/ae11f791/run/plan-e2-c2"]
+)
+def test_a_run_under_the_model_roots_gets_its_end_receipt_under_that_run(env, root):
+    t = "User initiated (2027-01-15 08:00:00 GMT)"
+    ec2 = FakeEC2([inst("i-m", "terminated", kill_at="1", run=root, token="t-r1", reason=t)])
+    s3 = FakeS3()
+    hb = run(ec2, s3)
+    key = root + "/dispatch/t-r1.end"
+    assert hb["ends_written"] == [key] and hb["errors"] == []
+    assert s3.objects[key] == reaper.end_receipt("i-m", root, "t-r1", NOW)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "Models/Train/22932bdc/run/x",
+        "Models/Exit/22932bd/run/x",
+        "Models/Exit/22932bdc/fits/x",
+        "Models/Exit/22932bdc/run/X",
+        "Processed/Datasets/8e1d2eb5/run/x",
+        "x/Models/Exit/22932bdc/run/y",
+    ],
+)
+def test_a_run_of_any_other_root_gets_no_receipt(env, bad):
+    t = "User initiated (2027-01-15 08:00:00 GMT)"
+    ec2 = FakeEC2([inst("i-o", "terminated", kill_at="1", run=bad, token="t-r1", reason=t)])
+    s3 = FakeS3()
+    hb = run(ec2, s3)
+    assert hb["ends_written"] == [] and not [k for k in s3.objects if k.endswith(".end")]
+
+
+def test_the_receipt_rights_cover_exactly_the_run_roots():
+    tf = (ROOT / "ops/aws/training/reaper.tf").read_text()
+    roots = re.findall(r'arn\}/([^"]*)/run/\*/dispatch/\*\.end"', tf)
+    assert sorted(set(roots)) == ["Models/Entry/*", "Models/Exit/*", "l1/search/*"]
+    assert len(roots) == 6  # read and write, each for the three roots
+
+
 def test_the_parsers():
     assert reaper.termination_time("User initiated (1970-01-01 00:01:40 GMT)") == 100
     assert reaper.termination_time("Server.SpotInstanceTermination") is None
@@ -538,7 +577,18 @@ def test_the_lifecycle_printer_only_reads(tmp_path):
             0,
             "ABORT RULE COVERS EVERY PILOT PREFIX: l1/search/ aborted after 7 day(s)",
         ),
+        "whole-models": (
+            whole,
+            0,
+            "Models/Entry/ aborted after 7 day(s); Models/Exit/ aborted after 7 day(s); "
+            "scripts/train2/ aborted after 7 day(s)",
+        ),
         "partial": (other, 0, "jobs/train/ NOT COVERED"),
+        "models": (
+            other,
+            0,
+            "Models/Entry/ NOT COVERED; Models/Exit/ NOT COVERED; scripts/train2/ NOT COVERED",
+        ),
         "denied": (denied, 2, "NOT READ"),
     }
     for name, (lc, rc, want) in cases.items():

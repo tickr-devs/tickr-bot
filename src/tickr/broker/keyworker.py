@@ -4,7 +4,7 @@ One `KeyWorker` serves one environment. It trusts nothing about the relay: every
 a broker grant that is checked here, and a grant that changes something acts once. It checks a
 new key through `enrollment.AttemptBook` and, once the owner picked an account, stores the key
 under a generation of its own and names that generation in the key state. The change then stays
-pending, with the trading gate closed, until a restarted bot has shown that it runs the new key. A
+pending, with entries closed, until a restarted bot has shown that it runs the new key. A
 removal goes the same way, to no key at all; only then are stored keys deleted.
 
 Not wired: no process runs this.
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
 
@@ -26,6 +27,16 @@ from tickr.broker.keystate import KeyState
 
 REMOVALS = {RemoveMode.NOW: BrokerChangeKind.REMOVE_NOW,
             RemoveMode.WHEN_FLAT: BrokerChangeKind.REMOVE_WHEN_FLAT}
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What a read answers. The attempt alone cannot tell how a choice or a removal ended: it says
+    `selected` even if storing the key failed, and a removal drops it. The key state can."""
+
+    attempt: AttemptView | None
+    generation: int | None  # the committed key; None = none
+    pending: str | None  # the change under way
 
 
 class KeyStore(Protocol):
@@ -71,12 +82,14 @@ class KeyWorker:
                                           self._environment, grant.generation)
             return self._book.create(grant.owner, self._environment, candidate, now)
 
-    def latest(self, token: str, now: datetime) -> AttemptView | None:
-        """The owner's latest attempt as `poll` last left it. Asks the broker nothing, so a read
-        grant may be used again until it expires."""
+    def read(self, token: str, now: datetime) -> Reading:
+        """The key state, and the owner's latest attempt as `poll` last left it. Asks
+        the broker nothing, so a read grant may be used again until it expires."""
         with self._lock:
             grant = self._grant(token, Action.READ, now)
-            return self._book.latest(grant.owner, self._environment)
+            record = self._state.read()
+            return Reading(self._book.latest(grant.owner, self._environment),
+                           record.generation or None, record.pending)
 
     def poll(self, now: datetime) -> None:
         """Ask the broker once about each attempt under way. The worker's own loop calls this;
@@ -110,10 +123,9 @@ class KeyWorker:
 
     def remove(self, token: str, now: datetime) -> None:
         """Start removing the active key, and drop any key being checked. The pending
-        change closes the trading gate at once. `now` takes the key out of the key state here;
-        `when_flat` leaves that to `advance_removal`. For the bot to sell what it holds
-        meanwhile, the gate must let exits and stops through while a change is pending; it does
-        not yet (docs/broker-keys.md, "Not yet done")."""
+        change closes entries at once. `now` takes the key out of the key state here, which ends
+        every send; `when_flat` leaves that to `advance_removal`, and until then
+        `trading_gate(protective=True)` lets the bot protect and sell what it holds."""
         with self._lock:
             grant = self._grant(token, Action.REMOVE, now)
             if grant.generation is None or grant.mode is None:
@@ -126,7 +138,7 @@ class KeyWorker:
 
     def advance_removal(self, flat: Callable[[], bool]) -> None:
         """Take the key out of the key state once its removal is due; the worker's own loop calls
-        this. `flat` asks the broker and is called only after the gate has closed: True means no
+        this. `flat` asks the broker and is called only after entries have closed: True means no
         position, no working order and no order whose outcome is unknown. A removal at once that
         a crash interrupted is finished without asking."""
         with self._lock:

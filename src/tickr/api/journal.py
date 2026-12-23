@@ -52,14 +52,15 @@ _ORDER_OBSERVED = "order-observed"
 _ORDER_REFUSED = "order-refused"
 _ORDER_ACKNOWLEDGED = "order-acknowledged"
 _REPLACE_CONFIRMED = "replace-confirmed"
+_STOP_TRAILED = "watched-stop-trailed"  # engine/core.py STOP_TRAILED, keyed by its trade
 _EXIT_REQUESTED = "exit-requested"
 _TRADE_CLOSED = "trade-closed"
 _FENCE_SET = "fence-set"
 _FENCE_CLEARED = "fence-cleared"
 _COMMAND = "command"
 _READ_KINDS = (_RUN_STARTED, _RUN_ENDED, _TRADE_OPENED, _ORDER_OBSERVED, _ORDER_REFUSED,
-               _ORDER_ACKNOWLEDGED,
-               _REPLACE_CONFIRMED, _EXIT_REQUESTED, _TRADE_CLOSED, _FENCE_SET, _FENCE_CLEARED,
+               _ORDER_ACKNOWLEDGED, _REPLACE_CONFIRMED, _STOP_TRAILED, _EXIT_REQUESTED,
+               _TRADE_CLOSED, _FENCE_SET, _FENCE_CLEARED,
                _COMMAND)
 _FILLED = "FILLED"  # OrderState.FILLED as the journal body writes it
 _REJECTED = "REJECTED"  # OrderState.REJECTED
@@ -119,6 +120,7 @@ def _events(rows: list[sqlite3.Row], orders: dict[str, sqlite3.Row],
             trades: dict[str, sqlite3.Row], day: date) -> tuple[api.DayEventV1, ...]:
     events: list[api.DayEventV1] = []
     filled: set[str] = set()
+    raised: dict[str, api.DayEventV1] = {}  # each trade's latest watched-stop raise
     for row in rows:
         at = datetime.fromisoformat(row["at_utc"])
         if ny_date_of(at) != day:
@@ -150,7 +152,18 @@ def _events(rows: list[sqlite3.Row], orders: dict[str, sqlite3.Row],
             _decimal(fields.get("quantity")), _decimal(fields.get("price")),
             _decimal(fields.get("stop_price")), _text(fields.get("subject")),
             _text(fields.get("cause"))))
+        if kind == _STOP_TRAILED and key is not None:
+            # A rising price raises the watched stop on every check: one event per trade and
+            # minute, the minute's last raise.
+            before = raised.get(key)
+            if before is not None and _minute(before.at) == _minute(at):
+                events.remove(before)
+            raised[key] = events[-1]
     return tuple(events)
+
+
+def _minute(at: datetime) -> datetime:
+    return at.replace(second=0, microsecond=0)
 
 
 _LEG_EVENTS = (api.DayEventKind.FILLED, api.DayEventKind.ORDER_REFUSED)
@@ -179,6 +192,8 @@ def _read(kind: str, key: str | None, body: dict[str, Any]
         return events.STOP_PLACED, body
     if kind == _REPLACE_CONFIRMED:
         return events.STOP_MOVED, {"stop_price": body["stop_price"]}
+    if kind == _STOP_TRAILED:
+        return events.STOP_MOVED, {"stop_price": body["to"]}
     if kind == _EXIT_REQUESTED:
         return events.EXIT_REQUESTED, {"cause": body["cause"]}
     if kind == _TRADE_CLOSED:

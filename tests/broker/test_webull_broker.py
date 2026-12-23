@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal as D
 from typing import Any
@@ -77,7 +78,7 @@ def broker(*responses, limit=DEFAULT_LIMIT, max_pages=3, fill_pages=3, gate=OPEN
            wall=WALL):
     transport = ScriptedTransport(*responses)
     budget = RequestBudget(limit, clock=lambda: 0.0)
-    b = WebullBroker(transport, budget, max_pages, CAPABILITIES, PREFIXES, lambda: gate,
+    b = WebullBroker(transport, budget, max_pages, CAPABILITIES, PREFIXES, lambda _protective: gate,
                      history_max_pages=max_pages, history_fill_max_pages=fill_pages,
                      cash_activities_max_pages=max_pages, wall=lambda: wall)
     return b, transport, budget
@@ -412,11 +413,30 @@ def test_closed_gate_refuses_trading_requests_and_sends_nothing():
     assert b.open_orders() == []  # reads stay allowed
 
 
+def test_the_gate_is_told_which_sends_only_protect():
+    asked = []
+
+    def gate(protective):
+        asked.append(protective)
+        return GateResult(False, "closed")
+
+    b = WebullBroker(ScriptedTransport(), RequestBudget(DEFAULT_LIMIT, clock=lambda: 0.0), 3,
+                     CAPABILITIES, PREFIXES, gate, history_max_pages=3,
+                     history_fill_max_pages=3, cash_activities_max_pages=3)
+    sell = replace(limit_buy(), side=Side.SELL)
+    for call in (lambda: b.place(limit_buy()), lambda: b.place(sell), lambda: b.cancel("ap-1"),
+                 lambda: b.replace_stop_price("ap-1", D("1"), D("9")),
+                 lambda: b.place_combo("ap-c", [(ComboRole.MASTER, limit_buy())])):
+        with pytest.raises(Refused):
+            call()
+    assert asked == [False, True, True, True, False]
+
+
 def test_gate_is_asked_on_every_send():
     answers = [OPEN_GATE, GateResult(False, "authorization removed")]
     transport = ScriptedTransport(WireResponse(200, {"client_order_id": "ap-1", "order_id": "X"}))
     b = WebullBroker(transport, RequestBudget(DEFAULT_LIMIT, clock=lambda: 0.0), 3,
-                     CAPABILITIES, PREFIXES, lambda: answers.pop(0), history_max_pages=3,
+                     CAPABILITIES, PREFIXES, lambda _: answers.pop(0), history_max_pages=3,
                      history_fill_max_pages=3, cash_activities_max_pages=3)
     b.place(limit_buy())
     with pytest.raises(Refused):
