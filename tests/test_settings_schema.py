@@ -187,9 +187,11 @@ def test_a_maximum_comes_from_the_schema_file(tmp_path):
         ("risk.max_open_positions", Cause.ABOVE_MAXIMUM)]
 
 
-@pytest.mark.parametrize("key", ["risk.max_weekly_loss_usd", "risk.stop_out_streak_limit"])
-def test_a_loss_lock_turned_off_or_raised_is_a_loosening(key):
-    """0 = off (backlog T11): raising the limit or setting it to 0 loosens; turning it on from 0
+@pytest.mark.parametrize("key", [
+    "risk.max_weekly_loss_usd", "risk.stop_out_streak_limit", "risk.planned_loss_percent",
+    "risk.position_notional_cap_percent", "risk.max_daily_loss_percent"])
+def test_a_limit_where_0_is_off_loosens_when_raised_or_turned_off(key):
+    """0 = off (backlog T11, X2): raising the limit or setting it to 0 loosens; turning it on from 0
     or lowering it tightens."""
     lock = schema.settings_of(SETTINGS, P)[key]
     loosen = schema.ChangeEffect(Applies.NEXT_SESSION, needs_face_id=True)

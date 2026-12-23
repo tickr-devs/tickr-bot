@@ -141,7 +141,9 @@ class Fence(StrEnum):
     FOREIGN_ORDER = "foreign-order"
     QUANTITY_MISMATCH = "quantity-mismatch"
     SHUTTING_DOWN = "shutting-down"
-    ENTRY_STOP = "entry-stop"  # operator command; only the entry-stop-off command clears it
+    # Operator command: only the entry-stop-off command clears it. One a close-and-stop set for
+    # its closing (CLOSING_HOLD) also ends with the stop.
+    ENTRY_STOP = "entry-stop"
     REPLACE_UNRESOLVED = "replace-unresolved"  # a stop replace whose result is not confirmed
     STOP_HELD = "stop-held"  # no stop and no close sent: an untracked SELL may rest at Webull
     EXIT_NOT_FILLED = "exit-not-filled"  # a closing order still not filled after max_exit_seconds
@@ -203,6 +205,9 @@ class Fence(StrEnum):
     # alerts as exit-not-filled. Clears when no close of the trade works, or the trade closes.
     CLOSING = "closing"
 
+
+# How the cause of an entry-stop set by a close-and-stop begins; the command id follows.
+CLOSING_HOLD = "close-and-stop "
 
 # Fences that need the operator to look before entries resume; all others clear themselves
 # when their condition is gone.
@@ -993,12 +998,22 @@ class Engine:
 
     def entry_stop_row(self, on: bool, cause: str) -> None:
         """Operator entry-stop, inside the caller's transaction (the command is journaled in
-        the same one). Survives restarts; touches no other fence."""
+        the same one). Survives restarts; touches no other fence. One the operator asks for takes
+        over a close-and-stop's own (`end_closing_hold` then leaves it)."""
         if on:
+            if not cause.startswith(CLOSING_HOLD):
+                self.end_closing_hold()
             self._fence_row(Fence.ENTRY_STOP, "", cause)
         elif self.store.execute("DELETE FROM fences WHERE name = ?", (str(Fence.ENTRY_STOP),)):
             self.store.append("fence-cleared", {"by": "operator"}, key=str(Fence.ENTRY_STOP),
                               run_id=self.run_id)
+
+    def end_closing_hold(self) -> None:
+        """Inside the caller's transaction: clear the entry-stop if a close-and-stop set it for
+        its closing; one the operator set stays."""
+        if any(row["cause"].startswith(CLOSING_HOLD) for row in self.store.query(
+                "SELECT cause FROM fences WHERE name = ?", (str(Fence.ENTRY_STOP),))):
+            self._unfence_row(Fence.ENTRY_STOP)
 
     def cancel_entries(self, symbol: str | None = None) -> int:
         """Operator cancel-own-orders: cancel working entry orders only, never stops or exits;

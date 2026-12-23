@@ -768,3 +768,19 @@ def test_a_settled_event_that_comes_again_with_a_later_time_refuses_its_symbol(
     assert store.snapshot(now - 1).repeated == frozenset()
     store.subscribe(["A"], T0)
     assert store.snapshot(now).refusal("A") == ("tick_conflict" if repeated else None)
+
+
+@pytest.mark.parametrize("second", [1, 2])
+def test_the_earliest_receipt_of_a_settled_event_counts_in_any_order(monkeypatch, second):
+    """The same settled event twice, or two of them: handed in latest receipt first."""
+    monkeypatch.setattr(ticks.TickSnapshot, "_coverage", lambda *_: None)
+    store = ticks.TickStore(DAY)
+    end = T0 + ticks.NS_PER_MINUTE
+    store.add("trades", [_trade("A", s, T0 + s) for s in (1, 2)], T0 + 100, ticks.STREAM)
+    store.snapshot(end)
+    store.settle({"A": end}, end)
+    store.subscribe(["A"], T0)
+    store.add("trades", [_trade("A", 1, end + 10)], end + 200, ticks.STREAM)
+    store.add("trades", [_trade("A", second, end + 10)], end + 150, ticks.STREAM)
+    assert store.snapshot(end + 149).refusal("A") is None
+    assert store.snapshot(end + 180).refusal("A") == "tick_conflict"

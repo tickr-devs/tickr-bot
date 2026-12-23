@@ -54,6 +54,18 @@ def test_run_bot_does_not_start_when_preflight_fails(config_path, tmp_path, caps
     assert alert["kind"] == "bot-did-not-start"
 
 
+@pytest.mark.parametrize("command", [["preflight"], ["run-bot", "--", sys.executable, "-c", ""]])
+def test_a_start_refused_only_by_the_operators_stop_raises_no_alert(config_path, monkeypatch,
+                                                                    capsys, command):
+    cfg = config_module.load(config_path)
+    check = Check(CheckName.STOP_MARKER, False, "stopped", PreflightCause.STOPPED_BY_OPERATOR)
+    result = PreflightResult((check,), session_today=True, environment=cfg.environment_name,
+                             config=cfg, config_path=config_path)
+    monkeypatch.setattr(runtime_main, "run_preflight", lambda *a, **k: result)
+    assert main(["--config", str(config_path), *command]) == 1
+    assert [r["record"] for r in _records(capsys.readouterr().out)] == ["preflight"]
+
+
 def _ready_preflight(monkeypatch, config_path):
     cfg = config_module.load(config_path)
     check = Check(CheckName.CONFIG, True, "ok")
