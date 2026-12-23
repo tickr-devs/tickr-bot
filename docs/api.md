@@ -225,6 +225,15 @@ one but the caller, each exactly as `DELETE /session` would (sockets closed, pus
 /session`; the site's page sends it on its live socket while `/devices` is in `[api]
 web_read_routes`, never over HTTP. The sign-in authority gate applies.
 
+The account's onboarding marks (`api/onboarding.py`): `GET /account/onboarding` answers
+`onboarding-v1` `{"tour_seen_at": time or null}`, when the caller's tickr.bot account finished or
+skipped the first-run tour; `POST /account/onboarding/tour-seen` with body `{}` sets it to now
+once (a repeat keeps the first time) and answers the same document. One mark per account, shared
+by its apps and its browser sessions; display state only, kept in the API's `[api]
+onboarding_file`, never in the sign-in store. `409` for a caller that is not a bound sign-in,
+`503` for an unreadable mark file. Both go on the live socket; the site's page may read the mark
+and set it there while `/account/onboarding` is in `[api] web_read_routes`.
+
 Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
 web_session_enabled` is false). The site signs in at tickr-auth with a web client and redeems the
 grant, whose audience is `[api] web_signin_audience` (POST /session refuses it, and this route

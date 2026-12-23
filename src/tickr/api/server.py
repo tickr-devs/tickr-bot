@@ -60,6 +60,7 @@ from tickr.api import (
     devices,
     flow,
     live,
+    onboarding,
     revocation,
     sessions,
     settled,
@@ -213,8 +214,12 @@ BODY_CREDENTIAL_ROUTES = (PAIR_ROUTE, SESSION_ROUTE, REFRESH_ROUTE)
 # Read-only GET routes a browser session may be given on its live socket (`[api] web_read_routes`
 # names a subset).
 # Commands, Live, settings, push and step-up routes are never here: a cookie cannot reach them.
+# GET: the caller's account's onboarding marks (onboarding-v1, api/onboarding.py); POST
+# .../tour-seen sets the tour's once. A caller without a tickr.bot account gets 409.
+ONBOARDING_ROUTE = "/account/onboarding"
+TOUR_SEEN_ROUTE = "/account/onboarding/tour-seen"
 WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/events", "/alerts",
-                DEVICES_ROUTE)
+                DEVICES_ROUTE, ONBOARDING_ROUTE)
 # Fewest random bytes in a token or pairing code: 128 bits, the usual floor for a bearer secret.
 MIN_SECRET_BYTES = 16
 IPV6_BITS = 128  # length of an IPv6 address (protocol constant)
@@ -296,6 +301,7 @@ class ApiSettings:
     universe: DiscoverySettings  # the universe filter GET /flow applies to captured passes
     journal_rows: int  # GET /journal: latest journal rows served
     devices_enabled: bool  # [api] devices_enabled: GET and DELETE /devices answer
+    onboarding_path: Path  # each account's first-run tour mark (api/onboarding.py)
     advisor_dir: Path  # [advisor] proposals_dir: one folder per AI advisor run, GET /advisor
     advisor_runs: int  # GET /advisor: newest runs served
     closeness_places: int  # decimal places of GET /watching closeness
@@ -517,6 +523,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         universe=DiscoverySettings.from_config(cfg),
         journal_rows=api.journal_rows,
         devices_enabled=api.devices_enabled,
+        onboarding_path=data / api.onboarding_file,
         advisor_dir=data / cfg.advisor.proposals_dir,
         advisor_runs=api.advisor_runs,
         closeness_places=api.watching_closeness_decimal_places,
@@ -647,6 +654,8 @@ class ApiServer(ThreadingHTTPServer):
         # The last revoke alert per account (api/revoke.py): a retry that changes nothing is
         # not alerted again.
         self.revoke_alerted: dict[str, str] = {}
+        # One onboarding write at a time across both listeners (api/onboarding.py).
+        self.onboarding_lock = shared.onboarding_lock if shared is not None else threading.Lock()
         # The remote port's failed-authentication budgets per client address (api/authlimit.py).
         self.auth_limits = {
             TOKEN_ROUTE_KIND: authlimit.AuthLimiter(
@@ -1295,7 +1304,7 @@ GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/d
               "/watching", "/performance", "/chart", CHART_LIVE, "/jobs", "/system", "/journal",
               "/config", "/readiness",
               "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
-              LIVE_ACTIVITY, LAB_REPLAY, DEVICES_ROUTE,
+              LIVE_ACTIVITY, LAB_REPLAY, DEVICES_ROUTE, ONBOARDING_ROUTE,
               "/settings/schema", "/settings/values", "/settings/history", "/alerts")
 MAX_NICENESS = 19  # POSIX nice: 19 is the lowest priority (protocol constant)
 MAX_PORT = 65535  # TCP ports are 16-bit (protocol constant)
@@ -1330,7 +1339,7 @@ LIVE_WRITES = frozenset({("POST", path) for path in COMMAND_ROUTES}
                         | {("POST", START_BOT), ("POST", LAB_REPLAY), ("POST", ADVISOR_DECISION),
                            ("POST", SETTINGS_VALIDATE), ("POST", SETTINGS_APPLY),
                            ("POST", SETTINGS_ROLLBACK), ("POST", CHALLENGE_ROUTE),
-                           ("PUT", ALERT_ROUTING)})
+                           ("PUT", ALERT_ROUTING), ("POST", TOUR_SEEN_ROUTE)})
 # Upgrade headers a request run on the socket does not inherit: the upgrade's own, and the body's.
 LIVE_DROPPED_HEADERS = frozenset({"connection", "upgrade", "content-length", "content-type",
                                   IDEMPOTENCY_HEADER.lower(), "origin", "cookie"})
@@ -1882,6 +1891,10 @@ class Handler(BaseHTTPRequestHandler):
                             {"Allow": "POST, DELETE"})
             elif path == DEVICES_ROUTE:
                 self._devices()
+            elif path == ONBOARDING_ROUTE:
+                self._onboarding(None)
+            elif path == TOUR_SEEN_ROUTE:
+                self._error("method_not_allowed", "use POST", {"Allow": "POST"})
             elif path == "/journal":
                 self._json(200, journal_document(self.server.settings.jobs.database,
                                                  self.server.settings.journal_rows))
@@ -1949,6 +1962,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == PUSH_TOKEN:
                 self._register_push_token()
+                return
+            if path == TOUR_SEEN_ROUTE:
+                self._onboarding(onboarding.TOUR_SEEN)
                 return
             if path == PAIR_ROUTE and self.server.remote:
                 self._redeem()
@@ -2928,6 +2944,15 @@ class Handler(BaseHTTPRequestHandler):
         pairing locks for a change."""
         if self._devices_off():
             return None
+        found = self._my_account("has a device list")
+        if found is None:
+            return None
+        paired, account = found
+        return paired, devicelist.of_account(paired, account)
+
+    def _my_account(self, what: str) -> tuple[tuple[devices.Device, ...], str] | None:
+        """The registry and the caller's tickr.bot account id, or None once answered (409 for a
+        caller that is not a bound sign-in, `what` it lacks; 503 for an unreadable registry)."""
         try:
             paired = load_devices(self.server.settings)
         except (OSError, devices.DeviceFileError) as exc:
@@ -2940,10 +2965,46 @@ class Handler(BaseHTTPRequestHandler):
              and hmac.compare_digest(d.sha256, self.device_sha)), None)
         if me is None or me.session is None or me.session.account is None or (
                 me.session.family != self.device_family):
-            self._error("conflict", "only a device signed in with a tickr.bot account has a "
-                        "device list")
+            self._error("conflict", f"only a device signed in with a tickr.bot account {what}")
             return None
-        return paired, devicelist.of_account(paired, me.session.account)
+        return paired, me.session.account
+
+    def _onboarding(self, mark: str | None) -> None:
+        """GET /account/onboarding (`mark` None): 200 onboarding-v1 of the caller's account.
+        POST /account/onboarding/tour-seen (`mark` the tour's): set its time once, then the same
+        answer; a repeat keeps the first time. 409 for a caller without a tickr.bot account, 503
+        for an unreadable mark file (never rewritten)."""
+        try:
+            _query(urlsplit(self.path).query, frozenset())
+        except BadQuery as exc:
+            self._error("bad_request", safe_cause(exc))
+            return
+        if mark is not None:
+            body = self._read_json_body()
+            if body is None:
+                return
+            if body:
+                self._error("bad_request", "body must be {}")
+                return
+        found = self._my_account("has onboarding marks")
+        if found is None:
+            return
+        account = found[1]
+        path = self.server.settings.onboarding_path
+        with self.server.onboarding_lock:
+            try:
+                marks = onboarding.load(path)
+            except (OSError, onboarding.OnboardingFileError) as exc:
+                kind = type(exc).__name__
+                sys.stderr.write(f"api: the onboarding marks are unreadable ({kind})\n")
+                self._error("unavailable", f"onboarding_unreadable:{kind}")
+                return
+            changed = None if mark is None else onboarding.marked(marks, account,
+                                                                 self.server.clock())
+            if changed is not None:
+                _write_private(path, onboarding.render(changed))
+                marks = changed
+        self._json(200, onboarding.document(marks, account))
 
     def _devices_off(self) -> bool:
         """True once answered 404 because `[api] devices_enabled` is false (checked first, so
@@ -3424,10 +3485,12 @@ def _web_readable(web: websession.WebRules) -> Callable[[str], bool]:
 
 
 def _web_writable(web: websession.WebRules) -> Callable[[str, str], bool]:
-    """The writes of the site's page: the owner did something, and, while the page reads the
-    device list, signing the account's other devices out."""
+    """The writes of the site's page: the owner did something; while the page reads the device
+    list, signing the account's other devices out; while it reads the onboarding marks, marking
+    the tour seen."""
     writes = {("POST", websession.ACTIVE_ROUTE)} | (
-        {("DELETE", DEVICES_ROUTE)} if DEVICES_ROUTE in web.read_routes else set())
+        {("DELETE", DEVICES_ROUTE)} if DEVICES_ROUTE in web.read_routes else set()) | (
+        {("POST", TOUR_SEEN_ROUTE)} if ONBOARDING_ROUTE in web.read_routes else set())
     return lambda method, path: (method, path) in writes
 
 
