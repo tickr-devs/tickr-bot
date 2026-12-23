@@ -642,7 +642,8 @@ class Sentinel:
 
     def operator_hold(self, now: datetime) -> None:
         """The day's one reminder of a stop or entry-stop the operator set before the reminder
-        time. An unreadable database is journaled and tried again at the next check."""
+        time. An unreadable database is journaled: a stop is reminded of anyway, saying that the
+        pause could not be read; without a stop it is tried again at the next check."""
         local = now.astimezone(NEW_YORK)
         day = local.date().isoformat()
         at = jobtimes.hold_reminder(self.config.runtime)
@@ -655,19 +656,22 @@ class Sentinel:
             if refused.cause in CLOSED_CAUSES:
                 self._hold_checked = day
                 return  # no session: nothing would trade anyway
-        try:
-            paused = entries_stopped_at(self._data_dir / DATABASE_FILE)
-        except sqlite3.Error as exc:
-            self.journal.write(HOLD_UNREADABLE, {"at": now.isoformat(),
-                                                 "error": type(exc).__name__})
-            return
-        self._hold_checked = day
         parts = []
         if stopmarker.describe(self.config) is not None:
             stopped = stopmarker.since(self.config)
             if stopped is None or stopped < due:
                 parts.append(f"the bot is stopped{_since(stopped)} by your command and stays "
                              "stopped until you press Start")
+        paused = None
+        try:
+            paused = entries_stopped_at(self._data_dir / DATABASE_FILE)
+        except sqlite3.Error as exc:
+            self.journal.write(HOLD_UNREADABLE, {"at": now.isoformat(),
+                                                 "error": type(exc).__name__})
+            if not parts:
+                return
+            parts.append("whether new entries are paused too could not be read")
+        self._hold_checked = day
         if paused is not None and paused < due:
             parts.append(f"new entries are paused{_since(paused)} by your command and stay "
                          "paused until you resume them")

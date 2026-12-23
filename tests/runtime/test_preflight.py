@@ -317,7 +317,7 @@ def test_operator_stop_marker_blocks_the_start_until_cleared(config_path):
     assert result.only_operator_stop
     assert not _run(config_path, {}).only_operator_stop  # missing credentials: a failure too
     assert "clear-stop" in result.summary()
-    assert stopmarker.clear(cfg)
+    assert stopmarker.clear(stopmarker.path(cfg), None) == (True, [])
     assert _run(config_path, environ).exit_code is ExitCode.READY
 
 

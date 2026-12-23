@@ -847,6 +847,16 @@ def test_no_hold_no_reminder_and_an_unreadable_database_is_tried_again(cfg, tmp_
     assert len(recorder.shown) == 1
 
 
+def test_an_unreadable_database_does_not_hide_the_stop(cfg, tmp_path):
+    database, _ = data_paths(cfg)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    database.write_bytes(b"not a database, not a database, not a database")
+    stopmarker.write(cfg, "cmd-1", REMIND - timedelta(hours=1))
+    (shown,) = _reminders(cfg, tmp_path, REMIND, REMIND + timedelta(minutes=1))
+    assert "the bot is stopped since" in shown
+    assert "whether new entries are paused too could not be read" in shown
+
+
 def test_low_disk_alerts_once_per_level_and_again_after_recovery(cfg, tmp_path):
     runtime = cfg.runtime
     free = {"mb": runtime.disk_warn_free_mb}

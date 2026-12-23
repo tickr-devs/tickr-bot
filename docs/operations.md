@@ -56,8 +56,8 @@ From the apps, `POST /commands/stop-bot` stops the bot the same way and makes th
 but only when the bot is flat: with a position open, an entry working, or a close in progress,
 it is refused and the bot keeps running (send emergency or flatten first, wait for every trade
 to close, then stop-bot). With positions open the apps ask "Close and stop / Leave open":
-mode `close_and_stop` closes them in the bot and stops once flat (refused, bot running, if a
-close fails), mode `leave_open` stops at once and nothing closes them afterwards (docs/api.md,
+mode `close_and_stop` closes them in the bot and stops once flat (refused, bot running with entries paused, if a
+close fails; after the stop, Start alone brings entries back unless you had paused them), mode `leave_open` stops at once and nothing closes them afterwards (docs/api.md,
 stop-bot "Modes"). A
 SIGTERM does not have this check: it leaves an open position under its DAY stop, and nothing
 flattens it while the bot is down. When obeyed, the bot writes `data/<[runtime] stop_marker_file>` and every later start is refused (preflight

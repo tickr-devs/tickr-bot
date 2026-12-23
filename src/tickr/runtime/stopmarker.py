@@ -1,9 +1,10 @@
 """The operator's stop marker: a file the bot writes when it obeys a stop-bot command.
 
-While it exists the bot does not start: preflight fails with its own cause (and the bot
-job alerts "bot did not start"), and `tickr run` refuses. Nothing removes it but the
-operator, with `tickr clear-stop`. So a stop from the app sticks across the next scheduled
-start until the owner decides to trade again.
+While it exists the bot does not start: preflight fails with its own cause, and `tickr run`
+refuses. A start refused only by the marker raises no failure alert; the watchdog's
+`operator-hold` reminds of it once a trading day. Nothing removes it but the operator, with Start
+in the apps or `tickr clear-stop` (both through `clear`). So a stop from the app sticks across
+every scheduled start until the operator decides to trade again.
 """
 
 from __future__ import annotations
@@ -53,9 +54,12 @@ def describe(config: Config) -> str | None:
             "to allow starts again")
 
 
-def clear(config: Config) -> bool:
-    """Remove the marker; True if there was one."""
-    marker = path(config)
+def clear(marker: Path, inbox: Path | None) -> tuple[bool, list[str]]:
+    """Allow starts again: whether there was a marker, and the command ids of the stop-bots
+    withdrawn from the inbox. A waiting stop-bot never expires (`contract.HELD_KINDS`), so the
+    next start would obey it and stop again; it goes first, so a failure (OSError) leaves the
+    marker in force. `inbox` None: a bot is running and reads its inbox itself."""
+    withdrawn = contract.withdraw_stops(inbox) if inbox is not None else []
     existed = marker.exists()
     marker.unlink(missing_ok=True)
-    return existed
+    return existed, withdrawn

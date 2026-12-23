@@ -25,8 +25,9 @@ command runs, because preflight refuses while it exists; if the command then fai
 stays removed and the next scheduled start runs as usual (the answer says so). Removing it is
 written to the API's log (stderr) with the time, the only trace of why the
 bot started again later. A stop-bot still waiting in the inbox (sent while the bot was down) is
-withdrawn with it: it never expires (`contract.HELD_KINDS`), so the started bot would obey it and
-stop again. A waiting entry-stop is left: Start does not resume entries.
+withdrawn just before it: it never expires (`contract.HELD_KINDS`), so the started bot would obey
+it and stop again. The bot records it as refused at its next inbox read. A waiting
+entry-stop is left: Start does not end the operator's pause.
 """
 
 from __future__ import annotations
@@ -40,9 +41,10 @@ from datetime import datetime
 from pathlib import Path
 
 from tickr.api import contract
-from tickr.api.contract import BotStartV1, BotState, CommandKind, StatusResponseV1
+from tickr.api.contract import BotStartV1, BotState, StatusResponseV1
 from tickr.config import Config, credential_variables, environ_without
 from tickr.lock import LOCK_FILE, recorded_holder
+from tickr.runtime import stopmarker
 
 UID_PLACEHOLDER = "{uid}"
 
@@ -91,15 +93,6 @@ def _note(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
-def _withdraw_stops(inbox: Path) -> list[str]:
-    """Remove every stop-bot still waiting in the inbox; their command ids."""
-    waiting = [c.command_id for c in contract.pending_commands(inbox)
-               if c.kind is CommandKind.STOP_BOT]
-    for command_id in waiting:
-        (inbox / f"{command_id}.json").unlink(missing_ok=True)
-    return waiting
-
-
 def start_bot(settings: StartSettings, state: StatusResponseV1, now: datetime,
               runner: Runner = run_command) -> BotStartV1:
     """Start the bot job, or raise StartRefused with what blocks it."""
@@ -118,9 +111,7 @@ def start_bot(settings: StartSettings, state: StatusResponseV1, now: datetime,
         raise StartRefused("conflict", f"a bot process (pid {pid}) still holds the lock: wait "
                            "for it to end, then start again")
     try:
-        cleared = settings.stop_marker.exists()
-        settings.stop_marker.unlink(missing_ok=True)
-        withdrawn = _withdraw_stops(settings.inbox)
+        cleared, withdrawn = stopmarker.clear(settings.stop_marker, settings.inbox)
     except OSError as exc:
         raise StartRefused("unavailable", f"the operator stop could not be cleared "
                            f"({type(exc).__name__}): nothing was started") from exc

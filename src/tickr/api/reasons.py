@@ -170,7 +170,7 @@ _FENCE = {
         ("quantity_mismatch", r"broker holds (?P<held>" + _NUM + r"), Detail says (?P<expected>"
          + _NUM + r")")),
     "shutting-down": _shapes(("shutting_down", r"shutdown in progress")),
-    "entry-stop": _shapes(("operator_command", r"operator command \S+"),
+    "entry-stop": _shapes(("operator_command", r"(?:operator command|close-and-stop) \S+"),
                           ("operator_emergency", r"operator emergency \S+")),
     "replace-unresolved": _shapes(
         ("replace_unresolved", r"stop replace to (?P<stop_price>" + _NUM + r") not confirmed; "
@@ -755,6 +755,8 @@ _PROSE = _shapes(
     ("command_from_future", r"requested (?P<seconds>" + _NUM + r") s in the future"),
     ("command_expired", r"expired: requested (?P<seconds>" + _NUM + r") s ago \(limit "
                         r"(?P<limit>" + _NUM + r") s\)"),
+    ("command_superseded", r"superseded by a later entry-stop off"),
+    ("command_withdrawn", r"withdrawn before the bot read it: starts were allowed again"),
     # live-on refused by the API (error-v1 `cause`)
     ("step_up_key_missing", r"this device has no step-up key: sign in again on a device with "
                             r"Face ID or Touch ID"),

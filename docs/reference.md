@@ -145,7 +145,8 @@ The bot never trades on a day it cannot prove is a trading day.
 ### Start-up checks: `tickr.runtime.preflight.PreflightCause`
 
 Run before the session. Any failure stops the bot from starting and sends the `preflight-failed`
-alert. See "Preflight checks" in [operations.md](operations.md#preflight-checks).
+alert, except a start refused only by `stopped-by-operator`: that one is reminded of once a trading
+day by `operator-hold`. See "Preflight checks" in [operations.md](operations.md#preflight-checks).
 
 | Code | What it means | You do |
 | --- | --- | --- |
@@ -164,7 +165,7 @@ alert. See "Preflight checks" in [operations.md](operations.md#preflight-checks)
 | `token-dir-open` | The token folder can be read by other users. | Restrict its permissions. |
 | `token-unusable` | The broker token is missing, expired or rejected. | Renew it and confirm it in the Webull app (see the `token-needs-confirmation` alert). |
 | `strategy-refused` | The chosen strategy cannot be loaded or is invalid. | Fix the strategy setting. |
-| `stopped-by-operator` | A stop marker you set is present. | Remove the marker when you want the bot to run. |
+| `stopped-by-operator` | You stopped the bot and have not started it again. No failure alert; `operator-hold` reminds you. | Press Start in the apps, or run `tickr clear-stop`, when you want the bot to run. |
 | `database-other-environment` | The database holds runs of another environment. | Move the old database aside or use another data folder (see [operations.md](operations.md#refused-the-database-holds-runs-of-environment-)). |
 | `database-unreadable` | The database cannot be read. | Restore it from backup. |
 

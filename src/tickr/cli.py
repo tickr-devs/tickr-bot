@@ -851,10 +851,28 @@ def _maintain(args: argparse.Namespace) -> int:
 
 
 def _clear_stop(path: Path) -> int:
+    """Remove the operator's stop and withdraw a stop-bot still waiting for a bot that is down,
+    as Start does. Exit 0 something was removed, 1 nothing was or it failed."""
+    from tickr.api import contract
+
     cfg = config_module.load(path)
-    if not stopmarker.clear(cfg):
-        print("no stop marker: starts were not refused")
+    data = cfg.root / cfg.run.data_dir
+    try:
+        running = recorded_holder(data / LOCK_FILE) is not None
+        cleared, withdrawn = stopmarker.clear(
+            stopmarker.path(cfg),
+            None if running else data / cfg.api.commands_dir / contract.INBOX)
+    except OSError as exc:
+        print(f"the stop could not be cleared ({type(exc).__name__}): it stays in force",
+              file=sys.stderr)
         return 1
+    for command_id in withdrawn:
+        print(f"waiting stop-bot {command_id} withdrawn")
+    if running:
+        print("a bot process is still running: a stop-bot waiting for it is not withdrawn")
+    if not cleared:
+        print("no stop marker: starts were not refused")
+        return 0 if withdrawn else 1
     print("stop marker removed: the bot may start again (the next scheduled start, or Start "
           "in the apps)")
     return 0

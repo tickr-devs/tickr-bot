@@ -39,7 +39,16 @@ from tickr.calendar import (
     ny_date_of,
 )
 from tickr.config import Config, trading_gate
-from tickr.engine.core import OPERATOR_FENCES, Engine, Fence, Leg, OrderRow, SendState, TradeRow
+from tickr.engine.core import (
+    CLOSING_HOLD,
+    OPERATOR_FENCES,
+    Engine,
+    Fence,
+    Leg,
+    OrderRow,
+    SendState,
+    TradeRow,
+)
 from tickr.engine.loop import drain
 from tickr.engine.manual import flatten_deadline
 from tickr.observers.runner import DROPPED
@@ -349,6 +358,9 @@ class Service:
                         == api.CommandOutcome.DONE
                         and not store.journal(COMMAND_EFFECT, command.command_id)):
                     self._cancel_entries(command)
+            elif item.refusal is not None:
+                with store.transaction():
+                    self._record(command, api.CommandOutcome.REFUSED, item.refusal)
             elif (self.stopped_by is not None
                     and command.kind is not api.CommandKind.ENTRY_STOP_ON):
                 with store.transaction():
@@ -543,11 +555,14 @@ class Service:
 
     def _obey_stop(self, command: api.CommandV1, cause: str | None) -> None:
         """The marker first (durable), then the record and the `stopping` step in one write;
-        the loop then ends and drains."""
+        the loop then ends and drains, with no strategy pass in between. A close-and-stop's own
+        entry-stop (this one's, or an earlier refused one's) ends in the same write: the marker
+        now holds the bot, and Start alone brings entries back. The operator's pause stays."""
         stopmarker.write(self.config, command.command_id, self.now())
         with self.engine.store.transaction():
             self._record(command, api.CommandOutcome.DONE, cause)
             self._step(command, api.StopStep.STOPPING)
+            self.engine.end_closing_hold()
         self.stopped_by = command.command_id
 
     def _step(self, command: api.CommandV1, step: api.StopStep) -> None:
@@ -570,7 +585,7 @@ class Service:
             if outcome is api.CommandOutcome.REFUSED:
                 self._record(command, outcome, f"flatten: {cause}")
                 return
-            engine.entry_stop_row(True, f"operator command {cid}")
+            engine.entry_stop_row(True, CLOSING_HOLD + cid)
             self._step(command, api.StopStep.CLOSING_POSITIONS)
         engine.cancel_entries()
         self._closing = (command, started)

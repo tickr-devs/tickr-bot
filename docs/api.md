@@ -465,7 +465,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/broker` | `200` `broker-v1`: the broker keys per environment as clients may see them (see "Broker keys and live trading"); `503 unavailable` when the file is missing or invalid. |
 | GET | `/broker-accounts` | `200` `broker-accounts-v1`: the broker key's accounts and whether one may be chosen now (see "Broker account"); `503 unavailable` when the file is missing or invalid. |
 | GET | `/quotes` | `200` `quotes-response-v1`: the newest valid quote of every symbol on the bot's quote stream (Massive) (`quotes-v1`, see "GET /quotes" below); `503` `unavailable` while the bot has written no quotes file or it is invalid. |
-| GET | `/settings` | `200` `settings-v1`: risk limits, session times, active strategy and observers from `config/bot.toml`, as the API process loaded them at its start (read-only; change the file and restart). `broker_read_max_age_seconds` is the age of `status.freshness.last_broker_read_at` past which entries are blocked; `broker_read_warn_seconds` (always below it) is where clients start showing a warning. `live_quote_max_age_seconds` is how long after the stream's last delivery (`/quotes` `stream_received_at`) clients still show its quotes as live prices, and `quotes_poll_seconds` how often they read `/quotes`; both `null` from an older API, and then nothing is live. `command_max_age_seconds` is the age past which the bot refuses a command as expired: the apps keep a lost send's `Idempotency-Key` at most this long (`null` from an older API, and then they keep none). `risk.max_weekly_loss_usd` and `risk.stop_out_streak_limit` are the loss locks (0 = off; `null` from an older API). `decider` / `decider_cause`: see Decider below. |
+| GET | `/settings` | `200` `settings-v1`: risk limits, session times, active strategy and observers from `config/bot.toml`, as the API process loaded them at its start (read-only; change the file and restart). `broker_read_max_age_seconds` is the age of `status.freshness.last_broker_read_at` past which entries are blocked; `broker_read_warn_seconds` (always below it) is where clients start showing a warning. `live_quote_max_age_seconds` is how long after the stream's last delivery (`/quotes` `stream_received_at`) clients still show its quotes as live prices, and `quotes_poll_seconds` how often they read `/quotes`; both `null` from an older API, and then nothing is live. `command_max_age_seconds` is the age past which the bot refuses a command as expired (`entry-stop` on and `stop-bot` never expire, see Commands): the apps keep a lost send's `Idempotency-Key` at most this long, for those two as well, because a second copy only asks for the same hold again (`null` from an older API, and then they keep none). `risk.max_weekly_loss_usd` and `risk.stop_out_streak_limit` are the loss locks (0 = off; `null` from an older API). `decider` / `decider_cause`: see Decider below. |
 | GET | `/config` | `200` `config-v1`: the configuration file the API was started with, as it is on disk now, read-only. Every `[section]` in file order, each key with its value as written (TOML text) and the comment above it. `valid`/`error`: whether the file loads now, as the next start would. `changed_since_start`: the file differs from the one this API loaded (running processes keep the old values until restarted). The file holds credential variable names only, never values. `503 unavailable` when the API was started without a file path (the demo) or the file is unreadable. |
 | GET | `/settings/schema` | `200` `settings-schema-v1`: every owner setting of the settings schema with its kind, unit, bounds, step, group, words in English and Spanish, when a change applies, the direction that needs Face ID and whether it needs retraining, plus the rules across settings (read-only; see Owner settings below). `503 unavailable` when `[api] settings_schema_file` cannot be read. |
 | GET | `/settings/values` | `200` `settings-values-v1`: each schema setting's value in its owner's file as it is on disk now (TOML text), with each file's SHA-256. `503 unavailable` without a config file path (the demo) or when a file cannot be read. |
@@ -2542,11 +2542,13 @@ of the active strategy that day is `WATCH`).
 `202` means queued, not executed. The command's result appears later in
 `status.recent_commands` (matched by `command_id`) with `outcome` `done` or `refused` and a cause.
 `warning` is non-null when the bot does not look alive at the time of the request (the command
-is still queued; the bot refuses it if it reads it later than `[api] command_max_age_seconds`).
+is still queued; except for the two below, the bot refuses it if it reads it later than
+`[api] command_max_age_seconds`).
 Two commands only hold trading back and never expire (`contract.HELD_KINDS`): `entry-stop` on
 and `stop-bot`. Sent while the bot is down or restarting, they take effect when it next reads its
 inbox (the warning says so). A late `stop-bot` is refused as expired when a trade is open by then:
-its mode was chosen for the positions of its own time. `entry-stop` off, and everything else, is
+its mode was chosen for the positions of its own time. A late `entry-stop` on is refused as
+superseded when an expired `off` requested after it waits in the same inbox. `entry-stop` off, and everything else, is
 never executed late.
 The server never relies on anything the client checked (Face ID on the phone is client-side
 only): the remote port needs the paired token for every request, and the bot applies its own
@@ -2623,14 +2625,15 @@ preconditions to every command.
   nothing: the stop is obeyed at once.
   - `{"mode": "close_and_stop"}`: in one journal write the bot asks every open trade to exit
     through the flatten path (exit cause `operator-flatten`; the engine records each closing
-    order before its one send and never resends it), turns entry-stop on (cause `operator
-    command <id>`, so no new trade opens while closing; it stays on after the stop, like the
-    emergency's) and journals the step `closing_positions`; then it cancels working entries.
+    order before its one send and never resends it), turns entry-stop on (cause `close-and-stop
+    <id>`, so no new trade opens while closing) and journals the step `closing_positions`; then it cancels working entries.
     Refused with nothing changed when that flatten is refused (cause `flatten: <the flatten's
     cause>`). It runs in the bot, pass after pass, whatever the app does (closing the app or
     losing the connection changes nothing). Once no own trade is open: `positions_closed`,
     then the stop exactly as without a mode (marker, command `done` with cause `null`,
-    `stopping`, drain, `stopped`). It ends `refused`, the bot running on with entry-stop on,
+    `stopping`, drain, `stopped`), and its own entry-stop ends in the same write: after Start
+    the bot may enter again. An entry-stop the operator set, before or while it closes, stays, and
+    so does every other block. It ends `refused`, the bot running on with entry-stop on,
     as soon as a trade it began with holds an operator fence on itself or one of its orders,
     the engine's point of no further close without the operator. The cause says, one
     `; `-joined part per kind of fence, what is then true at the broker: `exit-refused`
@@ -2738,7 +2741,9 @@ API process, and nothing talks to the broker.
   `[api] start_bot_timeout_seconds`), the marker stays removed and the cause says so: the next
   scheduled start runs. A marker that cannot be removed is `503` with that cause, and nothing
   runs. Removing it is written to the API log with the time. A `stop-bot` still waiting in the
-  inbox is withdrawn with it, or the started bot would obey it; a waiting `entry-stop` on stays:
+  inbox is withdrawn first (`tickr clear-stop` does the same), or the started bot would obey it;
+  the bot records it in `recent_commands` as `refused` once it runs. If it cannot be withdrawn, the
+  marker stays too; a waiting `entry-stop` on stays:
   Start never resumes entries.
 - Starts run one at a time across both listeners, under their own lock, so a slow start
   command never holds back a queued command such as emergency or flatten.
@@ -2874,7 +2879,11 @@ strategy.
   journals it in one transaction, acts if it is a command, then calls `contract.retire_command`
   (moves the file to `<commands_dir>/processed/`). If the bot crashes between journal and retire,
   the file is read again: a `command_id` already in the journal is retired without acting.
-  Commands older than `[api] command_max_age_seconds` are refused, never executed late.
+  Commands older than `[api] command_max_age_seconds` are refused, never executed late, except
+  those of `contract.HELD_KINDS` (`entry-stop` on, `stop-bot`; see "Commands" above), returned
+  with `late` set. A refusal that carries its command (a superseded `entry-stop` on, a withdrawn
+  `stop-bot`) is recorded as that command's outcome, `refused` with the cause. Withdrawn commands
+  wait in `<commands_dir>/withdrawn/` until the bot reads and retires them.
 - Emergency steps are journaled one by one (`command-step`, keyed by `command_id`) and the
   command record comes last, so a command read again after a crash finishes only its missing
   steps.
