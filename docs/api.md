@@ -1559,8 +1559,9 @@ name, `tests/test_config.py`.)
   that no app can change (`config.config_digests`), not a secret. A setting changed from an app
   leaves the record valid; a release that changes another value voids it. A config edited after the API started shows in GET
   /config `changed_since_start`; restart the API to see its digest here.
-- `gate`: `trading_gate()` of the loaded environment, `{open, cause, code, params}` as
-  `status.trading_gate` (codes under "Reason codes").
+- `gate`: `trading_gate()` of the loaded environment for a bot started now (the committed broker key
+  stands for the one it would run; GET /broker says what the running bot uses),
+  `{open, cause, code, params}` as `status.trading_gate` (codes under "Reason codes").
 - `environments[]`, in config order: `name`, `loaded`, `trading_enabled`,
   `requires_owner_authorization`; `keys_present`: the app key, app secret and account
   variables are all set. The API process holds none of them, so it is what today's preflight

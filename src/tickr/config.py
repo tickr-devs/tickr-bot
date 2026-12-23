@@ -1840,7 +1840,8 @@ def environ_without(names: frozenset[str]) -> dict[str, str]:
     return env
 
 
-def trading_gate(config: Config, *, protective: bool = False) -> GateResult:
+def trading_gate(config: Config, *, protective: bool = False,
+                 started_now: bool = False) -> GateResult:
     """The single decision whether this process may send trading requests. The broker adapter
     checks it before every send (place, cancel, stop replace).
 
@@ -1848,16 +1849,19 @@ def trading_gate(config: Config, *, protective: bool = False) -> GateResult:
     cancel). The broker key state can close the gate during a session, and a position the bot
     holds then still needs its stop and its exit, so such a send needs only the key this process
     was started with, not taken out by the owner (`_protective_key`). Everything else that
-    closes the gate closes it for these sends too."""
+    closes the gate closes it for these sends too.
+
+    `started_now`: the answer for a bot started now, asked by a process that runs no broker key
+    (the API, for GET /readiness): the committed key stands for the one it would run. Never
+    asked before a send."""
     env = config.environment
     if not env.trading_enabled:
         return GateResult(False, f"trading is disabled for environment {config.environment_name!r}")
     key: dict[str, object] | None = None
     if env.credential_state_file:
-        read = credential_state(config, env)
+        read = (committed_key if started_now else credential_state)(config, env)
         if isinstance(read, CredentialState):
-            key = {"owner": read.owner, "account_digest": read.account_digest,
-                   "generation": read.generation}
+            key = read.bound
         else:
             running = _protective_key(config, env) if protective else None
             if running is None:
@@ -1884,7 +1888,13 @@ class CredentialState:
     generation: int
     account_digest: str
     key_last4: str  # what may be shown of the key
-    account_label: str  # the broker's name for the account
+    account_label: str  # the account's number, masked
+
+    @property
+    def bound(self) -> dict[str, object]:
+        """What an owner authorization must say of this key (AUTHORIZATION_KEY_FIELDS)."""
+        return {"owner": self.owner, "account_digest": self.account_digest,
+                "generation": self.generation}
 
 
 def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState | GateResult:

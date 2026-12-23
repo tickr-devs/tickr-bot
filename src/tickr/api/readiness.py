@@ -2,9 +2,9 @@
 
 Every `[environments.<name>]` section is evaluated as if it were loaded, without switching to
 it: `trading_gate()` itself runs on a copy of the loaded config whose `[run] environment` names
-that section, so the view shows exactly what the gate would say and never re-implements it. The
-authorization record is shown field by field next to the gate's own authorization check; its
-`statement` is never served.
+that section, so the view shows exactly what the gate would say to a bot started now (the API
+itself runs no broker key) and never re-implements it. The authorization record is
+shown field by field next to the gate's own authorization check; its `statement` is never served.
 
 The checklist only informs. Which environments it is about comes from the config alone: those
 with `requires_owner_authorization`. Code never names an environment (CLAUDE.md rule 5). The
@@ -38,8 +38,8 @@ from tickr.config import (
     EnvironmentConfig,
     GateResult,
     _authorization_valid,
+    committed_key,
     config_digests,
-    credential_state,
     trading_gate,
 )
 from tickr.runtime import watchdog
@@ -91,7 +91,8 @@ def readiness_document(settings: ReadinessSettings, served_at: datetime,
     return api.ReadinessV1(
         served_at=served_at, environment=cfg.environment_name,
         config_digest=config_digests(cfg).fixed,
-        gate=_gate(trading_gate(cfg)), environments=environments, checklist=tuple(checklist))
+        gate=_gate(trading_gate(cfg, started_now=True)), environments=environments,
+        checklist=tuple(checklist))
 
 
 def _as_loaded(cfg: Config, name: str) -> Config:
@@ -127,7 +128,7 @@ def _environment(cfg: Config, name: str, environ: Mapping[str, str],
         name=name, loaded=name == cfg.environment_name, trading_enabled=env.trading_enabled,
         requires_owner_authorization=env.requires_owner_authorization,
         keys_present=recorded.get(name) if held is None else held,
-        gate=_gate(trading_gate(as_loaded)),
+        gate=_gate(trading_gate(as_loaded, started_now=True)),
         authorization=(_authorization(as_loaded, env) if env.requires_owner_authorization
                        else None))
 
@@ -140,8 +141,9 @@ def _authorization(cfg: Config, env: EnvironmentConfig) -> api.AuthorizationReco
     """The gate's own check, plus what the file says (never its statement)."""
     # Bound to the committed broker key when keys come from the site: the same state the gate
     # reads; a state that closes the gate is the cause shown.
-    state = credential_state(cfg, env) if env.credential_state_file else None
-    check = state if isinstance(state, GateResult) else _authorization_valid(cfg, env, state)
+    state = committed_key(cfg, env) if env.credential_state_file else None
+    check = state if isinstance(state, GateResult) else _authorization_valid(
+        cfg, env, None if state is None else state.bound)
     path = cfg.root / env.authorization_file if env.authorization_file else None
     present = path is not None and path.is_file()
     record: dict[str, object] = {}

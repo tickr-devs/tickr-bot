@@ -49,8 +49,7 @@ class Draft:
 
     def text(self) -> str:
         values = {"environment": self.environment, "revision": self.revision,
-                  "owner": self.key.owner, "account_digest": self.key.account_digest,
-                  "generation": self.key.generation, "config_digest": self.config_digest,
+                  **self.key.bound, "config_digest": self.config_digest,
                   "approved_on": self.approved_on, "statement": STATEMENT}
         assert set(values) == AUTHORIZATION_FIELDS | AUTHORIZATION_KEY_FIELDS
         return "".join(f"{name} = {json.dumps(value)}\n" for name, value in values.items())

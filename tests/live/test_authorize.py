@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tickr import cli, config
+from tickr.api.readiness import ReadinessSettings, readiness_document
 from tickr.live import authorize
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,7 +51,7 @@ def repo(tmp_path, monkeypatch):
 def commit(cfg: config.Config, **changes: object) -> None:
     record = {"format": config.CREDENTIAL_STATE_FORMAT, "environment": cfg.environment_name,
               "owner": "1", "generation": 3, "issued": 3, "account_digest": "ab" * 32,
-              "key_last4": "7Q2F", "account_label": "Margin", "pending": None,
+              "key_last4": "7Q2F", "account_label": "••••4821", "pending": None,
               "changing_since": None, **changes}
     Path(cfg.environment.credential_state_file).write_text(json.dumps(record), "utf-8")
 
@@ -115,7 +116,7 @@ def test_the_command_shows_what_is_approved(repo, monkeypatch, capsys):
     cli.main(["--config", str(repo.root / "config" / "bot.toml"), "authorize-environment",
               repo.environment_name])
     shown = capsys.readouterr().out
-    assert "broker key: ••••7Q2F (generation 3) of the account Margin\n" in shown
+    assert "broker key: ••••7Q2F (generation 3) of the account ••••4821\n" in shown
     assert "owner of the key: Tickr account 1\n" in shown
     assert f"most lost in a day: {repo.risk.max_daily_loss_usd} USD" in shown
 
@@ -149,3 +150,23 @@ def test_a_key_state_that_cannot_say_which_key_it_is_is_malformed(repo, field):
     for value in (None, "", 7):
         commit(repo, **{field: value})
         assert config.trading_gate(repo).cause == "broker credential state is malformed"
+
+
+def test_the_readiness_view_says_of_the_record_what_the_gate_of_a_bot_started_now_would(
+        repo, monkeypatch):
+    monkeypatch.delenv(repo.environment.generation_variable)  # the API runs no broker key
+    name = repo.environment_name
+
+    def shown():
+        document = readiness_document(ReadinessSettings.from_config(repo), NOW, lambda _: 0, {})
+        found = next(e for e in document.environments if e.name == name)
+        assert found.gate == document.gate
+        return found.gate.open, found.authorization.valid
+
+    assert shown() == (False, False)
+    authorize.write(authorize.draft(repo, name, NOW))
+    assert shown() == (True, True)
+    commit(repo, generation=4, issued=4)
+    assert shown() == (False, False)
+    # A process that sends orders is still asked for the key it runs.
+    assert config.trading_gate(repo).cause.endswith("is not set")
