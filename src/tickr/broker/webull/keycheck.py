@@ -7,7 +7,8 @@ again and the attempt's own deadline ends the waiting. Only the broker's refusal
 turned invalid, ends it sooner. `begin` is asked once and says so when it got no answer: the owner
 is still looking at the page and can press again.
 
-The token stays in memory. Not wired: no process builds this.
+The token stays in memory here and goes to the sealed store with the key. Not wired: no process
+builds this.
 """
 
 from __future__ import annotations
@@ -90,6 +91,9 @@ class WebullKeyCheck:
 
     def accounts(self) -> Sequence[BrokerAccount]:
         return self._accounts or ()
+
+    def token(self) -> str | None:
+        return None if self._token is None else self._token.value
 
     def _take(self, token: Token) -> None:
         if token.status not in TOKEN_ENDED | {TOKEN_NORMAL, TOKEN_WAITS}:

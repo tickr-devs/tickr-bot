@@ -169,7 +169,7 @@ def test_selection_refused_when_the_active_generation_changed():
 
 def test_the_validator_has_no_order_operation():
     names = {n for n in dir(Validator) if not n.startswith("_")}
-    assert names == {"begin", "poll", "accounts"}
+    assert names == {"begin", "poll", "accounts", "token"}
 
 
 class Broken(FakeValidator):

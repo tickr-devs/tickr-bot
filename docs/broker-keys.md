@@ -25,7 +25,8 @@ environment, and today's keys come from the bot's env file.
 4. The worker checks the grant itself (`api/brokergrant.py`), spends it, opens the envelope and
    starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders
    (`broker/webull/keycheck.py`). The broker's silence is no verdict: it is asked again until the
-   attempt's time is up. The token the owner approves meanwhile stays in memory.
+   attempt's time is up. The token the owner approves meanwhile stays in memory
+   until step 6 and is stored with the key, so the bot starts with it and the owner approves once.
 5. The owner picks the account by a one-use handle, with a grant for that.
 6. The worker writes the change as pending, which closes entries, stores the key under a new
    generation and names it in the key state (`broker/keyworker.py`). The old key stays in the
@@ -67,7 +68,9 @@ key at the broker.
 ## The stored keys
 
 `broker/keystore.py` keeps one file per generation in a folder on the data disk that only the
-worker's account can enter. Each file is sealed with AES-256-GCM for its environment and
+worker's account can enter. A file holds the key pair,
+its account id and the approved access token (null where the broker checks none). Each file is
+sealed with AES-256-GCM for its environment and
 generation, so a file moved to another name does not open. The data key comes from the server's
 secret store into memory and is never on that disk, so a disk or a snapshot of it alone gives no
 key. A file is written once. Older files are deleted only after the key to keep has

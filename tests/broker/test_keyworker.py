@@ -79,16 +79,19 @@ class Check:
     def accounts(self) -> list[BrokerAccount]:
         return [BrokerAccount("ACC-0001-4821", "5XA14821", "Margin", True)]
 
+    def token(self) -> str:
+        return "TOKEN-1"
+
 
 class Store:
     def __init__(self) -> None:
-        self.kept: dict[int, tuple[str, str]] = {}
+        self.kept: dict[int, tuple[str, str, str | None]] = {}
         self.fails = False
 
-    def put(self, generation, candidate, account_id) -> None:
+    def put(self, generation, candidate, account_id, token) -> None:
         if self.fails:
             raise OSError(f"could not write {candidate.app_secret}")
-        self.kept[generation] = (candidate.app_key, account_id)
+        self.kept[generation] = (candidate.app_key, account_id, token)
 
     def keep_only(self, generation) -> None:
         if self.fails:
@@ -146,7 +149,7 @@ def _select(worker, desk, view, generation=None):
 
 def test_a_first_key_is_stored_then_committed_and_waits_for_the_bot(worker, desk, state, store):
     assert _select(worker, desk, _offered(worker, desk)) == 1
-    assert store.kept == {1: (PAIR["app_key"], "ACC-0001-4821")}
+    assert store.kept == {1: (PAIR["app_key"], "ACC-0001-4821", "TOKEN-1")}
     record = state.read()
     assert (record.owner, record.generation, record.pending) == ("1", 1, "connect")
 

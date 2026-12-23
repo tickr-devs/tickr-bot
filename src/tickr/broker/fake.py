@@ -311,10 +311,12 @@ class FakeBroker:
 @dataclass
 class FakeValidator:
     """A scripted read-only key check for enrollment tests: `states` are the token answers of
-    begin() and then each poll(), the last one repeating; `found` is the account list."""
+    begin() and then each poll(), the last one repeating; `found` is the account list and
+    `approved` the access token."""
 
     states: list[TokenState]
     found: list[BrokerAccount] = field(default_factory=list)
+    approved: str | None = None
     calls: int = 0
 
     def begin(self) -> TokenState:
@@ -325,6 +327,9 @@ class FakeValidator:
 
     def accounts(self) -> Sequence[BrokerAccount]:
         return list(self.found)
+
+    def token(self) -> str | None:
+        return self.approved
 
     def _next(self) -> TokenState:
         state = self.states[min(self.calls, len(self.states) - 1)]

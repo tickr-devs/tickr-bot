@@ -56,11 +56,13 @@ def test_a_key_waits_for_the_owner_then_offers_its_accounts():
     assert (margin.account_id, margin.number, margin.label, margin.tradable) \
         == ("ID-1", "5XA14821", "Margin", True)
     assert (crypto.label, crypto.tradable) == ("CRYPTO", False)
+    assert check.token() == "T-1"
 
 
 def test_without_token_checking_the_accounts_come_at_once():
     session = Session(needed=[False], listed=[ACCOUNTS])
-    assert WebullKeyCheck(session).begin() is TokenState.APPROVED
+    check = WebullKeyCheck(session)
+    assert check.begin() is TokenState.APPROVED and check.token() is None
     assert session.asked == ["needed", "listed"] and session.used == []
 
 
