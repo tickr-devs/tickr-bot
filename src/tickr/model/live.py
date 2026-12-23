@@ -237,6 +237,13 @@ class LiveFeatures:
                  inputs: TrainingInputs | None, tick_dir: Path,
                  clock: Callable[[], int] = time.time_ns,
                  histories: Histories | None = None) -> None:
+        if histories is not None:
+            if inputs is not None:  # their rows are cut at a close's first instant, its ticks later
+                raise ModelRefused("histories_with_folders", "the training folders have no "
+                                   "histories fetched beside the closes")
+            if cfg.model.follow_ahead_rank < context.code.w.TOPN:
+                raise ModelRefused("follow_ahead_rank", f"{cfg.model.follow_ahead_rank} < "
+                                   f"{context.code.w.TOPN}")
         day = context.day
         self.context = context
         self.day, self.state, self.types = day, state, types
@@ -262,8 +269,6 @@ class LiveFeatures:
         self.histories = histories
         self.ahead = cfg.model.follow_ahead_rank
         self.patience = float(cfg.model.backfill_wait_seconds)
-        if histories is not None and self.ahead < context.code.w.TOPN:
-            raise ModelRefused("follow_ahead_rank", f"{self.ahead} < {context.code.w.TOPN}")
         self.lost: str | None = None  # why the tick state is gone (every later close refuses)
 
     @property
@@ -322,13 +327,15 @@ class LiveFeatures:
             fresh = self._track((*cohort, *later))
             ahead = self._track(self.table.near(self.ahead))
             waiting = [s for s in (*cohort, *later) if self.symbols[s].entered is None]
-            self.histories.ask(fresh, now=True)
+            self.histories.need = frozenset(waiting)
+            self.histories.ask(fresh)
             self.histories.ask(ahead)
             self.histories.wait(waiting, fresh, self.patience)
             received = max(received, self.clock() // NS_PER_MICROSECOND * NS_PER_MICROSECOND)
         seconds["histories"] = time.perf_counter() - t0
 
         t0 = time.perf_counter()
+        ended = {} if self.histories is None else self.histories.ended()
         snap = self.store.snapshot(received)  # what had arrived by the cutoff, frozen
         self.snapshot = snap
         if self.histories is None:  # subscribed after the cutoff: nothing of them is proven at it
@@ -341,7 +348,9 @@ class LiveFeatures:
         if self.histories is None:
             self._backfill(snap)
         else:
-            self.histories.ask(self._curable(snap), now=True)
+            self.histories.drop(entering)
+            self.histories.ask([s for s in self._curable(snap)
+                                if not self.histories.unread(s, ended, received)])
         seconds["backfill"] = time.perf_counter() - t0
 
         t0 = time.perf_counter()

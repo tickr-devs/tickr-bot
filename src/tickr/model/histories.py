@@ -5,11 +5,13 @@ hand-over from that history to the stream is proven only when the history reache
 stream row of each kind (`tickr.model.ticks`, Coverage). So a history is asked for only once both
 rows are there: an earlier one would have to be fetched again.
 
-`Histories` runs `[model] backfill_workers` fetches at a time in threads of their own. What a
-close needs now goes before what is only followed ahead. A close waits for the symbols of its
-minute (`wait`, at most `[model] backfill_wait_seconds`) and then decides from the snapshot, as
-always: nothing here says that a symbol is complete. A fetch is sent once; when it failed, or a
-later drop left a hole, the next close asks for the symbol again (`ask`)."""
+`Histories` runs `[model] backfill_workers` fetches at a time in threads of their own. What the
+latest close needs (`need`) goes before what is only followed ahead. A close waits for the symbols
+of its minute (`wait`, at most `[model] backfill_wait_seconds`) and then decides from the snapshot,
+as always: nothing here says that a symbol is complete. A fetch is sent once; when it failed, or a
+later drop left a hole, the next close asks for the symbol again (`ask`), but not while the
+snapshot it judges by could not hold the fetch yet (`unread`): rows fetched a second time could
+come after their minutes were converted."""
 
 from __future__ import annotations
 
@@ -23,41 +25,63 @@ from typing import Any
 from tickr.model.errors import ModelRefused
 from tickr.model.ticks import Window
 
-STEP_SECONDS = 0.05  # how often a waiting close looks for first stream rows
-
 log = logging.getLogger(__name__)
 
 
 class Histories:
     """See the module docstring. `fetch(symbol)`: its day so far into the store
     (`TickBackfill.initial`). `seen(symbol)`: whether a stream row of each kind arrived since its
-    latest subscription (`TickStore.seen`). `clock`: the closes' clock (ns), which may run behind
-    the wall clock the pages are stamped with: a history counts once it has passed the last."""
+    latest subscription (`TickStore.seen`). `look_seconds`: how often a waiting close looks for
+    first stream rows. `clock`: the closes' clock (ns), which may run behind the wall clock the
+    pages are stamped with: a history counts once it has passed the last."""
 
     def __init__(self, fetch: Callable[[str], Mapping[str, Window]], seen: Callable[[str], bool],
-                 workers: int, clock: Callable[[], int] = time.time_ns) -> None:
+                 workers: int, look_seconds: float,
+                 clock: Callable[[], int] = time.time_ns) -> None:
         self.clock = clock
         self.fetch, self.seen, self.workers = fetch, seen, workers
+        self.look_seconds = look_seconds
+        self.need: frozenset[str] = frozenset()  # the symbols of the latest close's rows
         self.failed: dict[str, str] = {}  # symbol -> the cause its latest fetch failed with
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="model-history")
         self._cond = threading.Condition()
-        self._asked: dict[str, bool] = {}  # not sent yet, in the order asked -> needed now
+        self._asked: dict[str, None] = {}  # not sent yet, in the order asked
         self._running: set[str] = set()
-        self._ended: dict[str, int] = {}  # symbol -> receipt ns of its latest fetch's last page
+        # symbol -> receipt ns of its latest fetch's last page; none when that fetch failed
+        self._ended: dict[str, int] = {}
 
-    def ask(self, symbols: Iterable[str], now: bool = False) -> None:
-        """Fetch each symbol once its first stream rows are there; `now`: before the others."""
+    def ask(self, symbols: Iterable[str]) -> None:
+        """Fetch each symbol once its first stream rows are there."""
         with self._cond:
             for s in symbols:
                 if s not in self._running:
-                    self._asked[s] = now or self._asked.get(s, False)
+                    self._asked[s] = None
         self.step()
+
+    def drop(self, symbols: Iterable[str]) -> None:
+        """Ask no longer for symbols that need no history any more."""
+        with self._cond:
+            for s in symbols:
+                self._asked.pop(s, None)
+
+    def ended(self) -> dict[str, int]:
+        """The fetches that are in the store: take it BEFORE a snapshot, for `unread`."""
+        with self._cond:
+            return dict(self._ended)
+
+    def unread(self, symbol: str, ended: Mapping[str, int], cutoff_ns: int) -> bool:
+        """Whether a fetch of `symbol` runs or succeeded that a snapshot of `cutoff_ns`, taken
+        after `ended`, may not hold: a later one does."""
+        with self._cond:
+            last = self._ended.get(symbol)
+            return symbol in self._running or (
+                last is not None and (last > cutoff_ns or ended.get(symbol) != last))
 
     def step(self) -> None:
         """Send what can be sent: called again and again, for first rows come at any time."""
         send = []
         with self._cond:
-            for s in sorted(self._asked, key=lambda s: not self._asked[s]):
+            for s in sorted(self._asked, key=lambda s: s not in self.need):
                 if len(self._running) >= self.workers:
                     break
                 if self.seen(s):
@@ -81,6 +105,7 @@ class Histories:
                 self._ended[symbol] = max(w.recv_ns for w in done.result().values())
             else:
                 self.failed[symbol] = cause
+                self._ended.pop(symbol, None)
             self._cond.notify_all()
         self.step()
 
@@ -102,4 +127,4 @@ class Histories:
                 left = end - time.monotonic()
                 if left <= 0 or not open_ones():
                     return
-                self._cond.wait(min(left, STEP_SECONDS))
+                self._cond.wait(min(left, self.look_seconds))

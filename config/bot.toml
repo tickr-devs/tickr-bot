@@ -1181,6 +1181,10 @@ backfill_workers = 8
 # seconds, at least 0. More = more minutes with every row, but later scores; a chosen number, not measured on a live day;
 # read by config.load and tickr.model.live.
 backfill_wait_seconds = 5
+# How often a close that waits for those histories looks whether a new symbol's first stream rows have come, so that its
+# history can be sent, in seconds, above 0. More = a history sent later within the wait; less = more idle wakes; a chosen
+# number, not measured; read by config.load and tickr.model.serve.
+backfill_look_seconds = 0.05
 # How often the model's process, while it waits for a minute to end, sends the history requests of symbols whose first
 # stream rows have come, in seconds, above 0. More = a new symbol's history arrives later; less = more idle wakes; a
 # chosen number, not measured; read by config.load and tickr.model.serve.
