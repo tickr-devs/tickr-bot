@@ -2611,8 +2611,8 @@ class Handler(BaseHTTPRequestHandler):
         token: a signed-in device's live refresh token buys a new pair, 200 session-v1; the
         presented token is retired in the same write. A retired token presented again signs the
         device out (a copy may exist) and raises `device-session`. Every refusal is a 401 counted
-        against the POST /pair budget; an address over it is refused 429 unless it presents a
-        device's current refresh token. Neither token is ever logged or echoed."""
+        against the POST /pair budget; an address over it is refused 429 unless the token names a
+        sign-in here. Neither token is ever logged or echoed."""
         body = self._read_json_body()
         if body is None:
             return
@@ -2630,8 +2630,10 @@ class Handler(BaseHTTPRequestHandler):
                     issued, step_up_key = self._refresh_locked(body["refresh_token"])
                 finally:  # every 401 here is a refresh token that failed; a 503 tested none
                     self._settle(PAIR_ROUTE_KIND, self._last_error == "unauthorized")
-            elif self._refresh_token_live(body["refresh_token"]):
-                refused = None  # a signed-in device is served from a blocked address too
+            elif self._names_sign_in(body["refresh_token"]):
+                # A sign-in's token is no guess (its family is random): it gets the same answer from
+                # a blocked address, so a used one signs the device out there too.
+                refused = None
                 issued, step_up_key = self._refresh_locked(body["refresh_token"])
         if refused is not None:
             self._refuse(PAIR_ROUTE_KIND, refused)
@@ -2639,22 +2641,14 @@ class Handler(BaseHTTPRequestHandler):
         if issued is not None:
             self._json(200, self._session_answer(issued, step_up_key))
 
-    def _refresh_token_live(self, presented: str) -> bool:
-        """Whether `presented` is a device's current refresh token; False when the device list
-        cannot be read. A token that names a sign-in without being current signs nothing out from a
-        blocked address, but is a line in the log: a copy of a used token may exist. The caller
-        holds the pairing locks."""
+    def _names_sign_in(self, presented: str) -> bool:
+        """Whether the refresh token `presented` names a sign-in of the device list; False when
+        the list cannot be read. The caller holds the pairing locks."""
         try:
-            holder = sessions.refresh_holder(load_devices(self.server.settings), presented)
-        except (OSError, devices.DeviceFileError):
+            sessions.signed_in(load_devices(self.server.settings), presented)
+        except (OSError, devices.DeviceFileError, sessions.RefreshRefused):
             return False
-        if holder is None:
-            return False
-        name, current = holder
-        if not current:
-            sys.stderr.write(f"api: a refresh token of device {name!r} that is not its current one "
-                             "came from a blocked address; refused, the device stays signed in\n")
-        return current
+        return True
 
     def _refresh_locked(self, presented: str) -> tuple[sessions.Issued | None, bool]:
         """`_refresh` under the pairing locks: the new pair and whether the device keeps a

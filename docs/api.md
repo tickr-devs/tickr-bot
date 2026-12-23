@@ -153,8 +153,9 @@ again means a copy of it exists: the device is signed out (removed from the list
 `device-session` alert is raised. So is a refresh after the refresh token or the sign-in expired.
 A refresh token that belongs to no signed-in device (malformed, or of a sign-in already ended)
 is refused without an alert: it signs nothing out. Every `401` here counts against the pair
-budget; `400` for any other body. If the app sends a
-refresh and never sees the answer (a dropped connection), its refresh token may already be retired:
+budget. An address over that budget gets `429` for such a token, and the answers above for one that
+names a signed-in device, the sign-out of a used token included; `400` for any other body. If the
+app sends a refresh and never sees the answer (a dropped connection), its refresh token may already be retired:
 the app does not resend it, and asks the owner to sign in again (no grace period for a lost answer,
 so a stolen token gets no second use either).
 
@@ -272,9 +273,10 @@ refused refresh token) against the stricter pair budget, `remote_pair_failures` 
 credential and counts nothing. An address over a budget gets `429 auth_rate_limited` with
 `Retry-After` (seconds until its oldest counted failure leaves the window). A pairing code or grant
 is not looked at then, so neither the answer nor its timing says anything about it. A device's own
-token still is: a request with a paired device's bearer token, a live site cookie or a device's
-current refresh token is served from a blocked address, because a mobile carrier puts many phones
-behind one address and a stranger's failures must not lock the owner's device out. These are
+token still is: a request with a paired device's bearer token, a live site cookie or a refresh token
+that names a signed-in device is answered from a blocked address as from any other (a used refresh
+token signs the device out), because a mobile carrier puts many phones behind one address and a
+stranger's failures must not lock the owner's device out. These are
 random secrets (`remote_token_bytes`) that no number of guesses finds; a wrong one gets the `429`.
 A success resets no count, so an attacker behind the owner's address gains nothing from the
 owner's successes.
