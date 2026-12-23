@@ -193,10 +193,10 @@ def test_a_refused_login_stops_the_stream(creds):
 @pytest.mark.parametrize("mode,keys", [("symbols", ["AAPL", "MSFT"]), ("market", ["*"])])
 def test_a_drop_is_a_gap_of_every_subscribed_symbol_and_the_next_login_resubscribes(
         creds, monkeypatch, mode, keys):
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: False)
     first = FakeSocket([[AUTH], [trade()]], drop=True)
     second = FakeSocket([[AUTH], [trade(q=101)]])
     stream, stop, store, made = make_stream([first, second], with_mode(mode))
+    monkeypatch.setattr(stop, "wait", lambda t=None: False)
     stream.add("AAPL")
     stream.add("MSFT")
     stream.run(stop)
@@ -606,11 +606,11 @@ def test_a_reset_after_new_york_midnight_is_a_gap_repaired_from_midnight(creds):
 
 def test_a_reconnect_acknowledgment_does_not_prove_the_gap_was_delivered(creds, monkeypatch):
     """A subscription send or an ACK alone does not establish delivery."""
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: False)
     ack = {"ev": "status", "status": "success", "message": "subscribed to: T.AAPL"}
     first = FakeSocket([[AUTH], [ack], [trade(q=1), quote(q=1)]], drop=True)
     second = FakeSocket([[AUTH], [ack]])
     stream, stop, store, _ = make_stream([first, second])
+    monkeypatch.setattr(stop, "wait", lambda t=None: False)
     stream.add("AAPL")
     stream.run(stop)
     up = store.gaps["AAPL"][0].up_ns

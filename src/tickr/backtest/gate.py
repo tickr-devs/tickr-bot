@@ -39,6 +39,7 @@ class GainerGate:
         self.inner = inner
         self.name = inner.name
         self.version = inner.version
+        self.series_needs = getattr(inner, "series_needs", None)
         self._pool = frozenset(pool_days)
         self._factor = ONE + change_percent / PERCENT
         # Keyed by day only: the backtest builds one gate per symbol (backtest/run.py).
