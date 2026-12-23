@@ -84,6 +84,7 @@ class StreamInbox:
         # When the transport last came up (connect or reconnect); None before the first.
         self._connected_at: datetime | None = None
         # Symbols followed for the model alone, set by the loop: not in the apps' quotes file.
+        # A symbol is here before its first quote can come and until its last one is forgotten.
         self.unshown: frozenset[str] = frozenset()
 
     def on_quote(self, quote: Quote) -> None:
@@ -125,10 +126,11 @@ class StreamInbox:
         with self._lock:
             return self._latest.get(symbol)
 
-    def snapshot(self) -> dict[str, Quote]:
-        """A copy of the newest quote of every symbol (for the quotes file thread)."""
+    def snapshot(self) -> tuple[dict[str, Quote], frozenset[str]]:
+        """A copy of the newest quote of every symbol and, of the same moment, the symbols not to
+        show (for the quotes file thread)."""
         with self._lock:
-            return dict(self._latest)
+            return dict(self._latest), self.unshown
 
     def connected_at(self) -> datetime | None:
         """When the transport last came up: a quote received before it predates a gap in the
@@ -485,7 +487,6 @@ class MarketRuntime:
         if self.captured_quotes is not None:
             self.captured_quotes.symbols = frozenset(essential)
         shown = essential | self._candidate_symbols() | self.observer_watch
-        self.inbox.unshown = self.model_symbols - shown
         desired = shown | self.model_symbols
         removed = self.subscribed - desired
         if removed:
@@ -497,6 +498,7 @@ class MarketRuntime:
             for symbol in removed:
                 self.inbox.forget(symbol)
             self.subscribed -= removed
+        self.inbox.unshown = self.model_symbols - shown  # once the removed quotes are forgotten
         self._subscribe(desired - self.subscribed)
 
     def _sync_ticks(self) -> None:
