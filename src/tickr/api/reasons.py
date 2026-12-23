@@ -769,6 +769,7 @@ _PROSE = _shapes(
 )
 _WIRE_PARAMS = ("time", "until", "since")
 # One step of an emergency command and what it did (runtime/service.py EMERGENCY_STEPS).
+# entry-stop-on is a step of records written before the command stopped pausing entries.
 _COMMAND_STEP = re.compile(r"(?P<step>entry-stop-on|cancel-own-orders|flatten): (?P<cause>.+)")
 COMMAND_STEP = "command_step"
 _FENCE_CAUSE = re.compile(r"(?P<fence>[a-z-]+(?::\S+)?): (?P<cause>.+)")

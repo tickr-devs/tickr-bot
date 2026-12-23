@@ -871,15 +871,14 @@ def test_emergency_steps_run_in_order_and_never_leave_the_position_unprotected(t
     cmd = bot.command(api.CommandKind.EMERGENCY)
     bot.service.process_commands()
     steps = [r.body["step"] for r in bot.store.journal(service.COMMAND_STEP, cmd.command_id)]
-    assert steps == ["entry-stop-on", "cancel-own-orders", "flatten"]
-    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
+    assert steps == ["cancel-own-orders", "flatten"]
+    assert str(Fence.ENTRY_STOP) not in bot.engine.fences()
     assert broker.calls == [("cancel", "LIMIT")]  # the entry only: the stop still protects
     assert [o.order_type for o in broker.open_orders()] == ["STOP_LOSS"]
     assert bot.engine.trade(t).exit_requested == "operator-emergency"
     (rec,) = bot.service.status().recent_commands
     assert (rec.kind, rec.outcome) == (api.CommandKind.EMERGENCY, api.CommandOutcome.DONE)
-    assert rec.cause == ("entry-stop-on: done; cancel-own-orders: 1 entry cancel(s) "
-                         "requested; flatten: done")
+    assert rec.cause == "cancel-own-orders: 1 entry cancel(s) requested; flatten: done"
     for _ in range(6):  # the exit path: the stop goes only right before the closing sale
         bot.engine.step()
         for order in broker.open_orders():
@@ -902,12 +901,44 @@ def test_emergency_refused_flatten_does_not_hide_the_other_steps(tmp_path):
         bot.engine._fence_row(Fence.EXIT_REFUSED, t, "test")
     bot.command(api.CommandKind.EMERGENCY)
     bot.service.process_commands()
-    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
+    assert str(Fence.ENTRY_STOP) not in bot.engine.fences()
     assert broker.orders[entry].state.terminal
     assert not bot.engine.trade(t).exit_requested
     (rec,) = bot.service.status().recent_commands
     assert rec.outcome is api.CommandOutcome.REFUSED
     assert rec.cause.startswith("flatten: closing order refused before for " + t)
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_emergency_leaves_new_entries_as_they_were(tmp_path, paused):
+    """An entry stop set before stays; without one none is set, also with nothing open."""
+    bot = Bot(tmp_path, broker=FakeBroker())
+    if paused:
+        bot.command(api.CommandKind.ENTRY_STOP_ON)
+        bot.service.process_commands()
+    opened_before = bot.engine.fence_rows()
+    bot.command(api.CommandKind.EMERGENCY)
+    bot.service.process_commands()
+    assert (str(Fence.ENTRY_STOP) in bot.engine.fences()) is paused
+    assert bot.engine.fence_rows() == opened_before
+
+
+def test_emergency_sells_what_a_cancelled_entry_filled_late(tmp_path):
+    """The broker fills a waiting buy before the cancel lands: those shares are sold too."""
+    broker = Recorder()
+    bot = Bot(tmp_path, broker=broker)
+    t = bot.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1))
+    entry = bot.engine.orders(t)[0].client_order_id
+    broker.fill(entry, D(2), D(10))  # not read yet: our records still show a waiting buy
+    bot.command(api.CommandKind.EMERGENCY)
+    bot.service.process_commands()
+    for _ in range(8):
+        bot.engine.step()
+        for order in broker.open_orders():
+            if order.order_type == "MARKET":
+                broker.fill(order.client_order_id, order.quantity, D(10))
+    assert bot.engine.trade(t).state is TradeState.CLOSED
+    assert broker.positions() == [] and broker.open_orders() == []
 
 
 def test_emergency_after_a_crash_finishes_the_missing_steps_only(tmp_path):
@@ -926,11 +957,11 @@ def test_emergency_after_a_crash_finishes_the_missing_steps_only(tmp_path):
     bot.service._flatten_rows = real  # type: ignore[method-assign]
     bot.service.process_commands()  # the file is still in the inbox
     steps = [r.body["step"] for r in bot.store.journal(service.COMMAND_STEP, cmd.command_id)]
-    assert steps == ["entry-stop-on", "cancel-own-orders", "flatten"]
+    assert steps == ["cancel-own-orders", "flatten"]
     assert len(bot.store.journal(service.COMMAND)) == 1
     assert bot.engine.trade(t).exit_requested == "operator-emergency"
     bot.service.process_commands()
-    assert len(bot.store.journal(service.COMMAND_STEP, cmd.command_id)) == 3
+    assert len(bot.store.journal(service.COMMAND_STEP, cmd.command_id)) == 2
 
 
 # ---------------------------------------------------------------- stop-bot with closes
@@ -1031,7 +1062,7 @@ def test_interrupted_emergency_read_after_its_lifetime_is_recorded_refused(tmp_p
     (rec,) = restarted.status().recent_commands
     assert (rec.command_id, rec.outcome) == (cmd.command_id, api.CommandOutcome.REFUSED)
     assert rec.cause.startswith("expired: ")
-    assert rec.cause.endswith("; steps done: entry-stop-on, cancel-own-orders; not run: flatten")
+    assert rec.cause.endswith("; steps done: cancel-own-orders; not run: flatten")
     assert list(bot.paths.inbox.iterdir()) == []
 
 

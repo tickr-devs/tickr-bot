@@ -481,7 +481,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/commands/cancel-own-orders` | Body `{}` (every working entry) or `{"symbol": "<TICKER>"}` (only that symbol's, the apps' Cancel entry). `202` `command-accepted-v1`. |
 | POST | `/commands/flatten` | Body `{}` (everything) or `{"symbol": "<TICKER>"}` (only that position). `202` `command-accepted-v1`. |
 | POST | `/commands/stop-bot` | Body `{}`, `{"mode": "close_and_stop"}` or `{"mode": "leave_open"}` (what to do with open positions, see stop-bot below). Graceful stop that sticks. `202` `command-accepted-v1`. |
-| POST | `/commands/emergency` | Body `{}`. Entry-stop on, cancel own orders, flatten all. The apps' "Close all" button. `202` `command-accepted-v1`. |
+| POST | `/commands/emergency` | Body `{}`. Cancel own orders, flatten all; new entries go on as before. The apps' "Close all" button. `202` `command-accepted-v1`. |
 | POST | `/commands/sold-by-hand` | Body `{"symbol": "<TICKER>"}` (required). The position was sold by hand in the broker's app: the bot closes its trade from the broker's fills (see sold-by-hand below). `202` `command-accepted-v1`. |
 | POST | `/commands/choose-account` | Body `{"account": "<handle>"}` (required, a handle from `GET /broker-accounts`). Trade that broker account from the bot's next start (see "Broker account"). `202` `command-accepted-v1`. |
 | POST | `/commands/start-bot` | Body `{}`. Starts the bot job through the start request on the server (not a bot command, see "Start-bot"). `202` `bot-start-v1`; `409 conflict` while a fresh status says the bot is starting, running or stopping, or a live process holds the bot's lock; `503 unavailable` when no start command is configured, the stop marker cannot be removed, or the command fails. |
@@ -2664,11 +2664,14 @@ preconditions to every command.
   `preflight-failed`), `tickr run` refuses (exit 3) and `tickr status` says so. To trade
   again: `tickr clear-stop`, then wait for the next scheduled start, or press Start in the apps. `tickr resume` and `tickr exit`
   still work while the marker exists.
-- **emergency**: the apps' "Close all" (the positions header, backlog V4). Three steps in this
+- **emergency**: the apps' "Close all" (the positions header, backlog V4). Two steps in this
   order, each the existing handler and each journaled as a
-  `command-step` row: entry-stop on (the same fence as `/commands/entry-stop`, survives
-  restarts), cancel own orders (working entry orders only), flatten all (exit cause
-  `operator-emergency`). A step that refuses does not stop the others; the command is `done`
+  `command-step` row: cancel own orders (working entry orders only: one left working would open
+  a position right after the close; what of it filled already is sold too), flatten all (exit
+  cause `operator-emergency`). It neither pauses nor resumes entries: an entry stop set before
+  stays set, and without one the bot may buy again at once, also the same symbol.
+  `/commands/entry-stop` pauses entries, `close_and_stop` closes and stops the bot. Records
+  from before this rule also name the step `entry-stop-on`. A step that refuses does not stop the others; the command is `done`
   with a cause listing every step, or `refused` with the cause of each refused step. Cancel own
   orders never cancels a broker stop: the flatten's exit path cancels a trade's stop only right
   before it sends the closing sale for the shares no live stop still covers, and restores
