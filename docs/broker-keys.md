@@ -81,7 +81,8 @@ been opened; a removal deletes them all.
 The worker writes the committed key to `<environment>.env` in a folder in the server's memory
 (`broker/keyhandover.py`): the variables the env file would hold, the access token and the
 generation. The worker owns the folder and the bot's group may read it. The container entrypoint
-loads the file after the env file when `TICKR_KEY_FILE` names it. The API runs under the bot's
+loads the file after the env file when `TICKR_KEY_FILES` names it, and drops what the env file
+says about the variables in `TICKR_KEY_NAMES`: with no file the job starts without any key. The API runs under the bot's
 account too, so its container does not get the folder.
 
 Without the file no generation is set and the trading gate stays closed. The adapter puts the

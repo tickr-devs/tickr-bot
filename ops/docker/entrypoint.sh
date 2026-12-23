@@ -8,9 +8,11 @@
 # An unset or empty value is not exported, so the reader names it as missing.
 # $(...) strips trailing newlines from a value; env files hold one-line values only.
 # TICKR_ENV_FILE set but not readable (and something to load): refuse to start.
-# TICKR_KEY_FILE set (the jobs that trade or watch, once broker keys are entered on the site): the
-# key the credentials worker handed over (docs/broker-keys.md), loaded after the env file so it
-# wins. No such file means no key is connected: said, and the job's own checks refuse.
+# TICKR_KEY_FILES set (the jobs that trade or watch, once broker keys are entered on the site): the
+# comma-separated files of the keys the credentials worker hands over (docs/broker-keys.md), loaded
+# after the env file. TICKR_KEY_NAMES lists the variables that come only from them: what the env file
+# says about these is dropped, so a missing file means no key, never an older one. The job starts
+# without it (the watchdog has checks that need no key) and its own checks refuse to trade.
 set -eu
 if [ -n "${TICKR_ENV_FILE:-}" ]; then
   if [ -n "${TICKR_ENV_ONLY+set}" ]; then
@@ -48,17 +50,33 @@ if [ -n "${TICKR_ENV_FILE:-}" ]; then
     set +a
   fi
 fi
-if [ -n "${TICKR_KEY_FILE:-}" ]; then
-  if [ -e "$TICKR_KEY_FILE" ]; then
-    if [ ! -r "$TICKR_KEY_FILE" ]; then
-      echo "entrypoint: key file $TICKR_KEY_FILE is not readable by uid $(id -u)" >&2
+if [ -n "${TICKR_KEY_FILES:-}" ]; then
+  if [ -z "${TICKR_KEY_NAMES:-}" ]; then
+    echo "entrypoint: TICKR_KEY_FILES needs TICKR_KEY_NAMES" >&2
+    exit 2
+  fi
+  set -f
+  for name in $(printf '%s' "$TICKR_KEY_NAMES" | tr ',' ' '); do
+    case "$name" in
+      [!A-Za-z_]* | *[!A-Za-z0-9_]*)
+        echo "entrypoint: TICKR_KEY_NAMES holds a name that is not a variable name" >&2; exit 2 ;;
+    esac
+    unset "$name"
+  done
+  for file in $(printf '%s' "$TICKR_KEY_FILES" | tr ',' ' '); do
+    if [ ! -e "$file" ]; then
+      echo "entrypoint: no broker key was handed over ($file is missing)" >&2
+      continue
+    fi
+    if [ ! -r "$file" ]; then
+      echo "entrypoint: key file $file is not readable by uid $(id -u)" >&2
       exit 2
     fi
     set -a
-    . "$TICKR_KEY_FILE"
+    . "$file"
     set +a
-  else
-    echo "entrypoint: no broker key was handed over ($TICKR_KEY_FILE is missing)" >&2
-  fi
+  done
+  set +f
+  unset name file
 fi
 exec "$@"

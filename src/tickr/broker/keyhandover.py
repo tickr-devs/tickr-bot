@@ -2,7 +2,7 @@
 (docs/broker-keys.md): one file per environment, `<environment>.env`, in a folder in the server's
 memory. It holds the same variables the bot's env file holds for a key, plus the access token and
 the key's generation, as NAME='value' lines. The container entrypoint loads it after the env file
-(`ops/docker/entrypoint.sh`), so the key entered on the site wins.
+(`ops/docker/entrypoint.sh`) and takes these variables from nowhere else.
 
 Only the worker writes the folder. The bot's account reads the files through their group, and only
 the containers that trade or watch mount the folder: the API has the same account but not the
@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
+import stat
 import uuid
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from pathlib import Path
 
 from tickr.broker.enrollment import one_line
@@ -25,6 +27,9 @@ from tickr.broker.keystore import StoredKey
 
 FILE_MODE = 0o640  # the worker writes, the bot's group reads
 OTHERS = 0o007  # permission bits of everyone else
+GROUP_WRITE = 0o020  # the bot's group only reads
+VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # a shell variable name (sh)
+PLAIN = re.compile(r"[A-Za-z0-9_-]+")  # an environment's name as a file name
 
 
 class HandoverRefused(Exception):
@@ -51,6 +56,11 @@ class Handover:
     folder must have, with its setgid bit, so the files get it."""
 
     def __init__(self, folder: Path, environment: str, names: Names, reader_gid: int) -> None:
+        variables = astuple(names)
+        if len(set(variables)) != len(variables) or not all(map(VARIABLE.fullmatch, variables)):
+            raise HandoverRefused("the key's variables are not distinct shell variable names")
+        if not PLAIN.fullmatch(environment):
+            raise HandoverRefused("the environment's name cannot name a file")
         self._path = folder / f"{environment}.env"
         self._names = names
         self._gid = reader_gid
@@ -68,8 +78,7 @@ class Handover:
         temp = self._path.parent / f".{uuid.uuid4().hex}.tmp"
         cause = None
         try:
-            if self._path.parent.stat().st_mode & OTHERS:
-                raise HandoverRefused("the handover folder is open to every account")
+            self._check_folder()
             fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
             with os.fdopen(fd, "w", encoding="ascii") as out:
                 os.fchmod(out.fileno(), FILE_MODE)  # whatever the umask
@@ -84,6 +93,18 @@ class Handover:
                 temp.unlink(missing_ok=True)
         if cause is not None:
             raise HandoverRefused(cause)
+
+    def _check_folder(self) -> None:
+        """Only this account may change what the bot's start runs as shell."""
+        found = self._path.parent.lstat()
+        if not stat.S_ISDIR(found.st_mode):
+            raise HandoverRefused("the handover folder is not a folder")
+        if found.st_uid != os.geteuid():
+            raise HandoverRefused("the handover folder belongs to another account")
+        if found.st_mode & OTHERS:
+            raise HandoverRefused("the handover folder is open to every account")
+        if found.st_mode & GROUP_WRITE:
+            raise HandoverRefused("the bot's group can write the handover folder")
 
     def withdraw(self) -> None:
         """No key for the bot's next start. Raises unless the file is gone."""

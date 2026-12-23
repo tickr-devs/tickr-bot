@@ -68,6 +68,16 @@ def test_a_key_that_needs_no_token_is_stored_without_one(store, folder):
     assert store.get(1).token is None
 
 
+@pytest.mark.parametrize("bad", ["a'b", "a\nb", "\u0430"])
+def test_an_account_or_a_token_the_bots_start_could_not_read_back_is_not_stored(store, folder,
+                                                                                bad):
+    with pytest.raises(KeyStoreRefused, match="needs its account"):
+        store.put(1, FIRST, bad, None)
+    with pytest.raises(KeyStoreRefused, match="access token is not"):
+        store.put(1, FIRST, "ACC-1", bad)
+    assert _names(folder) == []
+
+
 def test_a_file_opens_only_as_what_it_was_stored_as(store, folder):
     store.put(1, FIRST, "ACC-1", "TOKEN-1")
     raw = (folder / "1.key").read_bytes()

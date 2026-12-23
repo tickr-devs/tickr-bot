@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from dataclasses import astuple, replace
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from tickr.broker.webull import keytoken
 NAMES = Names("T_APP_KEY", "T_APP_SECRET", "T_ACCOUNT", "T_TOKEN", "T_GENERATION")
 KEY = StoredKey(Candidate("app-$HOME-`id`", 'secret "x" \\ $(id)'), "ACC-1", "TOKEN-1")
 ENTRYPOINT = Path(__file__).parents[2] / "ops" / "docker" / "entrypoint.sh"
+KEY_NAMES = ",".join(astuple(NAMES))
 SHOW = ("for n in T_APP_KEY T_APP_SECRET T_ACCOUNT T_TOKEN T_GENERATION; do "
         'eval "v=\\${$n-unset}"; printf "%s\\n" "$v"; done')
 
@@ -33,14 +35,14 @@ def handover(folder):
     return Handover(folder, "paper", NAMES, folder.stat().st_gid)
 
 
-def _start(tmp_path, folder, name="paper.env"):
+def _start(tmp_path, folder, name="paper.env", key_names=KEY_NAMES):
     """What a container's job sees: the env file holds an older key."""
     env_file = tmp_path / "env"
     env_file.write_text("T_APP_KEY='old'\nT_APP_SECRET='old'\nT_ACCOUNT='old'\n")
     return subprocess.run(
         ["sh", str(ENTRYPOINT), "sh", "-c", SHOW], capture_output=True, text=True, check=False,
         env={"PATH": "/usr/bin:/bin", "TICKR_ENV_FILE": str(env_file),
-             "TICKR_KEY_FILE": str(folder / name)})
+             "TICKR_KEY_FILES": str(folder / name), "TICKR_KEY_NAMES": key_names})
 
 
 def test_the_start_reads_exactly_the_key_that_was_handed_over(handover, folder, tmp_path):
@@ -59,13 +61,35 @@ def test_a_key_without_a_token_leaves_the_variable_empty(handover, folder, tmp_p
     assert _start(tmp_path, folder).stdout.splitlines()[2:] == ["ACC-2", "", "4"]
 
 
-def test_after_a_withdrawal_no_generation_reaches_the_start(handover, folder, tmp_path):
+def test_after_a_withdrawal_no_key_at_all_reaches_the_start(handover, folder, tmp_path):
     handover.give(3, KEY)
     handover.withdraw()
     handover.withdraw()  # again does no harm
     done = _start(tmp_path, folder)
     assert done.returncode == 0 and "no broker key was handed over" in done.stderr
-    assert done.stdout.splitlines()[-1] == "unset"  # so the trading gate stays closed
+    assert done.stdout.splitlines() == ["unset"] * 5  # the env file's older key neither
+
+
+@pytest.mark.parametrize("names", ["", "T_APP_KEY,1X", "T_APP_KEY,X;id"])
+def test_a_start_that_cannot_tell_the_keys_variables_is_refused(handover, folder, tmp_path, names):
+    handover.give(3, KEY)
+    done = _start(tmp_path, folder, key_names=names)
+    assert (done.returncode, done.stdout) == (2, "") and "TICKR_KEY_NAMES" in done.stderr
+
+
+@pytest.mark.parametrize("names", [
+    replace(NAMES, token=NAMES.account), replace(NAMES, app_key="X; id"),
+    replace(NAMES, app_key="X=1"), replace(NAMES, account=""), replace(NAMES, account="1X"),
+    replace(NAMES, account="X\n")])
+def test_names_the_shell_would_misread_are_refused(folder, names):
+    with pytest.raises(HandoverRefused, match="shell variable names"):
+        Handover(folder, "paper", names, 0)
+
+
+@pytest.mark.parametrize("environment", ["", "../paper", "a b", "paper\n"])
+def test_an_environment_that_cannot_name_a_file_is_refused(folder, environment):
+    with pytest.raises(HandoverRefused, match="cannot name a file"):
+        Handover(folder, environment, NAMES, 0)
 
 
 @pytest.mark.parametrize("generation,key", [
@@ -85,6 +109,22 @@ def test_a_folder_others_can_enter_or_of_another_group_is_refused(folder):
     folder.chmod(0o755)
     with pytest.raises(HandoverRefused, match="open to every account"):
         Handover(folder, "paper", NAMES, gid).give(1, KEY)
+    folder.chmod(0o770)
+    with pytest.raises(HandoverRefused, match="group can write"):
+        Handover(folder, "paper", NAMES, gid).give(1, KEY)
+    assert list(folder.iterdir()) == []
+
+
+def test_a_folder_that_is_a_link_or_of_another_account_is_refused(handover, folder, tmp_path,
+                                                                  monkeypatch):
+    link = tmp_path / "link"
+    link.symlink_to(folder)
+    with pytest.raises(HandoverRefused, match="not a folder"):
+        Handover(link, "paper", NAMES, folder.stat().st_gid).give(1, KEY)
+    mine = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: mine + 1)
+    with pytest.raises(HandoverRefused, match="another account"):
+        handover.give(1, KEY)
     assert list(folder.iterdir()) == []
 
 
@@ -117,6 +157,29 @@ def test_the_token_follows_the_generation(tmp_path):
     assert token.read_text().startswith("T-2\n")
     keytoken.place(tmp_path, "3", "")
     assert not token.exists()
+
+
+def test_a_start_without_a_generation_drops_the_token_of_the_key_before(tmp_path):
+    keytoken.place(tmp_path, "1", "T-1")
+    keytoken.place(tmp_path, None, None)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_damaged_marker_is_another_generation(tmp_path):
+    keytoken.place(tmp_path, "1", "T-1")
+    (tmp_path / keytoken.GENERATION_FILE).write_bytes(b"\xff1")
+    keytoken.place(tmp_path, "1", "T-1b")
+    assert (tmp_path / "token.txt").read_text().startswith("T-1b\n")
+    assert (tmp_path / keytoken.GENERATION_FILE).read_text() == "1"
+
+
+def test_the_token_is_on_disk_before_its_marker(tmp_path, monkeypatch):
+    done = []
+    fsync, rename = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (done.append("sync"), fsync(fd)))
+    monkeypatch.setattr(os, "replace", lambda a, b: (done.append(Path(b).name), rename(a, b)))
+    keytoken.place(tmp_path, "1", "T-1")
+    assert done == ["sync", "token.txt", "sync", "sync", "generation", "sync"]
 
 
 def test_a_start_that_stopped_halfway_places_the_token_again(tmp_path, monkeypatch):

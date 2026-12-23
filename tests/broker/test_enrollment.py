@@ -55,6 +55,13 @@ def test_candidate_never_shows_its_parts():
         Candidate(" ", "x")
 
 
+@pytest.mark.parametrize("bad", ["a'b", "a\nb", "a\0b", "\u043a\u043b\u044e\u0447"])
+def test_a_key_the_bots_start_could_not_read_back_is_refused(bad):
+    for parts in ((bad, "secret"), ("key", bad)):
+        with pytest.raises(EnrollmentRefused, match="a character no key has"):
+            Candidate(*parts)
+
+
 def test_approved_key_offers_only_tradable_accounts_masked():
     b = Book(approved(CASH, MARGIN, SECOND))
     view = b.book.create(OWNER, ENV, KEY, T0)
