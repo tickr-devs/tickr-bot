@@ -728,7 +728,9 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   `nothing_open`, `entry_cancels_requested` {count}, `step_done`, `steps_done` {steps},
   `steps_not_run` {steps}, `every_step_ran`, a refused command file's
   `command_file_unreadable` {detail}, `command_file_misnamed`, `command_from_future`
-  {seconds}, `command_expired` {seconds, limit}; an emergency's step is `command_step` {step,
+  {seconds}, `command_expired` {seconds, limit}; `command_superseded` (a late `entry-stop` on
+  that a late `off` requested after it ended) and `command_withdrawn` (a `stop-bot` taken back by
+  Start or `tickr clear-stop` before the bot read it), both without values; an emergency's step is `command_step` {step,
   step_code, and the step code's own values}: the step (a command kind) and what it did;
 - any of them: `display_failed` {error, detail} (a display part failed unexpectedly).
 `{detail}` is untranslated text (an error message, a calendar's own words). A check's `note` is
