@@ -1744,7 +1744,7 @@ def trading_gate(config: Config) -> GateResult:
 
 CREDENTIAL_STATE_FORMAT = 1  # layout version of the credentials worker's state file
 CREDENTIAL_STATE_KEYS = frozenset({"format", "environment", "owner", "generation",
-                                   "account_digest", "pending"})
+                                   "issued", "account_digest", "pending"})
 ACCOUNT_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # HMAC-SHA256, hex (broker/enrollment.py)
 
 
@@ -1779,7 +1779,8 @@ def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState 
             return GateResult(False, "broker credential state is malformed")
         return GateResult(False, f"broker credentials are changing ({pending})")
     owner, digest = record["owner"], record["account_digest"]
-    if type(generation) is not int or generation < 0:
+    issued = record["issued"]  # the highest generation ever given out (broker/keystate.py)
+    if type(generation) is not int or type(issued) is not int or not 0 <= generation <= issued:
         return GateResult(False, "broker credential state is malformed")
     if generation == 0:
         return GateResult(False, "no broker key is connected")

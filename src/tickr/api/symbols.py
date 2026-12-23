@@ -38,6 +38,7 @@ from tickr.strategy.base import Check, Verdict
 
 S = api.SymbolStage
 ORDER = tuple(S)  # pipeline order
+_PLACE = {stage: place for place, stage in enumerate(ORDER)}
 NO_PASS = "no discovery pass recorded for this day"
 NO_RULES = "the active strategy defines no fast movers ([spike] in its strategy.toml)"
 SIGNALS = ("volume_ratio", "move_atr", "dollar_volume_ratio")
@@ -55,7 +56,7 @@ def discovery_path(capture: Path, day: date) -> Path | None:
 
 
 def _later(a: S, b: S) -> S:
-    return a if ORDER.index(a) >= ORDER.index(b) else b
+    return a if _PLACE[a] >= _PLACE[b] else b
 
 
 def _decimal(value: Any, where: str) -> Decimal:
@@ -133,8 +134,14 @@ class _Outcome:
     state: api.SymbolState
     at: datetime | None
     cause: str | None = None
-    detail: str | None = None
+    said: str | tuple[Any, Any] | None = None  # a text, or what a pass measured and needs
     check: Check | None = None
+
+    @property
+    def detail(self) -> str | None:
+        """Worded when it is shown: a day's passes hold hundreds of refusals per symbol and
+        only the latest is ever read."""
+        return _detail(*self.said) if isinstance(self.said, tuple) else self.said
 
 
 @dataclass(frozen=True)
@@ -182,6 +189,9 @@ class DiscoveryFolded:
         finished = _time(raw["finished_at"], "finished_at")
 
         def reach(symbol: str, stage: S) -> None:
+            known = self.furthest.get(symbol)
+            if known is not None and _PLACE[stage] <= _PLACE[known]:
+                return  # every stage up to `known` already has its first time
             self.first_seen.setdefault(symbol, started)
             self.furthest[symbol] = _later(self.furthest.get(symbol, S.SCREENERS), stage)
             times = self.reached.setdefault(symbol, {})
@@ -197,7 +207,7 @@ class DiscoveryFolded:
             check = _check(r["check"])
             self.latest[r["symbol"]] = _Outcome(
                 stage, api.SymbolState.DROPPED, finished, r["cause"],
-                None if check is not None else _detail(r["measured"], r["threshold"]),
+                None if check is not None else (r["measured"], r["threshold"]),
                 check)
         for symbol in raw["candidates"]:
             reach(symbol, S.STRATEGY)

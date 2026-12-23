@@ -897,7 +897,8 @@ def _with_state(cfg: config.Config) -> config.Config:
 
 def _write(cfg: config.Config, **overrides: object) -> None:
     record: dict[str, object] = {"format": 1, "environment": cfg.environment_name, "owner": "1",
-                                 "generation": 3, "account_digest": DIGEST, "pending": None}
+                                 "generation": 3, "issued": 4, "account_digest": DIGEST,
+                                 "pending": None}
     record.update(overrides)
     path = cfg.root / cfg.run.data_dir / STATE
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -937,6 +938,8 @@ def test_the_committed_generation_opens_the_gate(paper):
     ({"format": 2}, "credential_state_malformed"),
     ({"generation": "3"}, "credential_state_malformed"),
     ({"generation": True}, "credential_state_malformed"),
+    ({"issued": 2}, "credential_state_malformed"),
+    ({"issued": None}, "credential_state_malformed"),
     ({"account_digest": "short"}, "credential_state_malformed"),
     ({"owner": ""}, "credential_state_malformed"),
     ({"pending": "a b"}, "credential_state_malformed"),
