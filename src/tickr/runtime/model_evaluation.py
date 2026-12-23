@@ -48,7 +48,7 @@ from tickr.config import Config
 from tickr.engine.core import Engine
 from tickr.model.decide import ModelDecider, Score
 from tickr.observers.runner import ObserverFeed
-from tickr.risk.timers import trading_windows, window_at
+from tickr.risk.timers import WindowKind, session_at, trading_windows, window_at
 from tickr.runtime.entries import EntryDesk
 from tickr.runtime.evaluation import (
     STRATEGY_ERROR,
@@ -58,7 +58,7 @@ from tickr.runtime.evaluation import (
 )
 from tickr.runtime.market import StreamInbox
 from tickr.runtime.protection import busy
-from tickr.strategy.base import PositionView, SizingLimits
+from tickr.strategy.base import PositionView, SizingLimits, usable_quote
 
 M1 = timedelta(minutes=1)
 MODEL_CROSSING = "model-crossing"
@@ -103,6 +103,7 @@ class _Minute:
 
     bar_start: datetime
     left: collections.deque[Score]
+    session: WindowKind | None  # the one of the minute by the calendar, enabled or not
     seconds: float | None = None
     counts: collections.Counter[str] = field(default_factory=collections.Counter)
 
@@ -180,17 +181,16 @@ class ModelEvaluator:
         if not day.in_regular_session(now):
             market.record_screeners(day, now)
         minute = now.replace(second=0, microsecond=0)
-        if minute != self._discovered and self._window_open(day, now) is not None:
+        if minute != self._discovered and self._window_open(day, now):
             self._discovered = minute
             market.discover()
         market.collect()
 
-    def _window_open(self, day: MarketDay, at: datetime) -> datetime | None:
+    def _window_open(self, day: MarketDay, at: datetime) -> bool:
         try:
-            window = window_at(trading_windows(day, self.config.session), at)
+            return window_at(trading_windows(day, self.config.session), at) is not None
         except CalendarRefused:
-            return None
-        return None if window is None else window.opens
+            return False
 
     def _ordered(self, scored: ScoredMinute) -> _Minute:
         held = open_positions(self.engine)
@@ -207,7 +207,9 @@ class ModelEvaluator:
         rank = self._decider.entry_score
         rest = sorted((s for s in scored.scores.values() if s.symbol not in held),
                       key=lambda s: (-(rank(s) or Decimal(0)), s.symbol))
-        return _Minute(scored.bar_start, collections.deque([*first, *rest]), scored.seconds)
+        session = session_at(self.calendar.day_at(scored.bar_start), scored.bar_start)
+        return _Minute(scored.bar_start, collections.deque([*first, *rest]),
+                       session, scored.seconds)
 
     def _table_minute(self, bar_start: datetime) -> int:
         """The minute as the model counts it, from 04:00 New York."""
@@ -254,11 +256,19 @@ class ModelEvaluator:
         went to the desk."""
         assert self._decider is not None and self._day is not None
         quote = self.inbox.latest(score.symbol)
+        if position is not None:  # no exit rests on an old quote
+            risk = self.config.risk
+            quote = usable_quote(quote, self.now(),
+                                 timedelta(seconds=float(risk.max_quote_age_seconds)),
+                                 timedelta(seconds=float(risk.max_clock_skew_seconds)))
         crossed = score.symbol in self._decider.crossed
         if not late:
             self.desk.refresh_equity(self.now())
-        decision = self._decider.decide(score, quote, position,
-                                        SizingLimits.of(self.desk.in_force.risk), budget)
+        decision = self._decider.decide(
+            score, quote, position, SizingLimits.of(self.desk.in_force.risk), budget,
+            session=minute.session,
+            held_minutes=None if position is None or position.filled_at is None
+            else score.minute - self._table_minute(position.filled_at))
         crossing = not crossed and score.symbol in self._decider.crossed
         decisive = decision.decisive
         minute.counts[str(decision.verdict) if decisive is None or decisive.passed

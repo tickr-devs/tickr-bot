@@ -504,11 +504,6 @@ class ModelConfig:
     process_nice: int
     live_tick_dir: str
     relay_mark_seconds: Decimal
-    entry_heads: tuple[str, ...]
-    exit_head: str
-    entry_level: str
-    exit_level: str
-    entry_stop_fraction: str
 
     @property
     def version(self) -> str:
@@ -948,53 +943,14 @@ def live_wait_seconds(model: ModelConfig) -> Decimal | None:
     return value if value.is_finite() and value >= 0 else None
 
 
-MODEL_LEVELS = ("entry_level", "exit_level")  # [model] probabilities, closed 0..1
-MODEL_FRACTIONS = ("entry_stop_fraction",)  # [model] price fractions, open (0, 1)
-
-
-def model_level(text: str, key: str) -> Decimal | None:
-    """One `[model]` level (`MODEL_LEVELS`, a probability in 0..1) or fraction
-    (`MODEL_FRACTIONS`, in (0, 1) exclusive) written as text: None when empty (not fixed yet),
-    else the number; anything else raises ValueError naming the key. The one parser of these
-    keys: `config.load` and `tickr.model.decide` both read them through it."""
-    if text == "":
-        return None
-    try:
-        value = Decimal(text)
-    except ArithmeticError:
-        value = Decimal("NaN")
-    zero, one = Decimal(0), Decimal(1)
-    if key in MODEL_FRACTIONS:
-        if not (value.is_finite() and zero < value < one):
-            raise ValueError(f"[model] {key} must be empty (not fixed yet) or a number in (0, 1) "
-                             "exclusive written as text")
-    elif not (value.is_finite() and zero <= value <= one):
-        raise ValueError(f"[model] {key} must be empty (not fixed yet) or a number in 0..1 "
-                         "written as text")
-    return value
-
-
-def check_model_levels(model: ModelConfig) -> None:
-    """[model] heads, levels and fractions: the heads named, each level and fraction empty (not
-    fixed yet) or in its range (`model_level`)."""
-    if not model.entry_heads or any(h == "" for h in model.entry_heads) or model.exit_head == "":
-        raise ConfigError("[model] entry_heads and exit_head must name heads")
-    for key in (*MODEL_LEVELS, *MODEL_FRACTIONS):
-        try:
-            model_level(getattr(model, key), key)
-        except ValueError as exc:
-            raise ConfigError(str(exc)) from None
-
-
 # What the model needs before it may decide; each is empty until it is chosen or measured.
-MODEL_NEEDS = ("bundle", "exit_bundle", *MODEL_LEVELS, *MODEL_FRACTIONS,
-               "live_wait_after_minute_seconds")
+MODEL_NEEDS = ("bundle", "exit_bundle", "live_wait_after_minute_seconds")
 
 
 def check_model_switch(model: ModelConfig) -> None:
-    """[model] enabled = true only with everything the model decides by: both bundles, its
-    levels, the measured wait, and the marker quote its tick features were compared with. Nothing
-    is decided by default."""
+    """[model] enabled = true only with everything the model decides by: both bundles, the
+    measured wait, and the marker quote its tick features were compared with. Nothing is decided by
+    default. The levels are the bundles' own (tickr.model.rules)."""
     if not model.enabled:
         return
     missing = [key for key in MODEL_NEEDS if getattr(model, key) == ""]
@@ -1339,7 +1295,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if model.relay_max_waiting_bytes < 1 or model.relay_mark_seconds <= 0:
         raise ConfigError("[model] relay_max_waiting_bytes must be at least 1 and "
                           "relay_mark_seconds above 0")
-    check_model_levels(model)
     check_model_switch(model)
     check_sizing(built["confidence_sizing"])
     parity: ParityConfig = built["parity"]

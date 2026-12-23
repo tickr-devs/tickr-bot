@@ -288,8 +288,28 @@ def test_a_night_restart_of_the_bot_leaves_the_day_whole(published, tmp_path):
 def test_two_bundles_of_two_session_policies_refuse(monkeypatch):
     monkeypatch.setattr(serve, "load_configured", lambda cfg, key="bundle": SimpleNamespace(
         bundle=SimpleNamespace(session_policy=key)))
+    monkeypatch.setattr(serve, "entry_rules", lambda bundle: None)
+    monkeypatch.setattr(serve, "exit_rules", lambda bundle, entry: None)
     with pytest.raises(ModelRefused, match="session_policies_differ"):
         serve.build(CFG, CALENDAR, CALENDAR.day(TODAY), None, None, None, frozenset)
+
+
+@pytest.mark.parametrize("cause, entry, exits", [
+    ("decision_missing", None, "l1-1"), ("bundles_not_a_pair", "l1-1", "l1-2")])
+def test_bundles_without_rules_or_of_another_pair_refuse_before_the_day(
+        monkeypatch, cause, entry, exits):
+    given = {"bundle": entry and {
+        "heads": ["in"], "level": "0.3", "stop_fraction": "0.1", "sessions": ["regular"],
+        "evaluation": "report"}, serve.EXIT_BUNDLE: {
+        "head": "in", "level": "0.2", "profit_target": None, "max_minutes": None, "entry": exits,
+        "evaluation": "report"}}
+    monkeypatch.setattr(serve, "load_configured", lambda cfg, key="bundle":
+                        SimpleNamespace(bundle=SimpleNamespace(
+                            identity="l1-1", decision=given[key],
+                            heads=[SimpleNamespace(name="in")], session_policy="full_days")))
+    with pytest.raises(ModelRefused) as exc:
+        serve.build(CFG, CALENDAR, CALENDAR.day(TODAY), None, None, None, frozenset)
+    assert exc.value.cause == cause
 
 
 def test_only_the_models_own_tick_folder_is_emptied(tmp_path):

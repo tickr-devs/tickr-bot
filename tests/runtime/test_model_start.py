@@ -27,8 +27,6 @@ from tickr.store import Store
 
 ON = {"enabled = false\n# Folder of model bundles": "enabled = true\n# Folder of model bundles",
       '\nbundle = ""': '\nbundle = "entry-1"', 'exit_bundle = ""': 'exit_bundle = "exit-1"',
-      'entry_level = ""': 'entry_level = "0.3"', 'exit_level = ""': 'exit_level = "0.2"',
-      'entry_stop_fraction = ""': 'entry_stop_fraction = "0.1"',
       'live_wait_after_minute_seconds = ""': 'live_wait_after_minute_seconds = "2"',
       "live_marker_quote = false": "live_marker_quote = true"}
 
@@ -45,7 +43,13 @@ def switch_on(tmp_path, but: str = ""):
     return path
 
 
-def write_bundle(tmp_path, name: str, head: str) -> None:
+ENTRY = {"heads": ["enthit"], "level": "0.3", "stop_fraction": "0.1", "sessions": ["regular"],
+         "evaluation": "report"}
+EXIT = {"head": "exdn", "level": "0.2", "profit_target": None, "max_minutes": None,
+        "entry": "entry-1", "evaluation": "report"}
+
+
+def write_bundle(tmp_path, name: str, head: str, **more) -> None:
     folder = tmp_path / CFG.run.data_dir / CFG.model.bundles_dir / f"{name}-1"
     folder.mkdir(parents=True)
     (folder / f"{head}.txt").write_text("trees")
@@ -55,7 +59,7 @@ def write_bundle(tmp_path, name: str, head: str) -> None:
         "feature_list_md5": bundle.feature_list_md5(["ret1"]),
         "heads": {head: {"file": f"{head}.txt", "trees": 1,
                          "sha256": hashlib.sha256(b"trees").hexdigest()}},
-        "training": {"labels": "l1/v16"}}))
+        "training": {"labels": "l1/v16"}, **more}))
 
 
 class Feed(IdleFeed):
@@ -91,8 +95,8 @@ def run(monkeypatch):
     return go
 
 
-@pytest.mark.parametrize("missing", ["\nbundle", "exit_bundle", "entry_level", "exit_level",
-                                     "entry_stop_fraction", "live_wait", "live_marker"])
+@pytest.mark.parametrize("missing", ["\nbundle", "exit_bundle", "live_wait",
+                                     "live_marker"])
 def test_the_switch_is_refused_until_everything_the_model_decides_by_is_there(tmp_path, missing):
     with pytest.raises(config.ConfigError, match=rf"enabled cannot be true: {missing.strip()}"):
         config.load(switch_on(tmp_path, but=missing))
@@ -108,8 +112,8 @@ def test_the_shipped_config_names_all_that_is_missing(tmp_path):
 
 def test_the_model_decides_in_the_strategy_s_place(tmp_path, run):
     bot_toml = switch_on(tmp_path)
-    write_bundle(tmp_path, "entry", "enthit")
-    write_bundle(tmp_path, "exit", "exdn")
+    write_bundle(tmp_path, "entry", "enthit", decision=ENTRY)
+    write_bundle(tmp_path, "exit", "exdn", decision=EXIT)
     store, paths = run(bot_toml)
     status = api.read_status(paths.status)
     assert (status.strategy.name, status.strategy.version) == (STRATEGY, "entry-1+exit-1")
@@ -125,8 +129,28 @@ def test_the_model_decides_in_the_strategy_s_place(tmp_path, run):
 
 def test_a_bundle_that_does_not_verify_leaves_the_bot_without_entries(tmp_path, run):
     bot_toml = switch_on(tmp_path)
-    write_bundle(tmp_path, "entry", "enthit")
+    write_bundle(tmp_path, "entry", "enthit", decision=ENTRY)
     store, _ = run(bot_toml)
     (row,) = store.journal(service.STRATEGY_NOT_LOADED)
     assert "model_bundle" in row.body["cause"]
+    store.close()
+
+
+def test_a_bundle_without_its_rules_leaves_the_bot_without_entries(tmp_path, run):
+    bot_toml = switch_on(tmp_path)
+    write_bundle(tmp_path, "entry", "enthit", decision=ENTRY)
+    write_bundle(tmp_path, "exit", "exdn")
+    store, _ = run(bot_toml)
+    (row,) = store.journal(service.STRATEGY_NOT_LOADED)
+    assert "decision_missing: exit-1" in row.body["cause"]
+    store.close()
+
+
+def test_exits_evaluated_with_another_entry_version_leave_the_bot_without_entries(tmp_path, run):
+    bot_toml = switch_on(tmp_path)
+    write_bundle(tmp_path, "entry", "enthit", decision=ENTRY)
+    write_bundle(tmp_path, "exit", "exdn", decision={**EXIT, "entry": "entry-0"})
+    store, _ = run(bot_toml)
+    (row,) = store.journal(service.STRATEGY_NOT_LOADED)
+    assert "bundles_not_a_pair" in row.body["cause"]
     store.close()

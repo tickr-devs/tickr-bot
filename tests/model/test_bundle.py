@@ -261,18 +261,25 @@ def test_the_manifest_hash_names_the_verified_bundle_in_the_settings_version(tmp
     from tickr.observers.loader import read_values
 
     cfg = config.load(ROOT / "config" / "bot.toml")
-    folder = write_bundle(tmp_path / cfg.run.data_dir / cfg.model.bundles_dir, rows)
+    folder = write_bundle(
+        tmp_path / cfg.run.data_dir / cfg.model.bundles_dir, rows,
+        decision=ENTRY_RULES)
+    exits = folder.with_name(f"exits-{VERSION}")
+    shutil.copytree(folder, exits)
+    rewrite(exits, name="exits", decision=EXIT_RULES)
     assert B.open_bundle(folder).manifest_sha256 == sha256(folder / B.MANIFEST)
     model = dataclasses.replace(cfg.model, enabled=True, bundle=folder.name,
-                                exit_bundle=folder.name)
+                                exit_bundle=exits.name)
     on = dataclasses.replace(cfg, model=model, root=tmp_path)
     values = read_values(ROOT, cfg.strategy.active)
     first = settings_version.for_active(on, values)
     assert sha256(folder / B.MANIFEST) in first.contents
     # The model decides, so the strategy's values do not count; another manifest does.
     assert settings_version.for_active(on, {**values, "extra": {"x": 1}}) == first
-    level = dataclasses.replace(on, model=dataclasses.replace(model, exit_level="0.5"))
-    assert settings_version.for_active(level, values).value != first.value
+    rewrite(exits, decision={**EXIT_RULES, "level": "0.5"})  # another exit level: another version
+    assert settings_version.for_active(on, values).value != first.value
+    rewrite(exits, decision=EXIT_RULES)
+    assert settings_version.for_active(on, values) == first
     rewrite(folder, training={"labels": "l1/v15"})
     assert settings_version.for_active(on, values).value != first.value
     (folder / "h30e.txt").write_text("changed")
@@ -281,12 +288,19 @@ def test_the_manifest_hash_names_the_verified_bundle_in_the_settings_version(tmp
     assert exc.value.cause == "model_bundle" and "bundle_file_sha256" in exc.value.detail
 
 
+ENTRY_RULES = {"heads": ["h30e"], "level": "0.3", "stop_fraction": "0.1",
+               "sessions": ["regular"], "evaluation": "report"}
+EXIT_RULES = {"head": "t10e", "level": "0.2", "profit_target": None, "max_minutes": None,
+              "entry": f"{NAME}-{VERSION}", "evaluation": "report"}
+
+
 @pytest.fixture
 def two_bundles(tmp_path, rows):
     """The model on with its own entry and exit bundle, and the two folders."""
     cfg = config.load(ROOT / "config" / "bot.toml")
     base = tmp_path / cfg.run.data_dir / cfg.model.bundles_dir
-    entry, exits = (write_bundle(base, rows, version=v) for v in ("2026-12-01a", "2026-12-01b"))
+    entry = write_bundle(base, rows, decision=ENTRY_RULES)
+    exits = write_bundle(base, rows, version="2026-12-01b", decision=EXIT_RULES)
     model = dataclasses.replace(cfg.model, enabled=True, bundle=entry.name,
                                 exit_bundle=exits.name)
     return dataclasses.replace(cfg, model=model, root=tmp_path), entry, exits
@@ -312,20 +326,10 @@ def test_the_exit_bundle_has_its_own_part_in_the_settings_version(two_bundles, r
     first = version_of(cfg)
     assert "exit_bundle is empty" in version_refusal(with_model(cfg, exit_bundle=""))
     assert "manifest_missing" in version_refusal(with_model(cfg, exit_bundle="l1-x"))
-    other = write_bundle(exits.parent, rows, version="2026-12-01c")
-    assert len({first, version_of(with_model(cfg, exit_bundle=other.name)),
-                version_of(with_model(cfg, exit_bundle=entry.name))}) == 3
+    other = write_bundle(exits.parent, rows, version="2026-12-01c", decision=EXIT_RULES)
+    assert version_of(with_model(cfg, exit_bundle=other.name)) != first
     rewrite(exits, training={"labels": "l1/v15"})
     assert version_of(cfg) != first
-
-
-@pytest.mark.parametrize("key", ["entry_level", "exit_level", "entry_stop_fraction"])
-def test_a_level_counts_as_its_number_in_the_settings_version(two_bundles, key):
-    cfg, *_ = two_bundles
-    versions = [version_of(with_model(cfg, **{key: text})) for text in ("0.5", "0.50", "5e-1")]
-    assert len(set(versions)) == 1
-    others = {version_of(with_model(cfg, **{key: text})) for text in ("", "0.51")}
-    assert len(others | set(versions)) == 3
 
 
 @pytest.mark.parametrize("bad", [None, "x", 1, [["wm.py", "0" * 32]], {"wm.py": 1}])

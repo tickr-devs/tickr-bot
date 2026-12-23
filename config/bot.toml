@@ -1129,8 +1129,9 @@ backtest_excursion_edges_r = [0, 0.5, 1, 2, 3]
 
 [model]
 # Trained model switch (backlog R24..R26): true = the trained model decides entries; false = it is not loaded and the
-# active strategy above decides as before. config.load refuses true while a bundle, a level, the stop fraction or the
-# measured wait below is empty or live_marker_quote is false. While true the observer strategies do not run; entries
+# active strategy above decides as before. config.load refuses true while a bundle or the measured wait below is
+# empty or live_marker_quote is false. The levels, the exit rules and the sessions are in the bundles' manifests
+# (tickr.model.rules). While true the observer strategies do not run; entries
 # outside the regular session also need "model-l1" in [strategy] extended_hours_strategies. Read by config.load,
 # tickr.cli and runtime.
 enabled = false
@@ -1218,26 +1219,6 @@ live_tick_dir = "model_ticks"
 # such a mark), in seconds. More = later scores, less = more messages between the processes; read by config.load and
 # tickr.model.relay.
 relay_mark_seconds = 0.1
-# Entry heads of the model (tickr.model.decide): ENT = the product of these heads' probabilities, as the training's
-# evaluation reads entries (p_enthit x p_entup); names of heads in the entry bundle's manifest; read by
-# tickr.model.decide.
-entry_heads = ["enthit", "entup"]
-# Exit head of the model (tickr.model.decide): a held symbol exits when this head's probability reaches exit_level (the
-# evaluation's p_exdn: the bid falls 10% before it gains 2%, by 19:55); a head name of the exit bundle; read by
-# tickr.model.decide.
-exit_head = "exdn"
-# ENT level at or above which a symbol enters at its first crossing of the day, a probability 0..1 written as text.
-# Empty = not fixed yet (the evaluation fixes it from the stop days): every entry refuses (level_unset); read by
-# config.load and tickr.model.decide.
-entry_level = ""
-# Exit head probability at or above which a held symbol exits, 0..1 written as text. Empty = not fixed yet (the exit
-# evaluation reads a frozen benchmark and stop-day quantiles; no level is chosen): a held symbol holds under its stop
-# (level_unset); read by config.load and tickr.model.decide.
-exit_level = ""
-# Fraction of the entry ask below which the model's entry stop sits, in (0, 1) exclusive written as text. Empty =
-# not fixed yet (the evaluation's replay uses the entry row's stored 10% stop path; its reference price is not
-# confirmed): every entry refuses; read by config.load and tickr.model.decide.
-entry_stop_fraction = ""
 
 [confidence_sizing]
 # Size by model confidence (backlog R30): true = a position's USD size scales linearly with the model's probability from

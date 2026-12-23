@@ -8,8 +8,8 @@ The bot computes it; nobody names it. It is a SHA-256 (hex) over a canonical tex
   counts, and the part grows with the schema.
 - `model`: what decides entries. With `[model] enabled = true`, the identity and manifest hash of
   the verified entry and exit bundles (`tickr.model.bundle.Bundle.manifest_sha256`; the manifest
-  pins the sha256 of every model file) and the `[model]` heads and levels (`MODEL_RULES`) their
-  scores are read with. With it false, the active strategy's resolved values (`read_values`),
+  pins the sha256 of every model file and carries the rules its scores are read with,
+  `tickr.model.rules`). With it false, the active strategy's resolved values (`read_values`),
   until backlog R28 removes the hand-written strategies. An observer's part is always its own
   strategy's values.
 
@@ -37,9 +37,10 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from tickr.config import MODEL_FRACTIONS, MODEL_LEVELS, Config, model_level
+from tickr.config import Config
 from tickr.model.bundle import ENTRY_BUNDLE, EXIT_BUNDLE, bundle_folder, read_bundle
 from tickr.model.errors import ModelRefused
+from tickr.model.rules import entry_rules, exit_rules
 from tickr.settings_schema import PLATFORM, RECORDS
 
 IDENTITY_TABLE = "strategy"  # [strategy]: name and version
@@ -56,10 +57,6 @@ class SettingsVersionRefused(Exception):
         super().__init__(f"{cause}: {detail}")
         self.cause = cause
         self.detail = detail
-
-
-# The `[model]` settings that turn the bundles' scores into decisions (tickr.model.decide).
-MODEL_RULES = ("entry_heads", "exit_head", "entry_level", "exit_level", "entry_stop_fraction")
 
 
 @dataclass(frozen=True)
@@ -98,24 +95,19 @@ def strategy_part(values: Mapping[str, Any]) -> dict[str, Any]:
 
 def model_part(config: Config) -> dict[str, Any]:
     """The identity and manifest hash of the bundles that decide entries and exits, after their
-    files verify, and the `[model]` heads and levels their scores are read with. A level is its
-    number, however it is written; one that is not fixed yet stays an empty text."""
-    part: dict[str, Any] = {}
-    for key in (ENTRY_BUNDLE, EXIT_BUNDLE):
-        try:
-            bundle = read_bundle(bundle_folder(config, key))
-        except ModelRefused as exc:
-            raise SettingsVersionRefused("model_bundle", str(exc)) from exc
-        except OSError as exc:  # an unreadable folder or file: refused like a bundle that fails
-            raise SettingsVersionRefused("model_bundle", f"{type(exc).__name__}: {exc}") from exc
-        part[key] = {"bundle": bundle.identity, "manifest_sha256": bundle.manifest_sha256}
-    for key in MODEL_RULES:
-        value = getattr(config.model, key)
-        if key in (*MODEL_LEVELS, *MODEL_FRACTIONS):
-            level = model_level(value, key)
-            value = "" if level is None else level
-        part[key] = value
-    return part
+    files verify. The manifests carry the rules the scores are read with (`tickr.model.rules`): one
+    that does not is refused here, before anything is decided."""
+    try:
+        entry, exits = (read_bundle(bundle_folder(config, key))
+                        for key in (ENTRY_BUNDLE, EXIT_BUNDLE))
+        entry_rules(entry)
+        exit_rules(exits, entry)
+    except ModelRefused as exc:
+        raise SettingsVersionRefused("model_bundle", str(exc)) from exc
+    except OSError as exc:  # an unreadable folder or file: refused like a bundle that fails
+        raise SettingsVersionRefused("model_bundle", f"{type(exc).__name__}: {exc}") from exc
+    return {key: {"bundle": bundle.identity, "manifest_sha256": bundle.manifest_sha256}
+            for key, bundle in ((ENTRY_BUNDLE, entry), (EXIT_BUNDLE, exits))}
 
 
 def compute(platform: Mapping[str, Any], model: Mapping[str, Any]) -> SettingsVersion:

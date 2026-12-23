@@ -297,7 +297,13 @@ All sessions:
 - **R27** Pre- and post-market. Status: decided, after R26 (X4 is done).
 - **T13** Profit target and time exit become the exit rules stored per model version (in its
   manifest), unless an exit model replaces them (R17/R18 layer 2). Not covered by the research heads,
-  which model fixed-time exits only as targets. Status: decided, not started.
+  which model fixed-time exits only as targets. Status: the bot reads them
+  from the manifest (`tickr.model.rules`), with the levels and the sessions; no version has them yet.
+  Required before the model is switched on: a guard that binds positions and pending orders to the
+  rules they were opened under. It stores the bundles' identity with them and checks it at every
+  start; a switch of version while any is open, or an identity that is missing, alerts, blocks the
+  model's new entries and keeps the stops and the flatten. Until then the version is changed only
+  while the bot holds nothing (docs/operations.md).
 
 Unattended days:
 - **A13** The Live Activity alert title in EN and ES through the app's strings (today the product

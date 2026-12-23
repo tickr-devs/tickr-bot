@@ -14,7 +14,8 @@ A bundle is one folder `<[run] data_dir>/<[model] bundles_dir>/<name>-<version>/
       "heads": {"h30e": {"file": "h30e.txt", "sha256": "<hex>", "trees": 812}, ...},
       "training": {...},
       "live_availability": {"er_next": "<statement>", ...},
-      "session_policy": "full_days"
+      "session_policy": "full_days",
+      "decision": {"heads": ["enthit", "entup"], "level": "0.25", ...}
     }
 
 `training` is a free record (train cutoff, label version, data digests) kept for the journal and
@@ -39,6 +40,8 @@ is a ModelRefused with one cause:
 - `manifest_session_policy`: `session_policy` (optional, what the live feature context does on a
   half day, `tickr.model.features.full.SESSION_POLICIES`; absent = `full_days`, which refuses
   half days because the training has none) is not one of them;
+- `decision` (optional here, what the bot decides by: its rules and their refusals are
+  `tickr.model.rules`; a bundle without it scores, and the bot does not decide with it);
 - `feature_not_live`: a feature the bot cannot compute live yet (only the groups of
   `tickr.model.features.full.SERVED_GROUPS` and `held.HELD_FEATURES` are served);
 - `head_features` / `head_trees`: a model file disagrees with the manifest.
@@ -68,7 +71,8 @@ KEYS = frozenset({"schema", "name", "version", "lightgbm", "feature_code", "feat
                   "feature_list_md5", "heads", "training"})
 AVAILABILITY_KEY = "live_availability"
 SESSION_POLICY_KEY = "session_policy"
-OPTIONAL_KEYS = frozenset({AVAILABILITY_KEY, SESSION_POLICY_KEY})
+DECISION_KEY = "decision"
+OPTIONAL_KEYS = frozenset({AVAILABILITY_KEY, SESSION_POLICY_KEY, DECISION_KEY})
 # Features whose availability live may differ from training: every column whose
 # missing value depends on the sealed window or on the date boundary in the pinned builder. l1bz:
 # the ten news columns (missing when their window touches a sealed date) and er_since, er_surp,
@@ -114,6 +118,7 @@ class Bundle:
     """SHA-256 of the manifest bytes that were verified. The manifest pins every model file's
     sha256, so this names the whole bundle (the model part of the settings version, S3)."""
     feature_code: dict[str, str]
+    decision: Any  # as the manifest has it, None without one (tickr.model.rules reads it)
 
     @property
     def identity(self) -> str:
@@ -219,7 +224,7 @@ def read_bundle(folder: Path | str) -> Bundle:
         raise ModelRefused("manifest_keys", "feature_code is not an object of texts")
     return Bundle(folder, name, version, _text(data, "lightgbm"), tuple(names), tuple(heads),
                   training, disclosed, policy, manifest_sha256,
-                  dict(feature_code))
+                  dict(feature_code), data.get(DECISION_KEY))
 
 
 def open_bundle(folder: Path | str) -> Bundle:
