@@ -23,6 +23,11 @@ if TYPE_CHECKING:
     from tickr.strategy.series import SymbolSeries
 
 
+# The name the trained model's decisions carry (tickr.model.decide): the one strategy whose entries
+# admission takes while `[model] enabled` is true.
+MODEL_STRATEGY = "model-l1"
+
+
 class Verdict(StrEnum):
     IGNORE = "IGNORE"
     WATCH = "WATCH"
