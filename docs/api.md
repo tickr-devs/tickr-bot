@@ -1349,7 +1349,8 @@ config file (bot, API, watchdog, preflight) lays these values over it and valida
 one file, and every digest here is of the two together. The loader itself refuses the whole
 configuration when that file holds anything but platform owner settings of the schema with a
 value of their kind within the bounds and on the step of `[api] settings_schema_file`, whoever
-wrote it. The journal is `<data_dir>/<[api] settings_history_file>`,
+wrote it; a setting the bot no longer has (`settings_schema.RETIRED`) is left out instead, there and
+in a rollback or a pending change of the history. The journal is `<data_dir>/<[api] settings_history_file>`,
 a `settings-history-v1` document.
 
 - POST /settings/apply takes the validate body plus `base` (each owner file's `digest` from GET
