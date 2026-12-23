@@ -51,6 +51,8 @@ def settings(tmp_path, host=HOST, allowed=frozenset({HOST})) -> WebullSettings:
         app_key_env="T_APP_KEY",
         app_secret_env="T_APP_SECRET",
         account_id_env="T_ACCOUNT",
+        token_env="T_TOKEN",
+        generation_env="T_GENERATION",
     )
 
 
@@ -239,6 +241,27 @@ def test_normal_or_disabled_token_does_not_call_the_hook(env, monkeypatch, sdk_c
     install(monkeypatch, {})  # token checking disabled (Sandbox)
     SdkTransport(settings(env), lambda: calls.append("x"))
     assert calls == []
+
+
+def test_the_token_that_came_with_an_entered_key_is_the_one_webull_is_asked_about(
+        env, monkeypatch, sdk_clock):
+    monkeypatch.setenv("T_GENERATION", "3")
+    monkeypatch.setenv("T_TOKEN", TOKEN)
+    (env / "token").mkdir()
+    wire = install_token(monkeypatch, "NORMAL", [])
+    SdkTransport(settings(env), lambda: pytest.fail("this token is confirmed already"))
+    [create] = [c for c in wire.calls if urlsplit(c.url).path == CREATE]
+    assert json.loads(create.body)["token"] == TOKEN
+
+
+def test_a_token_folder_that_cannot_be_written_refuses_the_start(env, monkeypatch):
+    monkeypatch.setenv("T_GENERATION", "3")
+    monkeypatch.setenv("T_TOKEN", TOKEN)
+    wire = install(monkeypatch, {})
+    (env / "token").write_text("a file, not a folder")
+    with pytest.raises(AdapterConfigError) as refused:
+        SdkTransport(settings(env))
+    assert TOKEN not in str(refused.value) and wire.calls == []
 
 
 @pytest.mark.parametrize("state", ["INVALID", "EXPIRED"])

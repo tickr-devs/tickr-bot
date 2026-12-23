@@ -290,7 +290,8 @@ def test_the_start_command_never_gets_a_credential_variable(api, settings, monke
     names = config.credential_variables(cfg)
     assert settings.start.scrub == names
     env = cfg.connection
-    assert {env.app_key_variable, env.app_secret_variable, env.account_variable} <= names
+    assert {env.app_key_variable, env.app_secret_variable, env.account_variable,
+            env.access_token_variable} <= names
     for name in names:
         monkeypatch.setenv(name, "dummy-not-a-secret")
     monkeypatch.setenv("TICKR_TEST_PLAIN", "kept")

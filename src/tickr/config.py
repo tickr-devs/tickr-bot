@@ -754,6 +754,7 @@ class WebullConnectionConfig:
     app_key_variable: str
     app_secret_variable: str
     account_variable: str
+    access_token_variable: str
     token_dir: str
     requests_per_route_per_minute: int
     rate_limit_cooldown_seconds: Decimal
@@ -1717,7 +1718,8 @@ def credential_variables(config: Config) -> frozenset[str]:
                                 config.alerts.apns_team_id_variable,
                                 config.alerts.apns_key_variable) if name}
     for conn in config.webull_connections.values():
-        names |= {conn.app_key_variable, conn.app_secret_variable, conn.account_variable}
+        names |= {conn.app_key_variable, conn.app_secret_variable, conn.account_variable,
+                  conn.access_token_variable}
     return frozenset(names)
 
 
