@@ -34,6 +34,7 @@ UNIVERSE_REFUSED_FILE = "universe_refused.jsonl"
 DAILY_DIR = "daily"
 MINUTES_DIR = "minutes"
 MINUTES_STATUS_FILE = "minutes_status.jsonl"
+SECONDS_PER_MINUTE = 60  # unit factor
 
 
 class InstrumentLike(Protocol):
@@ -81,15 +82,26 @@ Log = Callable[[str], None]
 
 
 class Steady:
-    """A HistorySource whose reads survive a short outage: a read that got no answer, an HTTP
-    429 or a server error is read again after `[backtest] read_failure_wait_seconds`, up to
-    `read_failures_in_a_row` failures of the same read; then the last failure is raised.
+    """A HistorySource whose reads survive a short outage and keep to the vendor's request limit.
+
+    A read that got no answer or a server error is read again after `[backtest]
+    read_failure_wait_seconds`, one refused with HTTP 429 after a whole minute (the limit is
+    counted per minute), up to `read_failures_in_a_row` failures of the same read; then the last
+    failure is raised. A read of several requests that got further than its first one starts
+    that count over: the source keeps the answers it has.
+
+    From the first 429 on, the source is paced for the rest of the run: at most
+    `limited_reads_per_minute` requests a minute. Before it there is no pause, so a key without
+    a limit is read at full speed.
+
     Reads only (market data), so a repeat changes nothing anywhere. Any other refusal passes
     through at once."""
 
     def __init__(self, source: HistorySource, settings: BacktestSettings,
                  sleep: Sleep = time.sleep, log: Log = print) -> None:
         self._source, self._settings, self._sleep, self._log = source, settings, sleep, log
+        self._limited = False
+        self._owed = 0.0  # seconds to wait before the next read, for the requests already sent
 
     @property
     def requests(self) -> int:
@@ -107,17 +119,31 @@ class Steady:
     def _steady[T](self, read: Callable[[], T]) -> T:
         failures = 0
         while True:
+            if self._owed:
+                self._sleep(self._owed)
+                self._owed = 0.0
+            before = self._source.requests
             try:
-                return read()
+                result = read()
             except HistoryReadFailed as failure:
                 if not failure.transient:
                     raise
+                if self._source.requests - before > 1:
+                    failures = 0
                 failures += 1
+                self._limited = self._limited or failure.limited
                 if failures >= self._settings.read_failures_in_a_row:
                     raise
+                wait = SECONDS_PER_MINUTE if failure.limited \
+                    else self._settings.read_failure_wait_seconds
                 self._log(f"read failed ({failure}), {failures} in a row; reading again in "
-                          f"{self._settings.read_failure_wait_seconds} s")
-                self._sleep(self._settings.read_failure_wait_seconds)
+                          f"{wait} s")
+                self._sleep(wait)
+            else:
+                if self._limited:
+                    self._owed = (self._source.requests - before) * SECONDS_PER_MINUTE \
+                        / self._settings.limited_reads_per_minute
+                return result
 
 
 def _write_lines(path: Path, records: Iterable[dict[str, Any]]) -> None:
@@ -380,58 +406,38 @@ def _status(cursor: _Cursor) -> RunStatus:
 def fetch_minutes(source: HistorySource, cfg: Config, settings: BacktestSettings,
                   runs_by_symbol: dict[str, list[tuple[MarketDay, ...]]], out: Path,
                   log: Log = print) -> None:
-    """Regular-session M1 bars for every symbol's runs. Symbols are fetched in waves; within a
-    wave every read carries up to `[backtest] symbols_per_read` symbols that page from the same
-    end time. Per symbol: `minutes/<SYMBOL>.jsonl` (replay bar format) and one status line per
-    run in `minutes_status.jsonl`. A rerun skips symbols whose file exists."""
+    """Regular-session M1 bars for every symbol's runs, one symbol per read, so a read sent
+    again repeats one request and not a group's. Symbols are written in waves of `[backtest]
+    symbols_per_wave`. Per symbol: `minutes/<SYMBOL>.jsonl` (replay bar format) and one status
+    line per run in `minutes_status.jsonl`. A rerun skips symbols whose file exists and was read
+    for the same runs; a wave's status lines are written before its bar files, so a file that
+    exists has its status."""
     directory = out / MINUTES_DIR
     status_path = out / MINUTES_STATUS_FILE
-    per_request = settings.minute_bars_per_page
-    size = settings.symbols_per_read
-    todo = [s for s in sorted(runs_by_symbol) if not (directory / f"{s}.jsonl").exists()]
+    statuses = [s for s in load_statuses(out) if (directory / f"{s['symbol']}.jsonl").exists()]
+    held: dict[str, list[tuple[str, str]]] = {}
+    for status in statuses:
+        held.setdefault(status["symbol"], []).append(
+            (status["first_session"], status["last_session"]))
+    todo = [s for s, runs in sorted(runs_by_symbol.items()) if held.get(s) != [
+        (run[0].ny_date.isoformat(), run[-1].ny_date.isoformat()) for run in runs]]
+    statuses = [s for s in statuses if s["symbol"] not in set(todo)]
     log(f"minutes: {len(todo)} of {len(runs_by_symbol)} symbols to fetch")
     for start in range(0, len(todo), settings.symbols_per_wave):
-        wave = todo[start:start + settings.symbols_per_wave]
-        cursors = [_Cursor(s, run, run[-1].regular_close)
-                   for s in wave for run in runs_by_symbol[s]]
-        while True:
-            active = [c for c in cursors if not c.done]
-            if not active:
-                break
-            by_end: dict[datetime, list[_Cursor]] = {}
-            for cursor in active:
-                by_end.setdefault(cursor.end, []).append(cursor)
-            for end, group in sorted(by_end.items(), reverse=True):
-                for chunk in _unique_chunks(group, size):
-                    symbols = [c.symbol for c in chunk]
-                    page = source.minute_bars(symbols, end, per_request)
-                    for cursor in chunk:
-                        own = [b for b in page if b.symbol == cursor.symbol]
-                        _accept(cursor, own, settings.minute_max_pages_per_run)
-        statuses: list[RunStatus] = []
-        for symbol in wave:
-            mine = [c for c in cursors if c.symbol == symbol]
-            bars = sorted((b for c in mine for b in c.bars.values()), key=lambda b: b.start)
-            statuses.extend(_status(c) for c in mine)
+        wave = {s: [_Cursor(s, run, run[-1].regular_close) for run in runs_by_symbol[s]]
+                for s in todo[start:start + settings.symbols_per_wave]}
+        for symbol, cursors in wave.items():
+            for cursor in cursors:
+                while not cursor.done:
+                    page = source.minute_bars([symbol], cursor.end,
+                                              settings.minute_bars_per_page)
+                    _accept(cursor, page, settings.minute_max_pages_per_run)
+                statuses.append(asdict(_status(cursor)))
+        _write_lines(status_path, statuses)
+        for symbol, cursors in wave.items():
+            bars = sorted((b for c in cursors for b in c.bars.values()), key=lambda b: b.start)
             _write_lines(directory / f"{symbol}.jsonl", (bar_record(b) for b in bars))
-        with open(status_path, "a", encoding="utf-8") as handle:
-            for status in statuses:
-                handle.write(json.dumps(asdict(status), sort_keys=True) + "\n")
-        log(f"minutes: {min(start + len(wave), len(todo))} of {len(todo)} symbols, "
-            f"{source.requests} requests")
-
-
-def _unique_chunks(group: list[_Cursor], size: int) -> list[list[_Cursor]]:
-    """Chunks of at most `size` cursors with distinct symbols (one symbol per request slot)."""
-    chunks: list[list[_Cursor]] = []
-    for cursor in group:
-        target = next((c for c in chunks
-                       if len(c) < size and all(x.symbol != cursor.symbol for x in c)), None)
-        if target is None:
-            chunks.append([cursor])
-        else:
-            target.append(cursor)
-    return chunks
+        log(f"minutes: {start + len(wave)} of {len(todo)} symbols, {source.requests} requests")
 
 
 def load_statuses(out: Path) -> list[dict[str, Any]]:

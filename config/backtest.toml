@@ -20,11 +20,15 @@ minute_max_pages_per_run = 40
 # Symbols fetched together before their bar files are written (bounds memory: a wave's bars are all held, and the nightly
 # job shares a 2 GB server with the bot; a rerun skips written symbols); count; read by backtest/fetch.py.
 symbols_per_wave = 10
-# Failures of one market-data read in a row (no answer at all, or an HTTP 5xx) before the run refuses; the same read
-# is sent again after each earlier one. Reads only, never an order. Count; read by backtest/fetch.py (Steady).
+# Failures of one market-data read in a row (no answer at all, an HTTP 429 or a 5xx) before the run refuses; the same
+# read is sent again after each earlier one. Reads only, never an order. Count; read by backtest/fetch.py (Steady).
 read_failures_in_a_row = 5
 # Seconds waited before a read that got no answer or a 5xx is sent again; seconds; read by backtest/fetch.py (Steady).
 read_failure_wait_seconds = 30
+# Market-data requests sent per minute once one was refused with HTTP 429 (too many requests), for the rest of that run;
+# before the first 429 there is no pause. Massive's limit for a key without a paid stocks plan is 5 a minute (paid plans
+# have none). The refused read itself is sent again after one minute; count per minute; read by backtest/fetch.py (Steady).
+limited_reads_per_minute = 5
 # Worker processes for the strategy run (one symbol per task); count; read by backtest/run.py.
 workers = 4
 # Bootstrap resamples of the per-trade R for the confidence interval of the mean; count; read by backtest/report.py.
@@ -47,9 +51,8 @@ holdout_percent = 33
 # NYSE American and NYSE Arca; the universe's ticker types are [massive] stock_types in bot.toml; read by
 # backtest/fetch.py.
 exchanges = ["XNAS", "XNYS", "XASE", "ARCX"]
-# Symbols handled together in one daily chunk file and in one minute-bar read group; the daily bars come from one
-# whole-market Massive read per session, the minute bars from one Massive read per symbol, so this only sizes files
-# and progress lines; count; read by backtest/fetch.py.
+# Symbols handled together in one daily chunk file; the daily bars come from one whole-market Massive read per session,
+# so this only sizes files and progress lines; count; read by backtest/fetch.py.
 symbols_per_read = 20
 # M1 bars one minute-bar page keeps per symbol before the fetch pages further back; at minute_page_limit every bar one
 # Massive read returns is kept, so a page covers its whole lookback window; count; read by backtest/fetch.py.
