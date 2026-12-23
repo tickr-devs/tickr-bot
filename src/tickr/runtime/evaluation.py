@@ -646,8 +646,7 @@ class Evaluator:
                                                      for d in history.sessions)
             bars = (() if history is None else tuple(history.bars)) + tuple(kept.bars)
             last = kept.bars[-1]
-        quote, previous = ((late_quote, None) if late
-                           else self.inbox.latest_and_previous(symbol))
+        quote = late_quote if late else self.inbox.latest(symbol)
         if position is not None and not late:
             # An exit goes out on the strategy's word alone, with no admission to check the
             # quote's age, so a held position is decided only on a quote admission would take
@@ -677,8 +676,7 @@ class Evaluator:
         # time of this decision: the reads above take time, and the tick's own start would make
         # a quote received meanwhile look like the future and an old one look fresh.
         self.desk.on_decision(decision, bar_start=last.start, quote=quote,
-                              now=self.now(), last_bar=last,
-                              previous_quote=previous)
+                              now=self.now())
         # Observers size on the values their recorded settings version names: the started ones.
         self.contexts.append(ObserverFeed(
             replace(context, sizing=SizingLimits.of(self.config.risk)),

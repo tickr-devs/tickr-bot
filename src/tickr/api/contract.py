@@ -940,6 +940,16 @@ class DevicesV1:
 
 
 @dataclass(frozen=True)
+class OnboardingV1:
+    """GET /account/onboarding and POST /account/onboarding/tour-seen (api/onboarding.py): when
+    the caller's account finished or skipped the first-run tour, UTC, or null while it has not.
+    One mark per account, shared by the site and every app; set once, never cleared."""
+
+    tour_seen_at: datetime | None
+    api_version: int = _const(API_VERSION)
+
+
+@dataclass(frozen=True)
 class SessionV1:
     """POST /session and POST /session/refresh on the remote port: a signed-in device's token
     pair (api/sessions.py). `access_token` is the bearer token until it expires; the app then
@@ -1929,7 +1939,8 @@ class DayEventKind(StrEnum):
     ORDER_REFUSED = "order-refused"  # an order was not created or was rejected: symbol, leg,
     # cause (the broker's or our own code)
     STOP_PLACED = "stop-placed"  # the broker took a stop order: symbol, quantity, stop_price
-    STOP_MOVED = "stop-moved"  # a stop replace was confirmed: symbol, stop_price
+    STOP_MOVED = "stop-moved"  # a stop replace was confirmed, or the bot raised the stop it
+    # watches itself (once per trade and minute, the minute's last raise): symbol, stop_price
     EXIT_REQUESTED = "exit-requested"  # the bot asked to close a trade: symbol, cause
     TRADE_CLOSED = "trade-closed"  # a trade ended: symbol, cause (exit reason)
     FENCE_SET = "fence-set"  # new entries blocked: subject (the fence), symbol when one, cause.
@@ -4001,6 +4012,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "paired-v1": PairedV1,
     "session-v1": SessionV1,
     "devices-v1": DevicesV1,
+    "onboarding-v1": OnboardingV1,
     "command-challenge-v1": CommandChallengeV1,
     "broker-v1": BrokerV1,
     "pending-commands-v1": PendingCommandsV1,

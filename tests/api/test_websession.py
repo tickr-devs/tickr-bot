@@ -306,10 +306,23 @@ def test_a_signed_out_tab_never_spends_the_shared_address_budget(settings, serve
     server = serve(settings)
     for _ in range(settings.auth_failures + 2):  # opening with no cookie
         assert turned_away(server) == live.ACCESS_EXPIRED
-    assert opened(server, provider)[0]  # the budget is untouched: a sign-in still works
+    cookie = opened(server, provider)[0]  # the budget is untouched: a sign-in still works
     for _ in range(settings.auth_failures + 1):  # a cookie that matches nothing does count
         code = turned_away(server, "__Host-tickr_session=forged")
     assert code == live.TOO_MANY
+    assert reads(server, cookie)  # the signed-in browser behind that address still opens it
+
+
+def test_a_blocked_address_takes_each_credential_only_where_it_belongs(settings, serve, provider):  # noqa: F811
+    server = serve(replace(settings, auth_failures=1))
+    cookie, _, _ = opened(server, provider)
+    token = doc(sign_in(server, grant(provider, sv=0))[1])["access_token"]
+    assert remote(server, "GET", "/status", token="wrong")[0].status == 401
+    assert remote(server, "GET", "/status", token="wrong")[0].status == 429  # blocked
+    # A browser's secret is known but is no bearer token; an app's token is never a cookie.
+    resp, payload = remote(server, "GET", "/status", token=cookie.split("=", 1)[1])
+    assert resp.status == 401 and "not a bearer token" in doc(payload)["cause"]
+    assert turned_away(server, f"__Host-tickr_session={token}") == live.TOO_MANY
 
 
 def test_a_lapsed_browser_session_is_removed_at_the_next_sign_in(settings, serve, provider):  # noqa: F811
@@ -444,3 +457,22 @@ def test_a_browser_page_signs_the_accounts_other_devices_out(settings, serve, pr
     cookie, _, _ = opened(server, provider)
     with page(server, cookie) as ws:
         assert ask(ws, "d1", "DELETE", "/devices?others=1")["status"] == 404
+
+
+def test_a_browser_page_reads_and_sets_the_accounts_mark(settings, serve, provider):  # noqa: F811
+    routes = frozenset({"/account/onboarding"})
+    on = replace(settings, web=replace(settings.web, read_routes=routes))
+    server = serve(on)
+    assert sign_in(server, grant(provider, sv=0), "Dana iPhone")[0].status == 200
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as ws:
+        assert ask(ws, "r1", "GET", "/account/onboarding")["body"]["tour_seen_at"] is None
+        answer = ask(ws, "w1", "POST", "/account/onboarding/tour-seen", body={})
+        assert answer["status"] == 200, answer
+        assert answer["body"]["tour_seen_at"] is not None
+    # Over HTTP the cookie sets nothing, and a page that does not read the marks cannot set them.
+    assert web(server, "POST", "/account/onboarding/tour-seen", cookie, body={})[0].status == 403
+    server = serve(replace(on, web=replace(settings.web, read_routes=frozenset({"/status"}))))
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as ws:
+        assert ask(ws, "w1", "POST", "/account/onboarding/tour-seen", body={})["status"] == 404

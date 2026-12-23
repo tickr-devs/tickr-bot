@@ -25,13 +25,18 @@ environment, and today's keys come from the bot's env file.
 4. The worker checks the grant itself (`api/brokergrant.py`), spends it, opens the envelope and
    starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders.
 5. The owner picks the account by a one-use handle, with a grant for that.
-6. The worker writes the change as pending, which closes the trading gate, stores the key under a new
+6. The worker writes the change as pending, which closes entries, stores the key under a new
    generation and names it in the key state (`broker/keyworker.py`). The old key stays in the
    store. The change ends once a restarted bot reads the chosen account with the new key; every
    other stored key is deleted just before that.
 
-Removing the key takes a grant of its own, for one of two ways. Both close the trading gate at
-once.
+The API reaches the worker only through a Unix socket (`broker/keysocket.py`) that answers no
+other account: one request, one answer. A refusal carries the worker's own words and nothing of
+the request. A lost answer is not asked for again, since the grant is spent. A read tells what
+came of it: a new key by its attempt, an account choice or a removal by the committed generation
+and the pending change, which it carries too.
+
+Removing the key takes a grant of its own, for one of two ways. Both close entries at once.
 `remove_now` takes the key out of the key state in the same step: a position that is still open
 keeps only the stops already at the broker. `remove_when_flat` waits until the broker shows no
 position, no working order and no order with an unknown outcome, and can be turned into
@@ -78,16 +83,17 @@ entry and `broker/keystate.py` is what writes it. No key and no account id is in
 | `owner`, `account_digest` | Who entered the key and which account it is for; null without a key. |
 | `pending` | The change under way. While it is set, no entry is sent. |
 
-A worker that stops halfway leaves `pending` set, so the gate stays closed until the change is
+While entries are closed, sells, stop moves and cancels still pass on the key the bot was started
+with (`trading_gate(protective=True)`), so an open position keeps its stop and its exit. That ends
+when the owner takes the key out: at `remove_now` at once, at `remove_when_flat` once the account
+is flat. A state file that is lost or damaged closes entries only. In an environment that needs
+the owner authorization file, that file must name the generation the bot runs.
+
+A worker that stops halfway leaves `pending` set, so entries stay closed until the change is
 settled.
 
 ## Not yet done
 
-A pending change closes the gate for every send today, exits and stops included. Before
-`credential_state_file` is set, the gate has to let protective sends through while the bot still
-runs the key it was started with; without that, `remove_when_flat` and a replacement leave an open
-position with only the stops already at the broker.
-
-The worker process and its socket, its private key and data key on the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
+The worker process that runs the socket, its private key and data key on the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
 changes in `GET /broker`, the restart that applies a key, and the page itself. Before any of it is
 switched on, the whole path gets a security review of its own.

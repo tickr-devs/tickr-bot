@@ -37,14 +37,7 @@ from tickr.broker.base import (
 from tickr.broker.budget import RequestBudget, RouteLimit
 from tickr.broker.choice import ChoiceUnreadable, handle_key, read_choice
 from tickr.broker.webull.adapter import (
-    BLOCKED_PROFILE_STATUSES,
-    ENTRY_PROFILE_STATUSES,
-    SOURCE_PROFILES,
-    SOURCE_TRADE_INSTRUMENT,
     WebullBroker,
-    read_profiles,
-    read_trade_instrument,
-    tradability_state,
 )
 from tickr.broker.webull.events import (
     SdkTradeEventsSource,
@@ -88,16 +81,12 @@ from tickr.config import Config, trading_gate
 __all__ = [
     "ACCOUNT_FREE_ROUTES",
     "AdapterConfigError",
-    "BLOCKED_PROFILE_STATUSES",
     "BrokerReadFailed",
     "DETAIL_NOT_VISIBLE",
-    "ENTRY_PROFILE_STATUSES",
     "ForeignOrdersUnreadable",
     "GATE_CLOSED",
     "MalformedResponse",
     "Route",
-    "SOURCE_PROFILES",
-    "SOURCE_TRADE_INSTRUMENT",
     "SdkTradeEventsSource",
     "SdkTransport",
     "TradeEventsSettings",
@@ -120,12 +109,9 @@ __all__ = [
     "read_order_detail",
     "read_order_rows",
     "read_positions",
-    "read_profiles",
     "read_replace_ack",
-    "read_trade_instrument",
     "settings_from_config",
     "to_decimal",
-    "tradability_state",
     "trade_event_record",
     "trade_events_source_from_config",
 ]
@@ -198,7 +184,7 @@ def broker_from_config(config: Config, transport: Transport | None = None,
         config.connection.open_orders_max_pages,
         capabilities_from_config(config),
         (config.orders.client_order_id_prefix, config.orders.probe_client_order_id_prefix),
-        gate=lambda: trading_gate(config),
+        gate=lambda protective: trading_gate(config, protective=protective),
         history_max_pages=config.connection.history_max_pages,
         history_fill_max_pages=config.broker.history_fill_max_pages,
         cash_activities_max_pages=config.connection.cash_activities_max_pages,

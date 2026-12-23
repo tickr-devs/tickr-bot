@@ -60,8 +60,6 @@ cause. Each blocks that one entry only; the bot tries again at the next signal.
 | `QUOTE_STALE` | The quote is too old. | Nothing. |
 | `SPREAD_TOO_WIDE` | The gap between bid and ask is wider than allowed. | Nothing. |
 | `PRICE_OUTSIDE_WINDOW` | The current price left the entry price window. | Nothing. |
-| `PRICE_COLLAR_UNKNOWN` | The price collar is on, but the last bar's close or the previous quote it compares the limit with is missing or too old. | Nothing; it waits for fresh prices. |
-| `PRICE_COLLAR_BREACH` | The limit price is too far from the last bar's close or from the previous quote, more than the price collar allows. | Nothing, or review the collar settings. |
 | `QUANTITY_BELOW_ONE` | The size works out to less than one share. | Nothing, or review the risk settings. |
 | `QUANTITY_NOT_WHOLE` | The size is not a whole number of shares. | Report it. |
 | `NOTIONAL_OVER_CAP` | The trade would cost more than the per-trade limit. | Nothing, or raise the limit. |
@@ -78,12 +76,6 @@ cause. Each blocks that one entry only; the bot tries again at the next signal.
 | `BUYING_POWER_SHORT` | There is not enough buying power for the trade. | Nothing, or add funds. |
 | `ENTRY_BUDGET_UNAVAILABLE` | The broker request budget has no room for the entry order. | Nothing. |
 | `STOP_BUDGET_UNAVAILABLE` | There is no request room left for the protective stops, so no entry is allowed. | Nothing. |
-| `TRADABILITY_BUDGET_UNAVAILABLE` | The tradability check is on, but the broker request budget has no room for its two reads. | Nothing. |
-| `TRADABILITY_UNKNOWN` | The tradability check is on, but the broker did not say clearly whether the stock can be traded now (an answer was missing, unknown or not read). | Nothing; if it stays, check that `tickr probe-tradability` has run and the settings match its answers. |
-| `INSTRUMENT_HALTED` | The broker says trading in this stock is halted. | Nothing. |
-| `INSTRUMENT_CLOSE_ONLY` | The broker allows only closing trades in this stock, so no new entry. | Nothing. |
-| `INSTRUMENT_DENIED` | The broker does not allow trading this stock. | Nothing. |
-| `INSTRUMENT_NOT_TRADABLE` | The broker's profile of this stock has a status the settings list as not tradable. | Nothing, or review that list in the settings. |
 | `ENGINE_REFUSED` | The checks passed but the trading engine refused to open the trade; its own text says why. | Read the recorded text. |
 
 ### Entry fences: `tickr.engine.core.Fence`
@@ -280,7 +272,7 @@ risk). **Today** means look before the next session. **Info** means no action is
 | `flatten-after-close` | Now | A close was due while the market was shut; no order was sent. See [operations.md](operations.md#flatten-after-close). |
 | `fees-unknown` | Today | An order's broker fees are not known, so today's money is unknown and entries are refused. Wait for the fees to appear; if they do not, report it. |
 | `fees-corrected` | Info | The account's cash activity showed the recorded fees were wrong, and they were replaced. |
-| `remote-auth-blocked` | Today | The API's remote port refuses an address (or, with a full table, every new address) after too many failed token or pairing-code checks. If it is not one of your devices, nothing to do: the limit holds. If it is yours, wait the time in the alert, then re-pair the device (or revoke a stale one sharing its address). Always sent on every channel: it cannot be switched off. See [api.md](api.md#failed-authentication-limit). |
+| `remote-auth-blocked` | Today | The API's remote port refuses an address (or, with a full table, every new address) after too many failed token or pairing-code checks. Nothing to do: the limit holds, and your signed-in devices keep working from that address. If the device that failed is yours, wait the time in the alert, then sign in or pair it again. Several addresses blocked within one watchdog check come as one message with a count; the rest are in `data/alerts.jsonl` and api.log. Always sent on every channel: it cannot be switched off. See [api.md](api.md#failed-authentication-limit). |
 | `api-credentials-unexpected` | Today | The API holds a credential variable it must not have. See [deploy-server.md](deploy-server.md#the-api-holds-no-webull-credential). |
 | `protection-change-ignored` | Today | The bot saw a settings file change while running and did not adopt it (a looser value, an invalid file, or a change of a non-protection setting). The protection in force stays as it is; the file is read again at the next start, so check it now if you did not expect the change. |
 | `risk-command-used` | Today | A paired device (or the local port) turned entries back on or started the bot. If you did not do this, revoke that device. Always sent on every channel: it cannot be switched off. See [operations.md](operations.md#risk-command-used). |

@@ -18,7 +18,7 @@ from tickr.api.server import make_server, settings_from_config
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import ny_date_of
 from tickr.config import GateResult
-from tickr.engine.core import Engine, Leg
+from tickr.engine.core import STOP_TRAILED, Engine, Leg
 from tickr.store import Store
 
 from .samples import T0
@@ -92,6 +92,30 @@ def test_a_trade_reads_as_entry_fills_stop_and_close(tmp_path):
     assert seqs == sorted(seqs)
     body = contract.to_jsonable(document)
     assert errors(contract.json_schema(contract.DayEventsV1), body) == []
+
+
+def test_raises_of_a_watched_stop_read_as_moves_one_per_trade_and_minute(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    first = T0.replace(second=0, microsecond=0)
+    clock = [first]
+    store = Store.open(path, busy_timeout_seconds=0, now=lambda: clock[0])
+    try:
+        engine = make(store, FakeBroker())
+        trades = [engine.open_trade(symbol, D(2), D("10.00"), D("9.80"), D("1"))
+                  for symbol in ("ABC", "XYZ")]
+        raises = [(0, 0, "9.85"), (5, 0, "9.90"), (7, 1, "9.82"), (9, 0, "9.95"), (61, 0, "10.05")]
+        for seconds, which, to in raises:
+            clock[0] = first + timedelta(seconds=seconds)
+            with store.transaction():
+                store.append(STOP_TRAILED, {"from": D("9.80"), "to": D(to), "bid": D("10.20"),
+                                            "distance": D("0.20")},
+                             key=trades[which], run_id=engine.run_id)
+    finally:
+        store.close()
+    moved = [(e.symbol, e.stop_price, (e.at - first).total_seconds())
+             for e in day_events(path, ny_date_of(first)).events
+             if e.kind is K.STOP_MOVED]
+    assert moved == [("XYZ", D("9.82"), 7), ("ABC", D("9.95"), 9), ("ABC", D("10.05"), 61)]
 
 
 def test_another_day_is_empty_and_no_database_says_so(tmp_path):
