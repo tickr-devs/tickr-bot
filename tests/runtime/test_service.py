@@ -24,6 +24,7 @@ from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
 from tickr.data.base import FakeMarketData
 from tickr.engine.core import CLOSING_HOLD, Engine, Fence, Leg, TradeState
+from tickr.live.control import StoreUnusable
 from tickr.lock import SingleInstanceLock
 from tickr.runtime import service, stopmarker
 from tickr.runtime.watchdog import BYTES_PER_MB
@@ -579,6 +580,21 @@ def test_cli_run_stops_on_sigterm(tmp_path, monkeypatch):
     database, _ = cli.data_paths(cfg)
     store = Store.open(database, busy_timeout_seconds=0)
     assert store.last_run()["end_cause"] == "stopped (SIGTERM)"
+    store.close()
+
+
+def test_cli_run_records_why_the_live_switch_refused_its_start(tmp_path, monkeypatch):
+    bot_toml = copy_config(tmp_path)
+
+    def adapters(cfg, on_error, on_token):
+        raise StoreUnusable("the live control store has an unknown layout")
+    monkeypatch.setattr(cli, "RUN_ADAPTERS", adapters)
+    monkeypatch.setattr(cli, "NOW", lambda: MONDAY_11)
+    with pytest.raises(StoreUnusable):
+        cli.main(["--config", str(bot_toml), "run"])
+    database, _ = cli.data_paths(config.load(bot_toml))
+    store = Store.open(database, busy_timeout_seconds=0)
+    assert store.last_run()["end_cause"] == "the live control store has an unknown layout"
     store.close()
 
 

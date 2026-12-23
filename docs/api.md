@@ -599,7 +599,8 @@ clients show the text.
   `cancel_crashed`;
   `cancel_failed`; `cancel_not_sent` `{seconds}`; `given_up_order_filled`,
   `working_not_in_records`; `foreign_position`; `foreign_order`; `quantity_mismatch`
-  `{held, expected}`; `shutting_down`; `operator_command`, `operator_emergency`;
+  `{held, expected}`; `shutting_down`; `operator_command`, `operator_emergency`,
+  `pause_unknown` (the bot changed environments and could not read the pause of the one before);
   `replace_unresolved` `{stop_price}`; `held_after_replace`, `held_untracked_sell`
   `{orders, symbol}`; `exit_not_filled` `{order, quantity, symbol, seconds, filled, state}`;
   `close_not_sent` `{quantity, expected, symbol}` plus why the close was not due: `{session}`

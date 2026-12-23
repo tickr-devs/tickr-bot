@@ -295,6 +295,9 @@
   "order_not_listed": [
    []
   ],
+  "pause_unknown": [
+   []
+  ],
   "positions_read_failed": [
    [
     "error"

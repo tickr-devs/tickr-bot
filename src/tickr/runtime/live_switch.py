@@ -26,7 +26,7 @@ from tickr.api.contract import write_atomic
 from tickr.broker.base import Refused
 from tickr.config import Config, GateResult, trading_gate
 from tickr.engine.core import BrokerView, Engine, Fence
-from tickr.live.control import Flat, LiveRefused, State, Store, Switch, Winding
+from tickr.live.control import Flat, LiveRefused, State, Store, StoreUnusable, Switch, Winding
 from tickr.live.fence import LiveFence
 from tickr.runtime.restartrequest import RestartRequestRefused, request_path, write_request
 from tickr.store import Store as Database
@@ -104,7 +104,8 @@ def _pause(database: Database) -> tuple[str, str, float] | None:
 
 
 class LiveSwitch:
-    """`fence`: the adapter's, in an environment that has one."""
+    """`fence`: the adapter's, in an environment that has one. `store`: None opens it at the first
+    pass that needs it."""
 
     def __init__(self, engine: Engine, store: Store | None, fence: LiveFence | None,
                  now: Callable[[], datetime]) -> None:
@@ -123,9 +124,9 @@ class LiveSwitch:
     @classmethod
     def of(cls, engine: Engine, fence: LiveFence | None,
            now: Callable[[], datetime]) -> LiveSwitch:
-        config = engine.config
-        used = fence is not None or live_environments(config)
-        return cls(engine, open_store(config) if used else None, fence, now)
+        """Where Live trades, a store that cannot be opened refuses the start (StoreUnusable).
+        Elsewhere the bot runs without it and opens it at a later pass."""
+        return cls(engine, None if fence is None else open_store(engine.config), fence, now)
 
     def start(self) -> None:
         """This process is the environment's sender from now on."""
@@ -145,7 +146,7 @@ class LiveSwitch:
             self._fence.config = config
 
     def step(self) -> None:
-        if self._store is None:
+        if self._fence is None and not live_environments(self._config):
             return
         at = self._now()
         view = self._engine.broker_view
@@ -155,13 +156,18 @@ class LiveSwitch:
         self._try("switch", self._live if self._fence is not None else self._home)
 
     def _home(self) -> None:
-        """No environment of the switch runs: move to the one Live was turned on for."""
-        self._block = None
+        """No environment of the switch runs: move to the one Live was turned on for. Entries stay
+        stopped once the restart was asked for, and until every switch was read as off."""
+        if self._moved:
+            return
+        if self._store is None:
+            self._store = open_store(self._config)
         for name in live_environments(self._config):
             if self._store.switch(name).state is not State.OFF:
                 self._block = STARTING
                 self._move(name)
                 return
+        self._block = None
 
     def _live(self) -> None:
         self._block = UNREADABLE  # until the switch is read
@@ -200,9 +206,9 @@ class LiveSwitch:
         return bool(self._engine.trades() or self._engine.live_orders())
 
     def _move(self, environment: str) -> None:
-        if self._moved or self._open():
-            return
         config = self._config
+        if environment == config.environment_name or self._moved or self._open():
+            return
         path = config.root / config.run.data_dir / config.live.environment_file
         if environment == config.default_environment:
             path.unlink(missing_ok=True)
@@ -216,7 +222,7 @@ class LiveSwitch:
         """A failure is journaled once per stretch and tried again on the next pass."""
         try:
             act()
-        except (sqlite3.Error, OSError, RestartRequestRefused) as exc:
+        except (sqlite3.Error, OSError, RestartRequestRefused, StoreUnusable) as exc:
             if what not in self._failing:
                 self._journal(MOVE_FAILED, {"what": what, "error": type(exc).__name__})
             self._failing.add(what)

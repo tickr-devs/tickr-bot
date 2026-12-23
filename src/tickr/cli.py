@@ -1010,6 +1010,7 @@ def _run(path: Path) -> int:
     from tickr.api.settingsapply import promote_at_start
     from tickr.data.capture import BOT_START, BOT_STOP, CaptureError, CaptureWriter
     from tickr.data.health import StreamHealth
+    from tickr.live.control import StoreUnusable
     from tickr.observers.errors import ObserverError
     from tickr.runtime import service
     from tickr.runtime.account import AccountReads
@@ -1181,6 +1182,9 @@ def _run(path: Path) -> int:
             how = (f"operator command {bot.stopped_by}" if bot.stopped_by is not None
                    else "broker key removed" if bot.key_removed else stop.signal_name)
             cause = f"stopped ({how})" if clean else "shutdown-deadline"
+        except StoreUnusable as exc:  # Live trades here: no start without its switch
+            cause = str(exc)
+            raise
         finally:
             # Each step guarded: a failing SDK disconnect must not skip recording the run end.
             # The discovery pass in flight ends before the capture files close.

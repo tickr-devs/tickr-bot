@@ -30,7 +30,7 @@ from pathlib import Path
 
 from tickr.api import stepup
 
-SCHEMA_VERSION = 1  # layout of the store (user_version); a store of another version is refused
+SCHEMA_VERSION = 2  # layout of the store (user_version); a store of another version is refused
 MIN_SQLITE = (3, 35, 0)  # RETURNING and the strict DDL below (protocol floor, as tickr-auth)
 MESSAGE_PREFIX = "tickr-live-on/v2"  # first line of the confirmed bytes: they mean nothing else
 INTENT_ID_BYTES = 16  # 128 random bits per intent id (protocol constant)
@@ -207,19 +207,30 @@ CREATE TABLE admissions (op_id TEXT PRIMARY KEY, environment TEXT NOT NULL,
 """
 
 
+class StoreUnusable(RuntimeError):
+    """The control store cannot be opened; the text is the cause (names and types only)."""
+
+
 class Store:
     """The control store (one file under the bot's data folder). Every method that writes is
     one transaction; readers see either all of it or none."""
 
     def __init__(self, path: Path) -> None:
-        if sqlite3.sqlite_version_info < MIN_SQLITE:
-            raise RuntimeError("SQLite is older than the live control store needs")
         self._path = path
+        try:
+            self._prepare(path)
+        except (sqlite3.Error, OSError) as exc:
+            raise StoreUnusable(
+                f"the live control store cannot be opened ({type(exc).__name__})") from exc
+
+    def _prepare(self, path: Path) -> None:
+        if sqlite3.sqlite_version_info < MIN_SQLITE:
+            raise StoreUnusable("SQLite is older than the live control store needs")
         # Created owner-only before SQLite opens it, so it is never readable by others.
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
-                raise RuntimeError("the live control store is open to other accounts")
+                raise StoreUnusable("the live control store is open to other accounts")
         finally:
             os.close(fd)
         with self._write() as db:
@@ -231,7 +242,7 @@ class Store:
                     db.execute(statement)
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             elif version != SCHEMA_VERSION:
-                raise RuntimeError("the live control store has an unknown layout")
+                raise StoreUnusable("the live control store has an unknown layout")
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:

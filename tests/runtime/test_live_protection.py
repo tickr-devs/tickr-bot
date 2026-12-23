@@ -22,8 +22,10 @@ from tickr import config, overrides, settings_version
 from tickr.api import contract as api
 from tickr.api.history import trade_strategy
 from tickr.api.settingsapply import edited
+from tickr.broker.base import Refused
 from tickr.demo.world import cash_account
 from tickr.engine.core import Leg
+from tickr.live import control
 from tickr.runtime import entries, service
 from tickr.runtime.alerts import AlertKind
 from tickr.runtime.live_switch import LiveSwitch
@@ -466,8 +468,12 @@ def test_the_live_fence_starts_before_recovery_and_follows_an_adopted_limit(tmp_
     rig.service.watch = None
     write(rig.path, (SLOTS, "2"))
     seen = []
-    fence = SimpleNamespace(config=rig.cfg, begin=lambda: seen.append("begin"))
-    rig.service.live = LiveSwitch(rig.desk.engine, None, fence, lambda: NOW)
+
+    def no_key():
+        raise Refused("authority_unknown")
+    fence = SimpleNamespace(config=rig.cfg, begin=lambda: seen.append("begin"), authority=no_key)
+    rig.service.live = LiveSwitch(rig.desk.engine, control.Store(tmp_path / "live.sqlite3"), fence,
+                                  lambda: NOW)
     recover = rig.desk.engine.recover
     monkeypatch.setattr(rig.desk.engine, "recover", lambda: (seen.append("recover"), recover()))
     passes = iter([False, True])

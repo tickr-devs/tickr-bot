@@ -184,6 +184,88 @@ def test_an_unreadable_switch_stops_entries_in_its_own_environment_only(live, pa
         assert len(bot.engine.store.journal(live_switch.MOVE_FAILED)) == 1
 
 
+def test_an_unreadable_switch_keeps_entries_stopped_once_live_was_seen_on(paper, monkeypatch):
+    def broken(*_):
+        raise sqlite3.OperationalError("locked")
+    arm(paper.sender)
+    for open_orders in (["one"], []):  # still waiting, then with the restart asked for
+        with monkeypatch.context() as patch:
+            patch.setattr(paper.engine, "live_orders", lambda: open_orders)  # noqa: B023
+            paper.step(read=False)
+        with monkeypatch.context() as patch:
+            patch.setattr(control.Store, "switch", broken)
+            paper.step(read=False)
+        assert paper.block() == live_switch.STARTING
+    assert len(moves(paper)) == 1
+    paper.sender.fence._store.off(paper.sender.fence.config.environment_name)
+    paper.step()
+    assert paper.block() == live_switch.STARTING  # the restart is still to come
+
+
+def test_off_before_the_paper_trade_closes_lets_entries_go_on(paper, monkeypatch):
+    arm(paper.sender)
+    monkeypatch.setattr(paper.engine, "live_orders", lambda: ["one"])
+    paper.step(read=False)
+    assert paper.block() == live_switch.STARTING
+    store, name = paper.sender.fence._store, paper.sender.fence.config.environment_name
+    store.off(name)
+    store.finish_off(name, control.Flat(paper.sender.fence.authority().account_digest,
+                                        paper.sender.now))
+    paper.step(read=False)
+    assert (paper.block(), moves(paper)) == (None, [])
+
+
+def test_live_off_in_the_configured_environment_asks_for_no_restart(live, repo):  # noqa: F811
+    home = replace(repo, default_environment=repo.environment_name)
+    live.engine.config = home
+    live.switch = LiveSwitch(live.engine, live.sender.fence._store, live.sender.fence,
+                             lambda: live.sender.now)
+    live.sender.fence._store.off(repo.environment_name)
+    for _ in range(4):
+        live.step()
+    assert (live.block(), state(live).state) == (live_switch.OFF, State.OFF)
+    assert moves(live) == [] and not live.request.exists()
+
+
+def test_a_store_that_cannot_be_opened_refuses_only_the_environment_live_trades_in(
+        paper, repo):  # noqa: F811
+    path = repo.root / repo.run.data_dir / repo.live.store_file
+    arm(paper.sender)
+    path.chmod(0o640)
+    with pytest.raises(control.StoreUnusable, match="other accounts"):
+        LiveSwitch.of(paper.engine, paper.sender.fence, lambda: NOW)
+    paper.switch = LiveSwitch.of(paper.engine, None, lambda: NOW)
+    paper.step()
+    paper.step()
+    assert paper.block() is None
+    assert [r.body for r in paper.engine.store.journal(live_switch.MOVE_FAILED)] == [
+        {"what": "switch", "error": "StoreUnusable"}]
+    path.chmod(0o600)
+    paper.step()
+    assert named(paper) == repo.environment_name
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda path: path.write_text("not a database" * 100),
+    lambda path: (path.unlink(), path.mkdir())])
+def test_a_damaged_store_is_one_typed_refusal(tmp_path, spoil):
+    path = tmp_path / "live.sqlite3"
+    control.Store(path)
+    spoil(path)
+    with pytest.raises(control.StoreUnusable, match="cannot be opened"):
+        control.Store(path)
+
+
+def test_a_store_of_the_layout_before_is_refused(tmp_path):
+    path = tmp_path / "live.sqlite3"
+    control.Store(path)
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE switch DROP COLUMN winding")
+        db.execute("PRAGMA user_version = 1")
+    with pytest.raises(control.StoreUnusable, match="unknown layout"):
+        control.Store(path)
+
+
 def test_a_restart_that_cannot_be_asked_for_is_tried_again(paper):
     arm(paper.sender)
     paper.request.parent.rmdir()

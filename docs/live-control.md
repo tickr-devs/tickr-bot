@@ -111,8 +111,10 @@ trading gate with its own code; the fence decides about each order by itself.
 ## Storage
 
 One SQLite file, created owner-only (0600) before SQLite opens it; rollback journal, `synchronous
-= FULL`, `BEGIN IMMEDIATE` for every write. Unknown layouts are refused, never migrated silently, and so is
-a file other accounts can open. Settled records older than `[live] record_keep_days` are dropped.
+= FULL`, `BEGIN IMMEDIATE` for every write. A store of another layout is refused, never
+migrated, and so is a file other accounts can open. In the environment Live trades in, a store that
+cannot be opened refuses the bot's start with that cause; a paper bot runs on without it, journals
+`environment-move-failed` and opens it at a later pass. Settled records older than `[live] record_keep_days` are dropped.
 
 How the adapter uses it (`live/fence.py`):
 

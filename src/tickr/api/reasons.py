@@ -187,7 +187,9 @@ _FENCE = {
          + _NUM + r")")),
     "shutting-down": _shapes(("shutting_down", r"shutdown in progress")),
     "entry-stop": _shapes(("operator_command", r"(?:operator command|close-and-stop) \S+"),
-                          ("operator_emergency", r"operator emergency \S+")),
+                          ("operator_emergency", r"operator emergency \S+"),
+                          ("pause_unknown", r"whether new entries were paused before could not "
+                                            r"be read")),
     "replace-unresolved": _shapes(
         ("replace_unresolved", r"stop replace to (?P<stop_price>" + _NUM + r") not confirmed; "
          r"operator must look")),
