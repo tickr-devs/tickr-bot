@@ -293,9 +293,11 @@ class StreamBars:
 
     def refusal(self, cutoff: Any) -> str | None:
         """`bars_gap` while a hole has no known last minute (the stream is down or has sent no
-        bar since it came back), else None. Per-symbol repairs are the reads' business."""
+        bar since it came back), else None; a void one is none. Per-symbol repairs are the
+        reads' business."""
         with self._lock:
-            return "bars_gap" if any(h.last_ms is None for h in self._holes) else None
+            return "bars_gap" if any(h.last_ms is None and not h.void
+                                     for h in self._holes) else None
 
     # --- the whole market's holes (tickr.model.live.StreamTape) -----------------------------
 

@@ -244,11 +244,11 @@ class StreamTape:
         of its own: thousands of REST reads, sent as soon as the holes' last minutes are over."""
         if self._repair is not None and self._repair.is_alive():
             return False
+        if self.symbols is not None and self.stream.bars_live_since(day_start_ns) is not None:
+            self.tape.void_until(day_start_ns)  # a day without a bar yet has no hole either
         if self.refusal(cutoff_ns, day_start_ns) is None or self.symbols is None:
             return True
         if self.stream.bars_refusal(cutoff_ns) is None:
-            if self.stream.bars_live_since(day_start_ns) is not None:
-                self.tape.void_until(day_start_ns)
             self._repair = threading.Thread(target=self._mend, name="model-bars", daemon=True)
             self._repair.start()
         return False

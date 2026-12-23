@@ -142,7 +142,7 @@ class DayScores:
         now = time.monotonic()
         if self._holding is None:
             self._holding = now
-            log.warning("model: the stream dropped, no scores until its hole is repaired")
+            log.warning("model: the stream left a hole, no scores until it is repaired")
         if now - self._holding < self.patience:
             self.stream.wait_mark(self.stream.mark_ns + int(self.step * NS_PER_SECOND), self.step)
             return True

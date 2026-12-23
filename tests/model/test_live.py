@@ -920,7 +920,7 @@ def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, 
     h.thread = SimpleNamespace(is_alive=lambda: False)
 
 
-FAILS = "T002"  # a symbol of every list, with rows each minute
+FAILS, LATE = "T002", "T003"  # symbols of every list, with rows each minute
 
 
 class Aggregates:
@@ -937,6 +937,11 @@ class Aggregates:
         return [{"t": r["window_start"] // MS, "o": r["open"], "h": r["high"], "l": r["low"],
                  "c": r["close"], "v": r["volume"]}
                 for r in b[(at >= int(lo)) & (at <= int(hi))].to_dict("records")]
+
+
+def _without_last_trade(batch, symbol):
+    last = [r for r in batch if r["ev"] == "T" and r["sym"] == symbol][-1]
+    return [r for r in batch if r is not last]
 
 
 def test_after_a_drop_the_closes_wait_for_the_repair_and_then_equal_the_training(world, harness):
@@ -962,6 +967,8 @@ def test_after_a_drop_the_closes_wait_for_the_repair_and_then_equal_the_training
             h.sock.push, h.feed.add = push, add
             h.rest.fail = {FAILS}  # its missed part answers an error once
             lf.backfill.clock = lambda: h.now + 1  # an answer comes after the mark it is asked at
+        if m == down - 1:  # the last trade before the drop is not delivered
+            h.sock.push = lambda batch: push(_without_last_trade(batch, LATE))
         h.feed_to(m)
         h.now = lf._end(m) + 500 * MS
         stream.handle(("mark", h.now))
@@ -973,8 +980,10 @@ def test_after_a_drop_the_closes_wait_for_the_repair_and_then_equal_the_training
             stream.handle(("mark", h.now))
         if held:
             continue
-        day.score(m)
+        scores = day.score(m)
         closed.append(m)
+        if m == up + 2:  # the hole's window has a trade of a minute converted without it
+            assert lf.symbols[LATE].left and scores[LATE].refused == "backfill_missing"
         while lf.histories._running:  # a real minute is longer than a fetch
             time.sleep(0.001)
         left |= {s for s, i in lf.symbols.items() if i.left is not None}
@@ -985,11 +994,26 @@ def test_after_a_drop_the_closes_wait_for_the_repair_and_then_equal_the_training
     again = {u.path.split("/")[3] for u in asked
              if urllib.parse.parse_qs(u.query)["timestamp.gte"] == [midnight]}
     assert again & entered == left & again and entered - left  # most only needed the hole
-    assert FAILS in again & entered and not h.rest.fail  # a failed part: the whole day instead
+    assert {FAILS, LATE} <= again & entered and not h.rest.fail  # the whole day instead
+    assert len([u for u in asked if u.path.endswith(f"/{LATE}")]) == 4  # the part, then the day
     want = world.table[world.table.m == m].sort_values("sym", ignore_index=True)
     names = ["sym", *full.served_features()]
     rows = entry.asked[-1].sort_values("sym", ignore_index=True)
     pd.testing.assert_frame_equal(rows[names], want[names], check_exact=True)
+    h.thread = SimpleNamespace(is_alive=lambda: False)
+
+
+def test_a_day_whose_first_bar_is_late_has_no_hole(world, harness):
+    """The stream was live at 04:00 and no stock has traded yet: the closes go on without rows."""
+    h, stream, lf, _, _, day = _process(harness, frozenset(), 0)
+    day.patience = 0.0
+    h.now = lf._end(0) + 500 * MS
+    stream.handle(("mark", h.now))
+    assert day.due() == 0 and not day._hold() and day.score(0) == {}
+    h.feed_to(1)
+    h.now = lf._end(1) + 500 * MS
+    stream.handle(("mark", h.now))
+    assert day.due() == 1 and not day._hold() and day._holding is None
     h.thread = SimpleNamespace(is_alive=lambda: False)
 
 

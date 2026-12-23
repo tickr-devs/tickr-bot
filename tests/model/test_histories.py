@@ -18,7 +18,7 @@ class Rest:
     """Fetches that end when the test lets them; `refuse`: symbols whose next one fails."""
 
     def __init__(self):
-        self.sent, self.parts, self.refuse = [], [], set()
+        self.sent, self.parts, self.refuse, self.short = [], [], set(), None
         self.open = threading.Event()
         self.open.set()
 
@@ -29,7 +29,7 @@ class Rest:
             self.refuse.discard(symbol)
             raise ModelRefused("http_status", "500")
         return {"trades": SimpleNamespace(recv_ns=5, cause=None),
-                "quotes": SimpleNamespace(recv_ns=7, cause=None)}
+                "quotes": SimpleNamespace(recv_ns=7, cause=self.short)}
 
     def part(self, symbol, starts):
         self.parts.append(starts)
@@ -162,3 +162,18 @@ def test_the_missed_part_is_fetched_from_its_starts_and_a_whole_day_replaces_the
     h.wait(["A", "B"], [], WAIT)
     assert sorted(rest.sent) == ["A", "B"] and rest.parts == [{"trades": 3, "quotes": 4}]
     assert not any(h.unread(s, h.ended(), 7) for s in "AB")
+
+
+def test_a_fetch_with_an_incomplete_window_failed_until_a_later_one_is_whole():
+    h, rest, seen = make()
+    seen |= {"A", "B"}
+    rest.short = "backfill_no_progress"
+    h.ask(["A"])
+    h.ask_part("B", {"trades": 3, "quotes": 4})
+    h.wait(["A", "B"], [], WAIT)
+    assert h.failed == dict.fromkeys("AB", "backfill_no_progress") and not h.ended()
+    assert not any(h.unread(s, h.ended(), 7) for s in "AB")  # asked for again, not waited for
+    rest.short = None
+    h.ask(["A", "B"])
+    h.wait(["A", "B"], [], WAIT)
+    assert not h.failed and set(h.ended()) == {"A", "B"}
