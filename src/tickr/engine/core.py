@@ -231,8 +231,10 @@ OPERATOR_FENCES = frozenset({Fence.STOP_REJECTED, Fence.STOPS_REFUSED,
 CLEARED_BY_CLOSE = (Fence.EXIT_NOT_FILLED, Fence.MARKET_CLOSED)
 # Operator fences about an order the broker refused, kept or may still hold: a close in our
 # records alone does not settle them, two open-orders reads after it do (`_settle_fences`).
-# EXIT_REFUSED needs no count of its own (as `_failed_stop_row` keeps): its trade stays open, and
-# blocks entries, until someone sells the shares by hand, so it cannot repeat unattended.
+# EXIT_REFUSED needs no count of its own (as `_failed_stop_row` keeps): the bot sends no further
+# close while it is set, so the shares leave only through a working broker stop (the normal risk,
+# and a stop the broker took) or by hand, never bought and sold at once. When the stop is refused
+# too, STOP_REJECTED has already counted the trade.
 _SETTLED_BY_TRADE = frozenset({Fence.STOP_REJECTED, Fence.EXIT_REFUSED,
                                Fence.UNPROTECTED_TIMEOUT})  # keyed by trade
 _SETTLED_BY_ORDER = frozenset({Fence.CANCEL_FAILED, Fence.RESURRECTED,
