@@ -24,6 +24,7 @@ from strategy_bars import (
 )
 
 from tickr import config
+from tickr.backtest.gate import GainerGate
 from tickr.observers.loader import load_strategy, parse_modules
 from tickr.replay.__main__ import session_clock
 from tickr.replay.engine import ExitReason, replay
@@ -332,15 +333,24 @@ def test_the_replay_s_kept_series_decides_as_one_rebuilt_every_bar(module, folde
     assert Verdict.ENTER in {r.decision.verdict for r in kept}
 
 
-def test_the_replay_folds_each_bar_into_the_series_once(monkeypatch):
+def _plain(create, *run):
+    replay(create, *run)
+
+
+def _gated(create, *run):
+    replay(lambda: GainerGate(create(), [(SYMBOL, day) for day in PRIOR_DAYS], d("5")), *run)
+
+
+@pytest.mark.parametrize("run", [_plain, _gated, decide])
+def test_the_replay_folds_each_bar_into_the_series_once(run, monkeypatch):
     bars = [b for day in PRIOR_DAYS for b in _flat_day(day)[::5]]
     folded = []
     append = SymbolSeries.append
     monkeypatch.setattr(SymbolSeries, "append",
                         lambda self, bar: (folded.append(bar), append(self, bar))[1])
     settings = load_settings(ROOT / "config" / "replay.toml", BOT_HISTORY)
-    result = replay(lambda: v1.create(values("price-action-v1")), {SYMBOL: bars}, settings,
-                    session_clock(ROOT / "config" / "bot.toml"), SIZING)
+    run(lambda: v1.create(values("price-action-v1")), {SYMBOL: bars}, settings,
+        session_clock(ROOT / "config" / "bot.toml"), SIZING)
     per_day = len(_flat_day(PRIOR_DAYS[0])[::5])
-    history = sum(min(i, BOT_HISTORY) for i in range(result.sessions)) * per_day
-    assert len(folded) == history + result.bars
+    history = sum(min(i, BOT_HISTORY) for i in range(len(PRIOR_DAYS))) * per_day
+    assert len(folded) == history + len(bars)
