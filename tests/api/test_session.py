@@ -590,6 +590,61 @@ def test_a_bad_step_up_key_is_a_bad_request_and_spends_no_grant(settings, serve,
     assert not settings.devices_path.exists() and not settings.signin_used_path.exists()
 
 
+PROOF = {"key_id": "abcd", "object": "abcd"}
+
+
+@pytest.mark.parametrize("proof", [
+    None, "abcd", ["abcd"], {}, {"key_id": "abcd"}, {"object": "abcd"}, PROOF | {"more": "x"},
+    PROOF | {"object": ""}, PROOF | {"key_id": ""}, PROOF | {"object": 7},
+    PROOF | {"key_id": None}])
+def test_a_malformed_step_up_proof_is_a_bad_request_and_spends_no_grant(settings, serve, proof):
+    resp, _ = remote(serve(settings), "POST", "/session", body={
+        "grant": GRANTS["tokens"]["valid"], "name": NAME, "step_up_key": _step_up_key(),
+        "step_up_attestation": proof})
+    assert resp.status == 400
+    assert not settings.devices_path.exists() and not settings.signin_used_path.exists()
+
+
+def test_a_step_up_proof_without_its_key_is_a_bad_request_and_spends_no_grant(settings, serve):
+    resp, _ = remote(serve(settings), "POST", "/session", body={
+        "grant": GRANTS["tokens"]["valid"], "name": NAME, "step_up_attestation": PROOF})
+    assert resp.status == 400
+    assert not settings.devices_path.exists() and not settings.signin_used_path.exists()
+
+
+def test_only_the_sign_in_takes_the_larger_body(settings, serve):
+    server, larger = serve(settings), settings.step_up.sign_in_bytes
+    usual = settings.max_request_body_bytes
+    assert usual < larger
+    for path, size, status in (("/session", usual, 400), ("/session", larger, 413),
+                               ("/session/refresh", usual, 413)):
+        resp, _ = remote(server, "POST", path, body={"grant": "x" * size})
+        assert resp.status == status, (path, size)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("step_up_attest_environments", ("appattest", "other")),
+    ("step_up_mac_app_ids", ("TEAM.app",)), ("signin_max_request_bytes", 1)])
+def test_a_bad_step_up_setting_is_refused(tmp_path, key, value):
+    cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+    api = replace(cfg.api, step_up_ios_app_ids=("TEAM.app",), step_up_mac_app_ids=())
+    with pytest.raises(config.ConfigError, match=key):
+        settings_from_config(replace(cfg, api=replace(api, **{key: value})))
+
+
+@pytest.mark.parametrize("changed", [
+    {"step_up_attested": False}, {"step_up_attested": 1}, {"step_up_attested": "true"},
+    {"step_up_attested": True, "step_up_key": None}])
+def test_a_device_file_with_a_bad_attested_mark_is_refused_never_guessed(settings, serve, changed):
+    _signed_in_with_key(serve(settings))
+    raw = json.loads(settings.devices_path.read_text("utf-8"))
+    raw["devices"][0]["session"]["step_up_attested"] = True
+    assert devices.parse(json.dumps(raw))[0].session.step_up_attested is True
+    raw["devices"][0]["session"] |= changed
+    with pytest.raises(devices.DeviceFileError):
+        devices.parse(json.dumps(raw))
+
+
 def test_a_device_file_with_a_bad_step_up_key_is_refused_never_guessed(settings, serve):
     server = serve(settings)
     assert sign_in(server)[0].status == 200

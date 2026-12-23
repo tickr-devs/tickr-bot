@@ -56,7 +56,7 @@ def test_no_changed_byte_of_apples_sample_is_accepted(monkeypatch):
     raw = base64.b64decode(SAMPLE["attestation"])
     # The receipt between these is for asking Apple about fraud later; it is not used here.
     receipt, auth = raw.index(b"receipt"), raw.index(b"authData")
-    for at in [*range(0, receipt, 13), *range(auth, len(raw), 5)]:
+    for at in [*range(receipt), *range(auth, len(raw))]:
         changed = raw[:at] + bytes([raw[at] ^ 1]) + raw[at + 1:]
         with pytest.raises(AttestRefused):
             _sample(attestation=base64.b64encode(changed).decode())

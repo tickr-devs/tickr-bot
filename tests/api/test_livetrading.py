@@ -300,6 +300,15 @@ def test_a_key_apple_did_not_confirm_may_only_turn_it_off(server, repo, monkeypa
     assert phone.post(livetrading.OFF_ROUTE, environment=name)[0] == 200
 
 
+def test_with_the_check_off_a_key_without_apples_word_turns_live_on(server, repo):  # noqa: F811
+    settings = server.settings
+    server.settings = replace(settings, step_up=replace(settings.step_up, attested_only=False))
+    phone, name = Phone(server), repo.environment_name
+    assert phone.session["step_up_attested"] is False
+    status, broker = phone.turn_on(name)
+    assert status == 200 and _row(broker, name) == (True, "on", True, False)
+
+
 def test_apples_word_belongs_to_the_sign_in_and_survives_a_refresh(server, apple):
     phone = Phone(server, apple=apple)
     assert phone.session["step_up_attested"] is True

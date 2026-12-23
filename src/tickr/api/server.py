@@ -246,6 +246,10 @@ class StepUpSettings:
     sign_in_bytes: int  # [api] signin_max_request_bytes
 
 
+# A sign-in's step-up key as sent, with its (key id, attestation) when one came with it.
+SentKey = tuple[str, tuple[str, str] | None]
+
+
 @dataclass(frozen=True)
 class ApiSettings:
     host: str
@@ -2505,11 +2509,10 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json_body(max_bytes=self.server.settings.step_up.sign_in_bytes)
         if body is None:
             return
-        proof = body.get("step_up_attestation", {"key_id": "", "object": ""})
+        proof = body.get("step_up_attestation")
         if (set(body) not in ({"grant", "name"}, {"grant", "name", "step_up_key"},
                               {"grant", "name", "step_up_key", "step_up_attestation"})
-                or not isinstance(proof, dict) or set(proof) != {"key_id", "object"}
-                or not all(isinstance(text, str) for text in proof.values())
+                or ("step_up_attestation" in body and not _is_proof(proof))
                 or not isinstance(body["grant"], str)
                 or not body["grant"] or not isinstance(body["name"], str)
                 or not devices.valid_name(body["name"])
@@ -2526,7 +2529,8 @@ class Handler(BaseHTTPRequestHandler):
             except stepup.BadStepUpKey as exc:
                 self._error("bad_request", safe_cause(exc))
                 return
-            sent_key = (body["step_up_key"], proof["key_id"], proof["object"])
+            sent_key = (body["step_up_key"],
+                        None if proof is None else (proof["key_id"], proof["object"]))
         try:
             devices.refuse_reserved(body["name"])
         except devices.ReservedName as exc:
@@ -2566,15 +2570,15 @@ class Handler(BaseHTTPRequestHandler):
             refresh_expires_in=int((issued.refresh_expires_at - now).total_seconds()),
             step_up_key=key is not None, step_up_attested=key is not None and key.attested)
 
-    def _device_key(self, sent: tuple[str, str, str] | None, grant: str,
+    def _device_key(self, sent: SentKey | None, grant: str,
                     now: datetime) -> stepup.DeviceKey | None:
-        """The step-up key of a sign-in whose grant holds: (key, key id, attestation) as sent,
-        the last two empty without a proof."""
+        """The step-up key of a sign-in whose grant holds."""
         if sent is None:
             return None
-        step_up_key, key_id, attestation = sent
+        step_up_key, proof = sent
         attested = False
-        if attestation:
+        if proof is not None:
+            key_id, attestation = proof
             data = attest.client_data(step_up_key, grant)
             try:
                 attest.check(key_id, attestation, hashlib.sha256(data).digest(),
@@ -2585,7 +2589,7 @@ class Handler(BaseHTTPRequestHandler):
         point = stepup.parse_key(step_up_key)
         return stepup.DeviceKey(base64.b64encode(point).decode("ascii"), attested)
 
-    def _sign_in_locked(self, grant: str, name: str, sent_key: tuple[str, str, str] | None,
+    def _sign_in_locked(self, grant: str, name: str, sent_key: SentKey | None,
                         web: websession.WebRules | None = None
                         ) -> tuple[Any, str, str, str, str, str | None,
                                    stepup.DeviceKey | None] | None:
@@ -3946,6 +3950,12 @@ def _session_lifetimes(cfg: Config) -> sessions.Lifetimes:
         raise ConfigError("[api] remote_access_token_seconds, remote_refresh_token_seconds and "
                           "remote_session_max_seconds must be positive and in that order")
     return lifetimes
+
+
+def _is_proof(proof: object) -> bool:
+    """Whether `step_up_attestation` of a sign-in has its shape: both texts, neither empty."""
+    return (isinstance(proof, dict) and set(proof) == {"key_id", "object"}
+            and all(isinstance(text, str) and text for text in proof.values()))
 
 
 def _used_grants(path: Path, now: datetime) -> dict[str, datetime]:

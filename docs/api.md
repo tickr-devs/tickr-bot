@@ -2864,7 +2864,8 @@ authorization is enabled and takes its keys from the site.
   `attestKey`) with `clientDataHash` = SHA-256 of the UTF-8 text `tickr-step-up-key/v1`, a newline,
   `step_up_key` as sent, a newline, `grant` as sent. The grant is signed for one sign-in and
   redeemed once, so it is the server's challenge. `api/attest.py` checks the proof as Apple
-  describes; one that does not hold never stops the sign-in. `session-v1.step_up_attested` says
+  describes; one that does not hold never stops the sign-in, a malformed or empty one is `400`
+  and spends no grant (without a proof, leave the field out). `session-v1.step_up_attested` says
   whether it held: with `[api] step_up_attested_only` live trading is turned on, and its limits
   confirmed, only from a device where it did (`403 biometric_required`, `step_up_unattested`);
   turning it off never needs it. Macs have App Attest from macOS 27.
