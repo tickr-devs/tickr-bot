@@ -1193,6 +1193,9 @@ bundles_dir = "models"
 # Bundle folder name <name>-<version> under bundles_dir that the bot loads when enabled; empty = none chosen; read by
 # tickr.model.bundle.
 bundle = ""
+# The bundle with the exit head, named like `bundle` above and scored for the held symbols only; empty = none chosen;
+# read by tickr.model.bundle and tickr.settings_version.
+exit_bundle = ""
 # Stock groups the frozen tick converter v11 works one after another (its TICK_GROUPS, set by the bot, never
 # inherited): 24 = the converter's default, as in the training's runs, pinned (one group is withdrawn:
 # with one engine thread 1 and 24 gave equal tables on the test day and at 500 synthetic stocks, but one stock-minute

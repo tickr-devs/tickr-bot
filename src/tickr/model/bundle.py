@@ -27,7 +27,8 @@ is a ModelRefused with one cause:
   manifest does not name lies in the folder (`bundle_file_unlisted`);
 - `lightgbm_version`: the installed LightGBM is not the one that trained the model;
 - `feature_code_differs`: the bundle was built by other feature code than the pinned copy the bot
-  runs (`tickr.model.features.PINS`), so its features would not mean the same thing live;
+  runs (`tickr.model.features.PINS`, and for a bundle with a tick feature also
+  `tickr.model.features.full.tick_digests`), so its features would not mean the same thing live;
 - `feature_list`: names twice, or a digest that does not match the list;
 - `live_availability_undisclosed`: the bundle uses a feature of AVAILABILITY_MAY_DIFFER but its
   manifest does not carry, for exactly those of its features, a statement that the feature's
@@ -37,7 +38,7 @@ is a ModelRefused with one cause:
   half day, `tickr.model.features.full.SESSION_POLICIES`; absent = `full_days`, which refuses
   half days because the training has none) is not one of them;
 - `feature_not_live`: a feature the bot cannot compute live yet (only the groups of
-  `tickr.model.features.LIVE_GROUPS` are served);
+  `tickr.model.features.full.SERVED_GROUPS` are served);
 - `head_features` / `head_trees`: a model file disagrees with the manifest.
 
 Scoring takes the feature rows as `tickr.model.features.minute_rows` returns them and builds the
@@ -110,6 +111,7 @@ class Bundle:
     manifest_sha256: str
     """SHA-256 of the manifest bytes that were verified. The manifest pins every model file's
     sha256, so this names the whole bundle (the model part of the settings version, S3)."""
+    feature_code: dict[str, str]
 
     @property
     def identity(self) -> str:
@@ -158,19 +160,16 @@ def _text(data: dict[str, Any], key: str) -> str:
     return value
 
 
-def open_bundle(folder: Path | str) -> Bundle:
-    """Verify every file and promise of the bundle in `folder`; nothing is loaded into LightGBM
-    yet (`Scorer` does that)."""
+def read_bundle(folder: Path | str) -> Bundle:
+    """The bundle in `folder` with its manifest and every file verified, without the feature code:
+    it needs none of the model libraries, so the bot names what decides (the settings version)
+    without loading them. What scores opens it with `open_bundle`."""
     folder = Path(folder)
     data, manifest_sha256 = _manifest(folder)
     name, version = _text(data, "name"), _text(data, "version")
     if (not (_NAME.fullmatch(name) and _VERSION.fullmatch(version))
             or folder.name != f"{name}-{version}"):
         raise ModelRefused("bundle_identity", f"folder {folder.name}, manifest {name}-{version}")
-    if data["feature_code"] != features.PINS:
-        differ = sorted(k for k in set(features.PINS) | set(data["feature_code"] or {})
-                        if (data["feature_code"] or {}).get(k) != features.PINS.get(k))
-        raise ModelRefused("feature_code_differs", ", ".join(differ))
     names = data["features"]
     if (not isinstance(names, list) or not names
             or not all(isinstance(n, str) and n for n in names)):
@@ -183,10 +182,6 @@ def open_bundle(folder: Path | str) -> Bundle:
     policy = data.get(SESSION_POLICY_KEY, full.FULL_DAYS)
     if policy not in full.SESSION_POLICIES:
         raise ModelRefused("manifest_session_policy", repr(policy))
-    live = set(features.live_features())
-    not_live = [n for n in names if n not in live]
-    if not_live:
-        raise ModelRefused("feature_not_live", ", ".join(not_live))
     heads_raw = data["heads"]
     if not isinstance(heads_raw, dict) or not heads_raw:
         raise ModelRefused("manifest_keys", "heads is empty")
@@ -212,7 +207,32 @@ def open_bundle(folder: Path | str) -> Bundle:
     if not isinstance(training, dict):
         raise ModelRefused("manifest_keys", "training is not an object")
     return Bundle(folder, name, version, _text(data, "lightgbm"), tuple(names), tuple(heads),
-                  training, disclosed, policy, manifest_sha256)
+                  training, disclosed, policy, manifest_sha256,
+                  dict(data["feature_code"] or {}))
+
+
+def open_bundle(folder: Path | str) -> Bundle:
+    """`read_bundle`, and its features are the ones the bot computes, by the code the bundle was
+    trained with; nothing is loaded into LightGBM yet (`Scorer` does that)."""
+    bundle = read_bundle(folder)
+    pins = dict(features.PINS)
+    if reads_ticks(bundle):
+        pins |= full.tick_digests()
+    given = bundle.feature_code
+    if given != pins:
+        raise ModelRefused("feature_code_differs", ", ".join(
+            sorted(k for k in set(pins) | set(given) if given.get(k) != pins.get(k))))
+    live = set(full.served_features())
+    not_live = [n for n in bundle.features if n not in live]
+    if not_live:
+        raise ModelRefused("feature_not_live", ", ".join(not_live))
+    return bundle
+
+
+def reads_ticks(bundle: Bundle) -> bool:
+    """Whether the bundle uses a feature of the tick groups."""
+    groups = full.full_groups()
+    return not {*groups["tk"], *groups["tk2"]}.isdisjoint(bundle.features)
 
 
 def _live_availability(data: dict[str, Any], names: list[str]) -> dict[str, str]:
@@ -261,17 +281,31 @@ class Scorer:
         return {name: booster.predict(x) for name, booster in self._boosters.items()}
 
 
-def bundle_folder(cfg: Config) -> Path:
-    """The configured bundle's folder: `<data_dir>/<bundles_dir>/<bundle>`."""
-    if not cfg.model.bundle:
-        raise ModelRefused("bundle_not_configured", "[model] bundle is empty")
-    for key, value in (("bundles_dir", cfg.model.bundles_dir), ("bundle", cfg.model.bundle)):
+ENTRY_BUNDLE, EXIT_BUNDLE = "bundle", "exit_bundle"  # the `[model]` keys that name a bundle
+
+
+def bundle_folder(cfg: Config, key: str = ENTRY_BUNDLE) -> Path:
+    """The folder of the bundle `[model] <key>` names: `<data_dir>/<bundles_dir>/<bundle>`."""
+    name = {ENTRY_BUNDLE: cfg.model.bundle, EXIT_BUNDLE: cfg.model.exit_bundle}[key]
+    if not name:
+        raise ModelRefused("bundle_not_configured", f"[model] {key} is empty")
+    for setting, value in (("bundles_dir", cfg.model.bundles_dir), (key, name)):
         path = Path(value)
-        if path.is_absolute() or ".." in path.parts or (key == "bundle" and len(path.parts) != 1):
-            raise ModelRefused("bundle_path_outside", f"[model] {key} must be relative")
-    return cfg.root / cfg.run.data_dir / cfg.model.bundles_dir / cfg.model.bundle
+        if (path.is_absolute() or ".." in path.parts
+                or (setting == key and len(path.parts) != 1)):
+            raise ModelRefused("bundle_path_outside", f"[model] {setting} must be relative")
+    return cfg.root / cfg.run.data_dir / cfg.model.bundles_dir / name
 
 
-def load_configured(cfg: Config) -> Scorer:
-    """Open, verify and load the bundle `[model]` names."""
-    return Scorer(open_bundle(bundle_folder(cfg)))
+def open_configured(cfg: Config, key: str = ENTRY_BUNDLE) -> Bundle:
+    """Open and verify the bundle `[model] <key>` names. One with a tick feature needs `[model]
+    live_marker_quote`: without the marker the live tick groups are not the training's."""
+    bundle = open_bundle(bundle_folder(cfg, key))
+    if not cfg.model.live_marker_quote and reads_ticks(bundle):
+        raise ModelRefused("live_marker_quote_off", bundle.identity)
+    return bundle
+
+
+def load_configured(cfg: Config, key: str = ENTRY_BUNDLE) -> Scorer:
+    """Open, verify and load the bundle `[model] <key>` names."""
+    return Scorer(open_configured(cfg, key))

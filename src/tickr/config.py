@@ -507,6 +507,7 @@ class ModelConfig:
     enabled: bool
     bundles_dir: str
     bundle: str
+    exit_bundle: str
     tick_groups: int
     live_marker_quote: bool
     live_wait_after_minute_seconds: str

@@ -6,6 +6,7 @@ import dataclasses
 import hashlib
 import json
 import shutil
+import sys
 from pathlib import Path
 
 import lightgbm as lgb
@@ -124,9 +125,18 @@ def test_other_feature_code_is_refused(tmp_path, rows):
 
 
 def test_a_feature_the_bot_cannot_compute_live_is_refused(tmp_path, rows):
-    rows = rows.assign(k_fl5=0.0)  # a tick feature: no live tick feed yet
-    folder = write_bundle(tmp_path, rows, names=[*FEATURES, "k_fl5"])
+    rows = rows.assign(sic2=0.0)  # a company feature: no feed fills the reference folder
+    folder = write_bundle(tmp_path, rows, names=[*FEATURES, "sic2"])
     assert refused(folder) == "feature_not_live"
+
+
+@pytest.mark.parametrize("name", ["k_fl5", "k2_open"])
+def test_a_tick_feature_needs_the_tick_code_s_digests_too(tmp_path, rows, name):
+    names = [*FEATURES, name]
+    folder = write_bundle(tmp_path, rows.assign(**{name: 0.0}), names=names)
+    assert refused(folder) == "feature_code_differs"  # the table code's digests alone
+    rewrite(folder, feature_code={**features.PINS, **full.tick_digests()})
+    assert B.open_bundle(folder).features == tuple(names)
 
 
 DISCLOSED = "live availability may differ from training: shares grid and sealed-window history"
@@ -264,16 +274,47 @@ def test_the_manifest_hash_names_the_verified_bundle_in_the_settings_version(tmp
     cfg = config.load(ROOT / "config" / "bot.toml")
     folder = write_bundle(tmp_path / cfg.run.data_dir / cfg.model.bundles_dir, rows)
     assert B.open_bundle(folder).manifest_sha256 == sha256(folder / B.MANIFEST)
-    model = dataclasses.replace(cfg.model, enabled=True, bundle=folder.name)
+    model = dataclasses.replace(cfg.model, enabled=True, bundle=folder.name,
+                                exit_bundle=folder.name)
     on = dataclasses.replace(cfg, model=model, root=tmp_path)
     values = read_values(ROOT, cfg.strategy.active)
     first = settings_version.for_active(on, values)
     assert sha256(folder / B.MANIFEST) in first.contents
     # The model decides, so the strategy's values do not count; another manifest does.
     assert settings_version.for_active(on, {**values, "extra": {"x": 1}}) == first
+    level = dataclasses.replace(on, model=dataclasses.replace(model, exit_level="0.5"))
+    assert settings_version.for_active(level, values).value != first.value
     rewrite(folder, training={"labels": "l1/v15"})
     assert settings_version.for_active(on, values).value != first.value
     (folder / "h30e.txt").write_text("changed")
     with pytest.raises(settings_version.SettingsVersionRefused) as exc:
         settings_version.for_active(on, values)
     assert exc.value.cause == "model_bundle" and "bundle_file_sha256" in exc.value.detail
+
+
+def test_a_bundle_is_read_without_the_model_libraries_and_opened_only_with_them(tmp_path, rows,
+                                                                                monkeypatch):
+    folder = write_bundle(tmp_path, rows)
+    monkeypatch.setattr(full, "_LIVE", {})
+    monkeypatch.setitem(sys.modules, "numba", None)  # as where the model extra is not installed
+    assert B.read_bundle(folder).features == tuple(FEATURES)
+    assert refused(folder) == "model_libraries_missing"
+
+
+def test_a_configured_bundle_with_a_tick_feature_needs_the_marker(tmp_path, rows):
+    cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+    folder = write_bundle(tmp_path / cfg.run.data_dir / cfg.model.bundles_dir,
+                          rows.assign(k_fl5=0.0), names=[*FEATURES, "k_fl5"])
+    rewrite(folder, feature_code={**features.PINS, **full.tick_digests()})
+
+    def named(key, marker):
+        model = dataclasses.replace(cfg.model, live_marker_quote=marker, **{key: folder.name})
+        return dataclasses.replace(cfg, model=model)
+
+    for key in (B.ENTRY_BUNDLE, B.EXIT_BUNDLE):
+        with pytest.raises(ModelRefused) as exc:
+            B.open_configured(named(key, False), key)
+        assert exc.value.cause == "live_marker_quote_off"
+        assert B.open_configured(named(key, True), key).identity == folder.name
+    with pytest.raises(ModelRefused, match="exit_bundle"):
+        B.open_configured(named(B.ENTRY_BUNDLE, True), B.EXIT_BUNDLE)
