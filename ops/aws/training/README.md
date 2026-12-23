@@ -114,6 +114,10 @@ The boot wrapper (`user-data.sh`) runs the job script and:
   credentials or the metadata service failing) is not a stop by itself: only
   `job_max_unreadable_checks` (5) such checks in a row are, so a passing failure does not end a
   paid run;
+- on a pilot machine whose `tickr:run` tag names a run under `Models/Entry/<pin8>/run/<tag>`
+  or `Models/Exit/<pin8>/run/<tag>`, reads and writes `until`, `done` and its stop records under
+  that run's own `<run>/ctl/` instead of `jobs/<job>/`, so two runs side by side never stop each
+  other; a run tag of any other shape keeps `jobs/<job>/`, and an unreadable one ends the machine;
 - before it stops a job, writes why to `jobs/<job>/stop-<instance id>.txt` ("<unix time>
   <reason> <detail>", reason one of spot-notice, until-passed, done-marker, until-unreadable,
   job-finished, failure-limit, boot-mismatch, job-failed);
