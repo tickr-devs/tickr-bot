@@ -17,11 +17,13 @@ import os
 import secrets
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from tickr.auth.config import GrantConfig, LiveConfig
+from tickr.auth import keygrant
+from tickr.auth.config import BrokerConfig, GrantConfig, LiveConfig
 
 ALGORITHM = "RS256"
 TOKEN_USE = "access"  # the claim the bot's signin.check expects
@@ -72,6 +74,20 @@ class Signer:
             "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,
         }
         return self._signed(LIVE_TYPE, claims), live.proof_lifetime_seconds
+
+    def broker_grant(self, broker: BrokerConfig, account_id: str, request: dict[str, Any],
+                     now: datetime) -> tuple[str, int]:
+        """A signed broker grant: the owner `account_id` confirmed `request` with a fresh
+        user-verified passkey. A read changes nothing and lives longer than a change."""
+        issued = int(now.timestamp())
+        lifetime = broker.read_lifetime_seconds if request["action"] == keygrant.READ \
+            else broker.grant_lifetime_seconds
+        claims = {
+            **request, "iss": self.rules.issuer, "aud": broker.grant_audience,
+            "sub": account_id, "scope": keygrant.SCOPE, "iat": issued, "exp": issued + lifetime,
+            "jti": secrets.token_urlsafe(JTI_BYTES),
+        }
+        return self._signed(keygrant.TYPE, claims), lifetime
 
     def _signed(self, typ: str, claims: dict) -> str:
         header = {"alg": ALGORITHM, "typ": typ, "kid": self.kid}

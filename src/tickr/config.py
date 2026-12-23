@@ -166,6 +166,7 @@ class OrdersConfig:
     probe_client_order_id_prefix: str
     detail_poll_seconds: Decimal
     stop_retry_attempts: int
+    stops_refused_trades_limit: int
     stop_retry_spacing_seconds: Decimal
     detail_reads_per_step: int
     cancel_retry_attempts: int
@@ -265,11 +266,6 @@ class BrokerProfileConfig:
     row_price_step: Decimal
     refuses_identical_stops: bool
     replaces_stops: bool
-
-
-# [api] system_services values: the machine services GET /system can report (docs/api.md).
-SYSTEM_SERVICES_MAC = "mac"
-SYSTEM_SERVICES = (SYSTEM_SERVICES_MAC, "none")
 
 
 @dataclass(frozen=True)
@@ -399,10 +395,6 @@ class ApiConfig:
     lab_replay_outside_session_only: bool
     trade_whatif_outside_session_only: bool
     next_session_search_days: int
-    system_services: str
-    sleep_check_command: tuple[str, ...]
-    sleep_check_timeout_seconds: Decimal
-    system_restart_rows: int
     training_progress_file: str
     settled_cache_dir: str
     settled_memory_days: int
@@ -708,6 +700,7 @@ class BrokerKeysConfig:
     grant_key_file: str
     grant_audience: str
     grant_max_lifetime_seconds: int
+    read_grant_max_lifetime_seconds: int
     private_key_variable: str
     data_key_variable: str
     digest_key_variable: str
@@ -1019,8 +1012,9 @@ def build_section(name: str, table: Any, cls: type) -> Any:
 def check_broker_keys(keys: BrokerKeysConfig) -> None:
     """Refuse values the credentials worker could not work with, whether or not it runs: a zero
     wait asks the broker without a pause, a zero report age reads every report as absent."""
-    for name in ("grant_max_lifetime_seconds", "answer_timeout_seconds", "socket_backlog",
-                 "max_request_bytes", "loop_seconds", "approve_seconds", "choose_seconds",
+    for name in ("grant_max_lifetime_seconds", "read_grant_max_lifetime_seconds",
+                 "answer_timeout_seconds", "socket_backlog", "max_request_bytes",
+                 "loop_seconds", "approve_seconds", "choose_seconds",
                  "handle_bytes", "shown_digits", "report_max_age_seconds"):
         if getattr(keys, name) < 1:
             raise ConfigError(f"[broker_keys] {name} must be at least 1")
@@ -1379,6 +1373,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                  "max_daily_loss_percent"):
         if not 0 <= getattr(risk, name) <= 100:
             raise ConfigError(f"[risk] {name} must be between 0 (off) and 100")
+    if built["orders"].stops_refused_trades_limit < 1:
+        raise ConfigError("[orders] stops_refused_trades_limit must be at least 1")
     if built["orders"].detail_unreadable_seconds <= 0:
         raise ConfigError("[orders] detail_unreadable_seconds must be above 0")
     if built["orders"].stop_held_proof_seconds <= 0:
@@ -1402,16 +1398,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "reconcile_interval_seconds (the account file is written per reconcile)")
     if built["api"].next_session_search_days < 1:
         raise ConfigError("[api] next_session_search_days must be at least 1 (tomorrow)")
-    system = built["api"]
-    if system.system_services not in SYSTEM_SERVICES:
-        raise ConfigError("[api] system_services must be one of "
-                          + ", ".join(SYSTEM_SERVICES))
-    if system.system_services == SYSTEM_SERVICES_MAC and not system.sleep_check_command:
-        raise ConfigError("[api] sleep_check_command must name a command when "
-                          'system_services = "mac"')
-    if system.sleep_check_timeout_seconds <= 0 or system.system_restart_rows < 1:
-        raise ConfigError("[api] sleep_check_timeout_seconds must be above 0 and "
-                          "system_restart_rows at least 1")
     if built["massive"].profile_unknown_refresh_seconds < 0:
         raise ConfigError("[massive] profile_unknown_refresh_seconds must not be negative")
     chart: ChartConfig = built["chart"]

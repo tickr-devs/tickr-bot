@@ -265,12 +265,31 @@ def _watchdog(cfg, day: str, running: bool = True) -> None:
 @pytest.mark.parametrize(("day", "state"), [(None, FAIL), ("2026-11-13", UNKNOWN),
                                             (T0.date().isoformat(), PASS)])
 def test_unattended_safeguard_is_the_watchdog_started_today(cfg, day, state):
-    # The shipped config is the server's, without host services: the journal answers there too.
-    assert cfg.api.system_services != config.SYSTEM_SERVICES_MAC
     if day is not None:
         _watchdog(cfg, day)
     check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)
     assert check.state is state and check.value == day
+
+
+def _journal_line(cfg, line: str) -> None:
+    with ReadinessSettings.from_config(cfg).watchdog_journal.open("a", encoding="utf-8") as file:
+        file.write(line + "\n")
+
+
+def test_a_watchdog_start_without_a_session_keeps_the_last_session_day(cfg):
+    """The watchdog runs at every hour, so weekends and holidays write a start line too."""
+    _watchdog(cfg, T0.date().isoformat())
+    _journal_line(cfg, json.dumps({"record": "watchdog-start", "no_session": "weekend"}))
+    check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)
+    assert (check.state, check.value) == (PASS, T0.date().isoformat())
+
+
+def test_an_unreadable_watchdog_journal_leaves_the_safeguard_unknown(cfg):
+    _watchdog(cfg, T0.date().isoformat())
+    _journal_line(cfg, "not json")
+    check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)
+    assert (check.state, check.value, check.cause) == (
+        UNKNOWN, None, "watchdog journal unreadable (JSONDecodeError)")
 
 
 def test_a_watchdog_stopped_today_is_no_safeguard(cfg):

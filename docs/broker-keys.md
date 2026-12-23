@@ -21,6 +21,7 @@ environment, and today's keys come from the bot's env file.
    could name its own and read what is sealed to it.
 2. The owner confirms with a fresh passkey. tickr-auth signs a broker grant for one action,
    environment and key generation; for a new key it also names the envelope's digest.
+   With it comes a grant that only reads, for the ten minutes a change may take.
 3. The API relays envelope and grant to the worker. It decides nothing about them.
 4. The worker checks the grant itself (`api/brokergrant.py`), spends it, opens the envelope and
    starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders
@@ -86,10 +87,23 @@ makes an environment's first state once.
 Beside answering requests it works in rounds: it asks Webull about a key being checked, takes a
 key out once its removal is due, keeps the handover file equal to the committed key and ends a
 change. It believes only the running bot's own report (`broker/keyreport.py`,
-`runtime/key_report.py`), written to a folder the API does not mount: which generation the bot
+`runtime/key_change.py`), written to a folder the API does not mount: which generation the bot
 runs, whether it read the account, and whether the account is flat by a broker read made after
 that very change closed entries. A missing or old report leaves a new key pending. For a removal
 it means that nothing runs the key any more.
+
+## What the bot does on a change
+
+`runtime/key_change.py` looks at the key state on every loop pass. While the committed key
+is not the one it runs, the bot asks for its own restart as soon as the handover file holds that
+key and it has no open trade and no live order; until then it keeps the key it was started with,
+because the other key may be for another account. That also covers a key committed while the bot
+was starting, and a start that got a key the worker then never committed. It asks once for each
+pair of the two keys, across restarts (journal `key-restart-requested`): a start that still did
+not load the key is journaled as `key-change-failed` and entries stay closed. A bot that is not
+running picks the key up at its next start. A key that was taken out ends the bot. An
+account chosen in the app (`choose-account`) counts only for the key it was chosen under, so a
+new key trades the account picked with it.
 
 ## From the store to the bot
 
@@ -127,7 +141,7 @@ settled.
 
 ## Not yet done
 
-The worker's container on the server, the bot's run writing its report and restarting on a new
-key, the broker grant in tickr-auth, the API's relay on the page's live socket, pending changes in
-`GET /broker`, and the page itself. Before any of it is switched on, the whole path gets a security
-review of its own.
+The worker's account, container and secrets on the server, the watchdog on a changed key, the
+API's relay on the page's live socket, pending changes in
+`GET /broker`, and the page itself. Before any of it is
+switched on, the whole path gets a security review of its own.
