@@ -1068,6 +1068,23 @@ file. One bar per start time, the last version received when the provider revise
 today's files a last line still being written is not read yet. Only M1 is served; clients aggregate M5/M15 and compute indicators themselves.
 Query strings take exactly the documented parameters, each once; anything else is `bad_request`.
 
+Each `days-v1` entry has `parts`: what the bot has of that date, by the files and rows that exist.
+An app shows a part of a day only when the day lists it, so an older day with fewer records has
+fewer parts on screen and nothing in an app depends on the date. An empty list of a part that is
+there still means "none that day" (no trade, no signal); trades are always known and have no part.
+
+| Part | Present when | Answers it is for |
+|---|---|---|
+| `live` | the date is today | open positions, bot state and commands, room left, quotes: never recorded |
+| `events` | the journal has rows of that date | `/events` |
+| `bars` | `bars.jsonl` or `bars-extended.jsonl` exists | `/bars`, the day's chart |
+| `screeners` | `screener.jsonl` exists | the first stages and chips of `/flow` |
+| `symbols` | `discovery.jsonl` exists | `/symbols`, `/movers` |
+| `decisions` | the decision file exists | `/watching`, `/skipped`, `/decisions`, `/observers` |
+
+An archived `.gz` counts as its plain file. `null` comes only from an older API. A value a reader
+does not know is nothing to show.
+
 #### Clean day
 
 Every `days-v1` entry has `clean`: did the broker and the bot's records agree all that New York

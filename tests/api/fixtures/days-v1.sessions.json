@@ -25,7 +25,8 @@
         "own_symbols": []
       },
       "result_net_usd": "0",
-      "session": "half"
+      "session": "half",
+      "parts": null
     },
     {
       "day": "2026-11-26",
@@ -51,7 +52,8 @@
         "own_symbols": []
       },
       "result_net_usd": "0",
-      "session": "none"
+      "session": "none",
+      "parts": null
     },
     {
       "day": "2026-11-22",
@@ -77,7 +79,8 @@
         "own_symbols": []
       },
       "result_net_usd": "0",
-      "session": "none"
+      "session": "none",
+      "parts": null
     },
     {
       "day": "2026-11-20",
@@ -103,7 +106,8 @@
         "own_symbols": []
       },
       "result_net_usd": "0",
-      "session": "regular"
+      "session": "regular",
+      "parts": null
     },
     {
       "day": "2025-12-31",
@@ -129,7 +133,8 @@
         "own_symbols": []
       },
       "result_net_usd": "0",
-      "session": null
+      "session": null,
+      "parts": null
     }
   ],
   "api_version": 1
