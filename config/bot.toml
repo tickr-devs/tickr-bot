@@ -234,8 +234,11 @@ regular_trail_escalate_seconds = 90
 # Regular-session trailing: widest Massive book, (ask - bid) / mid, whose bid may raise the stop; a wider book raises
 # nothing. A chosen setting, not measured; read by Engine._trail_broker.
 regular_trail_max_spread_ratio = 0.02
-# Bot-watched stop: seconds between two completed watch checks of a trade above which the watch is blind (a hung read or
-# a stuck pass). Not measured yet: revisit with recorded extended-hours data; read by risk.watched_stop.
+# Bot-watched stop: seconds between two completed watch checks of a trade above which nobody watched it meanwhile (a hung
+# read, a stuck pass). Such a gap sells nothing by itself: it is journaled (watched-stop-gap) and, when the check before
+# it saw a usable book above the stop, the blind clock starts at the check after it. One broker call may take the
+# connection's connect plus read timeout, which is longer. Not measured yet: revisit with the recorded gaps; read by
+# risk.watched_stop and the engine.
 extended_watch_max_gap_seconds = 10
 # Hand-over of a regular trade to the post-market (16:00): most seconds from this run's last pass with the regular session
 # open (its broker stop then verified working) to the hand-over pass for that stop to count as having protected the

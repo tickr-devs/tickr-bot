@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from tickr import config
+from tickr.broker.base import BrokerError
 from tickr.broker.fake import FakeBroker
 from tickr.config import GateResult
 from tickr.engine.core import (
@@ -22,6 +23,7 @@ from tickr.engine.core import (
     HANDED_WATCH_ENDED,
     OUTSIDE_WINDOW,
     STOP_TRAILED,
+    WATCH_GAP,
     WATCH_VERDICT,
     WINDOW_HANDED_OVER,
     Engine,
@@ -192,11 +194,112 @@ def test_a_book_unchanged_for_long_above_the_stop_keeps_the_trade(
     assert rig.verdicts(t) == []
 
 
-def test_a_watch_gap_goes_blind(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+HUNG_CALL = float(CFG.connection.http_connect_timeout_seconds
+                  + CFG.connection.http_read_timeout_seconds)
+
+
+def hang(rig: Rig, monkeypatch: pytest.MonkeyPatch, call: str = "positions",
+         fails: bool = True) -> list[int]:
+    """The broker's `call` takes its connect and read timeouts, then fails or answers late;
+    returns how many calls still hang."""
+    left = [1]
+    real = getattr(rig.broker, call)
+
+    def slow(*args, **kwargs):
+        if left[0] > 0:
+            left[0] -= 1
+            rig.epoch += HUNG_CALL
+            rig.mono += HUNG_CALL
+            if fails:
+                raise BrokerError("read timed out")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rig.broker, call, slow)
+    return left
+
+
+@pytest.mark.parametrize("window", [WindowKind.PRE, WindowKind.POST])
+@pytest.mark.parametrize("fails", [True, False])
+def test_one_hung_broker_call_never_sells(rig: Rig, monkeypatch: pytest.MonkeyPatch,
+                                          window: WindowKind, fails: bool) -> None:
+    t = rig.open(monkeypatch, window)
+    assert HUNG_CALL > GAP
+    hang(rig, monkeypatch, fails=fails)
+    rig.run(3)
+    assert rig.engine.trade(t).exit_requested is None
+    assert rig.verdicts(t) == []
+    assert not exit_sells(rig)
+    [gap] = [r.body for r in rig.store.journal(WATCH_GAP, t)]
+    assert gap["seconds"] == HUNG_CALL + POLL
+
+
+def test_hung_calls_pass_after_pass_never_sell_while_the_book_is_above_the_stop(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     t = rig.open(monkeypatch)
-    rig.run(every=GAP + 1)
+    left = hang(rig, monkeypatch)
+    left[0] = 10
+    rig.run(12)
+    assert rig.engine.trade(t).exit_requested is None
+    assert len(rig.store.journal(WATCH_GAP, t)) == 10
+
+
+def test_a_wide_book_at_the_check_after_a_hung_call_holds_for_the_blind_time(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    hang(rig, monkeypatch)
+    rig.ask_gap = D("0.60")
+    rig.run()
+    rig.run(int(BLIND // POLL))
+    assert rig.engine.trade(t).exit_requested is None
+    rig.run(2)
     assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
-    assert "watch gap" in rig.verdicts(t)[0]["cause"]
+
+
+def test_quotes_lost_while_every_pass_hangs_still_exit(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real loss of quotes: from the first check that finds no book the gaps count in full."""
+    t = rig.open(monkeypatch)
+    left = hang(rig, monkeypatch)
+    left[0] = 100
+    rig.bid = None
+    lost = rig.mono
+    while rig.engine.trade(t).exit_requested is None and rig.mono < lost + 10 * BLIND:
+        rig.run()
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+    assert rig.mono - lost <= BLIND + 2 * (HUNG_CALL + POLL)
+
+
+def test_a_price_under_the_stop_after_a_hung_call_is_a_breach(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    hang(rig, monkeypatch)
+    rig.bid = D("9.70")
+    rig.run(CONFIRM)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-breach"
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_the_book_is_taken_after_the_broker_reads(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
+    """The bid falls under the stop while the positions read hangs: that same pass sees it,
+    whether the read then answers or fails."""
+    t = rig.open(monkeypatch)
+    taken: list[WatchQuote | None] = [None]
+    serve = rig.quote
+    rig.engine.watch_refresh = lambda *_: taken.__setitem__(0, serve("ABC"))
+    rig.engine.watch_quote = lambda _symbol: taken[0]
+    rig.run()
+    real = rig.broker.positions
+
+    def falls():
+        rig.bid = D("9.70")
+        if fails:
+            raise BrokerError("read timed out")
+        return real()
+
+    monkeypatch.setattr(rig.broker, "positions", falls)
+    rig.run()
+    assert rig.engine._watches[t].breach_checks == 1
 
 
 def test_a_working_entry_is_cancelled_on_exit(rig: Rig,
