@@ -130,6 +130,31 @@ def test_another_code_or_config_is_another_release_of_the_same_records(api, cfg)
     assert len({key.release, other_code.release, other_config.release}) == 3
 
 
+def _shipped(api) -> list:  # noqa: F811
+    """The files of the key that come with the release: every image build writes them anew."""
+    settings = api.settings
+    shown = (settings.shown.active_strategy, *settings.shown.observers)
+    folders = [settings.simulation.calendar,
+               *(settings.strategies_root / "strategies" / name for name in shown)]
+    return [settings.simulation.replay_settings, *(p for f in folders for p in f.iterdir())]
+
+
+def test_shipped_files_count_by_content_not_by_the_time_of_the_image(api, cfg):  # noqa: F811
+    _records(cfg)
+    key = api.settled_key(DAY, NEXT)
+    shipped = _shipped(api)
+    assert len(shipped) >= 3 and all(p.is_file() for p in shipped)
+    for path in shipped:
+        os.utime(path, (0, 0))
+    assert api.settled_key(DAY, NEXT) == key
+    for path in shipped:
+        before = path.read_bytes()
+        path.write_bytes(before + b"\n")
+        assert api.settled_key(DAY, NEXT).inputs != key.inputs, path.name
+        path.write_bytes(before)
+    assert api.settled_key(DAY, NEXT) == key
+
+
 def test_after_a_release_a_past_day_opens_without_a_build(api, cfg, monkeypatch):  # noqa: F811
     _records(cfg)
     _past(api)
@@ -138,6 +163,8 @@ def test_after_a_release_a_past_day_opens_without_a_build(api, cfg, monkeypatch)
     trades, bars = api.history.day(DAY, NEXT), api.history.bars("ABCD", DAY, NEXT)
     assert bars.bars
     _release(api)
+    for path in _shipped(api):
+        os.utime(path, (0, 0))
     api.settled._memory.clear()  # the new release's process starts empty
     built = []
     original = api.day_document
@@ -599,6 +626,20 @@ def test_the_days_built_ahead_are_the_newest_with_bars(api, cfg):  # noqa: F811
     assert api.past_days_to_keep(DAY) == [date(2026, 11, 13), date(2026, 11, 12)]
     api.settings = replace(api.settings, settled_disk_days=1)
     assert api.past_days_to_keep(NEXT) == [DAY]
+
+
+def test_no_day_is_built_ahead_that_the_disk_would_not_keep(api, cfg):  # noqa: F811
+    """Weekend days that were picked take places on disk: a list of the days with bars alone
+    built the oldest one every night, and the next build deleted it."""
+    _records(cfg)
+    capture = api.settings.history.capture
+    for name in ("2026-11-12", "2026-11-13"):
+        (capture / name).mkdir()
+        (capture / name / "bars.jsonl").write_text("", "utf-8")
+    sunday = date(2026, 11, 15)
+    (api.settings.settled_dir / sunday.isoformat()).mkdir(parents=True)
+    api.settings = replace(api.settings, settled_disk_days=3)
+    assert api.past_days_to_keep(NEXT) == [DAY, date(2026, 11, 13), sunday]
 
 
 def test_quiet_hours_are_outside_the_trading_day_with_disk_to_spare(api, monkeypatch):  # noqa: F811

@@ -9,10 +9,12 @@ answers are built once and kept:
 
 - The key of a day (`DayKey`) has two parts. `inputs` is a SHA-256 over the records its answers
   are built from: the size and modification time of every file in the day's decision and capture
-  folders, of the replay settings, of the session calendar and of the shown strategies' files,
-  and the day's trades as the database lists them for GET /flow (`History.entries`, a query of a
-  few ms). `release` is a SHA-256 over what builds them: the code (`code_key`: every .py file of
-  the running package, read once at start) and the config file's digest. A key is taken before
+  folders, the content of the replay settings, of the session calendar and of the shown
+  strategies' files (these come with the release, and every image build gives them new
+  modification times), and the day's trades as the database lists them for GET /flow
+  (`History.entries`, a query of a few ms). `release` is a SHA-256 over what builds them: the
+  code (`code_key`: every .py file of the running package, read once at start) and the config
+  file's digest. A key is taken before
   building, so an input that changes meanwhile is caught by the next request.
 - Another `inputs` (a late write, an archived (.gz) file) never serves the kept answers: they
   are built again first. Another `release` alone still serves them (`older`), so a release does
@@ -76,6 +78,9 @@ PACKAGE = CODE_ROOT / "src" / "tickr"  # the running code, hashed once into `cod
 _Stamp = tuple[str, int, int]  # file name, size in bytes, modification time in ns
 
 
+_Content = tuple[str, str]  # file name, SHA-256 of what it holds
+
+
 class DayKey(NamedTuple):
     """What a past day's answers are kept under."""
 
@@ -114,6 +119,23 @@ def file_stamp(path: Path) -> _Stamp | None:
     except FileNotFoundError:
         return None
     return (path.name, stat.st_size, stat.st_mtime_ns)
+
+
+def folder_contents(folder: Path) -> tuple[_Content, ...]:
+    """(name, SHA-256) of every file directly in `folder`, for small files that come with the
+    release; empty when it does not exist. OSError when one cannot be read."""
+    if not folder.is_dir():
+        return ()
+    return tuple((path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+                 for path in sorted(folder.iterdir()) if path.is_file())
+
+
+def file_content(path: Path) -> _Content | None:
+    """(name, SHA-256) of `path`, None when it does not exist."""
+    try:
+        return (path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+    except FileNotFoundError:
+        return None
 
 
 def day_key(parts: Iterable[object]) -> str:
