@@ -440,7 +440,9 @@ as written in November.
 - **R22** Stage 7: neural networks, only after everything else and only if tick data pays off. Status: decided, waits.
 - **R32** Free float history from SEC filings as a feature. Status: no known current work; the money test does not use it.
 - **R38** Incident record of training starts 2 and 3 (the whole package was staged and Nov 2025
-  predictions were computed; no targets were read), with a date-guard test. Status: open (model track).
+  predictions were computed; no targets were read), with a date-guard test. Status: in
+  review: the record and the test are written and wait for a second read; the copy step of the future
+  launcher still needs its own check.
 - **R39** Bars-only top-gainer detector: corrected figures and a parity fixture
   against a reference gainer list. Status: proposed, low priority.
 - **R40** Sealed-window guard, next touch: check the Eastern trading date on every
