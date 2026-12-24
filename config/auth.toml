@@ -117,7 +117,7 @@ max_waiting = 64
 max_per_account = 3
 
 [grant]
-# `iss` of the grants this service signs; the bot's [api] remote_signin_issuer must equal it; read by grant.
+# `iss` of the grants this service signs; the bot's [api] web_signin_issuer (site and broker grants) and, once the apps sign in here, remote_signin_issuer must equal it; read by grant.
 issuer = "https://api.tickr.bot/auth"
 # `aud` of the grants: the bot API; equals the bot's [api] remote_signin_audience; read by grant.
 audience = "https://api.tickr.bot"

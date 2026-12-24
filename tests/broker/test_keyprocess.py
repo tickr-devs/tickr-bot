@@ -115,6 +115,17 @@ def test_the_grant_rules_of_these_tests_are_the_shipped_ones(config):
         RULES.max_read_lifetime_seconds, RULES.clock_skew_seconds)
 
 
+def test_broker_grants_follow_the_sites_issuer_not_the_apps(config):
+    site = "https://api.tickr.bot/auth"
+    moved = replace(config, api=replace(config.api, web_signin_issuer=site))
+    assert moved.api.remote_signin_issuer != site
+    built = keyprocess.build(moved, lambda *_: Check())[0][0]
+    assert built._worker._rules.issuer == site
+    with pytest.raises(ConfigError, match="web_signin_issuer"):
+        keyprocess.build(replace(config, api=replace(config.api, web_signin_issuer="")),
+                         lambda *_: Check())
+
+
 def test_a_key_is_handed_over_before_it_is_committed_and_settled_by_the_bot(config, desk, site,
                                                                            state):
     assert _enter(desk, site) == 1
