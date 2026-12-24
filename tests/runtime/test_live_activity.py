@@ -1711,6 +1711,25 @@ def test_a_card_going_live_mid_probe_stops_it_and_deletes_its_channel(world):
     assert lines[-1] == {"failures": [live_activity.PROBE_ACTIVE_REFUSED]}
 
 
+def test_a_card_going_live_between_probe_steps_stops_the_next_step(world):
+    class StartsOnDelete(Manage):
+        def __call__(self, method, host, path, headers, body, timeout):
+            answer = super().__call__(method, host, path, headers, body, timeout)
+            if method == "DELETE":
+                _started(world, POSITION)
+            return answer
+
+    manage, wire = StartsOnDelete(), Wire()
+    ok, lines = _probe(world, manage, wire=wire)
+    assert not ok
+    assert [m for m, *_ in manage.calls] == ["POST", "DELETE"]  # no second channel made
+    assert len(_broadcasts(wire.calls)) == 2  # the first step's pushes only
+    assert lines == [{"environment": "development", "priority": live_activity.PROBE_PRIORITIES[0],
+                      "interval_seconds": 10, "pushes": 2, "taken": 2, "throttled": 0,
+                      "first_throttled": None, "other": []},
+                     {"failures": [live_activity.PROBE_ACTIVE_REFUSED]}]
+
+
 def test_a_stop_signal_takes_the_probes_cleanup_path(monkeypatch):
     import os
     import signal
