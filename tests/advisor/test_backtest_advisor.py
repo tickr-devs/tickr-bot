@@ -263,3 +263,35 @@ def test_notes_reach_the_request(tmp_path):
     assert code == 0
     user = client.calls[0][1]
     assert user.startswith("<already_tested>") and "ORB 5-min: fit +1%" in user
+
+
+@pytest.mark.parametrize("sealed", ["window", "trades.csv", "signals.csv", "minutes"])
+def test_a_sealed_day_in_any_input_refuses_the_evidence(tmp_path, sealed):
+    from tickr.advisor import backtest_evidence as be
+    from tickr.research.sealed import SealedWindowRefused
+
+    results, data = write_results(tmp_path / "base"), write_minutes(tmp_path / "data")
+    if sealed == "window":
+        report = json.loads((results / "report.json").read_text())
+        report["window"][0] = "2026-08-14"
+        (results / "report.json").write_text(json.dumps(report))
+    else:
+        files = [results / sealed] if sealed != "minutes" else sorted((data / sealed).iterdir())
+        for path in files:
+            path.write_text(path.read_text().replace("2026-09-01", "2026-08-14"))
+    with pytest.raises(SealedWindowRefused):
+        run = be.read_run(results)
+        trades = be.fitting_trades(run)
+        be.fitting_signals(run)
+        be.load_bars_for(data, [t.symbol for t in trades])
+
+
+def test_judge_refuses_sealed_results(tmp_path, capsys):
+    result = run(tmp_path, FakeClient(answer([("breakout", "lookback_bars", "8")])))
+    candidate = write_results(tmp_path / "candidate", version="2")
+    report = json.loads((candidate / "report.json").read_text())
+    report["window"][0] = "2026-08-14"
+    (candidate / "report.json").write_text(json.dumps(report))
+    assert judge_main(["--run", str(result.folder), "--results", str(candidate)]) == 2
+    assert "judge refused: sealed_window: " in capsys.readouterr().err
+    assert not list(result.folder.glob("judge-*"))

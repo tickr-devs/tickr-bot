@@ -462,11 +462,11 @@ every stage: income goes up AND losses go down, on both validation periods.
   (model plan thread).
 - **R39** Bars-only top-gainer detector: corrected figures and a parity fixture
   against a reference gainer list. Status: proposed, low priority.
-- **R40** Sealed-window guard, next touch: check the Eastern trading date on every
-  contributing record, including range queries and cached summaries; the operations path reads only
-  the bot's own execution records; research and replay refuse to ingest its outputs; an
-  unclassified command or output is refused on sealed days. Before R20's exam. The first guard is
-  merged (tickr-bot#4). Status: proposed.
+- **R40** Sealed-window guard, second part: the Eastern trading date of every contributing record is
+  checked, range queries and cached summaries included, in `tickr.research`, `tickr.replay`,
+  `tickr.backtest` and `tickr.advisor`; an unclassified command or output column is refused on
+  sealed days (docs/research.md, "Sealed exam window"). The Lab and the app's observer and what-if
+  screens keep showing recent days. Status: built.
 
 ## Design rules for ticker.bot (apply from now on)
 

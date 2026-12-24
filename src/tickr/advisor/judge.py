@@ -26,6 +26,7 @@ from tickr.advisor.backtest_evidence import read_run
 from tickr.advisor.errors import AdvisorError
 from tickr.advisor.run import TUNING_FILE
 from tickr.advisor_files import JUDGE_PREFIX, Verdict, judge_record
+from tickr.research.errors import ResearchError
 
 COLUMNS = ("trades", "win_rate_percent", "mean_r", "median_r", "total_r", "profit_factor")
 
@@ -133,7 +134,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         print(judge(args.run, args.results))
-    except (AdvisorError, KeyError, OSError) as exc:
+    except (AdvisorError, ResearchError, KeyError, OSError) as exc:
         print(f"judge refused: {exc!r}" if isinstance(exc, KeyError) else f"judge refused: {exc}",
               file=sys.stderr)
         return 2

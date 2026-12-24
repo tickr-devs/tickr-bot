@@ -32,7 +32,10 @@ HUNDRED = Decimal(100)
 
 @dataclass(frozen=True)
 class StoppedTrade:
+    first_day: date
+    """New York day the trade was opened."""
     day: date
+    """New York day it was closed."""
     trade_id: str
     symbol: str
     close_cause: str | None
@@ -88,7 +91,7 @@ def _weighted(orders: Sequence[OrderRow],
     return sum((price(o) * o.filled_quantity for o in filled), ZERO) / quantity
 
 
-def _measure(day: date, row, orders: list[OrderRow]) -> StoppedTrade:
+def _measure(first_day: date, day: date, row, orders: list[OrderRow]) -> StoppedTrade:
     stops = [o for o in orders if o.leg is Leg.STOP and o.filled_quantity > 0]
     entries = [o for o in orders if o.leg is Leg.ENTRY]
     sells = [o for o in orders if o.leg is not Leg.ENTRY]
@@ -106,12 +109,20 @@ def _measure(day: date, row, orders: list[OrderRow]) -> StoppedTrade:
     ) if missing]
     realized = (None if entry_price is None or exit_price is None
                 else (entry_price - exit_price) * sold)
-    return StoppedTrade(day=day, trade_id=row["trade_id"], symbol=row["symbol"],
+    return StoppedTrade(first_day=first_day, day=day, trade_id=row["trade_id"],
+                        symbol=row["symbol"],
                         close_cause=row["close_cause"],
                         planned_loss_usd=Decimal(row["planned_loss_usd"]),
                         stop_quantity=stop_quantity, stop_price=stop_price,
                         stop_fill_price=stop_fill, entry_price=entry_price, sold_quantity=sold,
                         realized_loss_usd=realized, cause="; ".join(causes) or None)
+
+
+def trade_days(row, zone: ZoneInfo) -> tuple[date, date]:
+    """(day opened, day closed) of a closed trade's row, in `zone`."""
+    first, last = (datetime.fromisoformat(row[key]).astimezone(zone).date()
+                   for key in ("opened_at", "closed_at"))
+    return first, last
 
 
 def stopped_trades(database: Path, zone: ZoneInfo,
@@ -137,8 +148,7 @@ def stopped_trades(database: Path, zone: ZoneInfo,
         orders = by_trade.get(row["trade_id"], [])
         if not any(o.leg is Leg.STOP and o.filled_quantity > 0 for o in orders):
             continue
-        day = datetime.fromisoformat(row["closed_at"]).astimezone(zone).date()
-        result.append(_measure(day, row, orders))
+        result.append(_measure(*trade_days(row, zone), row, orders))
     return result
 
 

@@ -16,6 +16,8 @@ What goes in, fitting period only, aggregates only (no rows):
   bars; the entry bar counts as open, the exit bar counts for neither (inside it the order of
   high and stop is unknown), so both measures lean low. A trade closed in its entry bar has
   no open bars and is counted apart.
+The sealed exam window (research/sealed.py) refuses the whole bundle: a sealed day in the report's
+window, a trade, a signal or a minute bar (the Lab's results reach into it).
 Any missing file, column, mismatched identity or unparsable value is refused with its cause.
 """
 
@@ -37,6 +39,7 @@ from tickr.calendar import NEW_YORK, ny_date_of
 from tickr.config import AdvisorConfig
 from tickr.replay.bars import load_bars
 from tickr.replay.errors import ReplayError
+from tickr.research.sealed import refuse_sealed
 from tickr.types import Bar
 
 REPORT_JSON = "report.json"
@@ -109,6 +112,7 @@ def read_run(folder: Path) -> BacktestRun:
     if not first < starts <= last:
         raise AdvisorError(f"{path}: hold-out start {starts} is not inside the window "
                            f"{first}..{last}")
+    refuse_sealed(f"the window of {path}", first=first, last=last)
     return BacktestRun(folder, strategy, version, (first, last), starts, report)
 
 
@@ -159,6 +163,8 @@ def fitting_trades(run: BacktestRun) -> list[Trade]:
     rows = _rows(path, TRADE_COLUMNS)
     _checked(path, run, rows)
     trades = [_trade(path, n, row) for n, row in enumerate(rows, start=2)]
+    refuse_sealed(str(path), days=[d for t in trades
+                                   for d in (t.session_date, t.entry_time, t.exit_time)])
     return [t for t in trades if t.session_date < run.holdout_starts]
 
 
@@ -167,9 +173,11 @@ def fitting_signals(run: BacktestRun) -> list[dict[str, str]]:
     rows = _rows(path, SIGNAL_COLUMNS)
     _checked(path, run, rows)
     try:
-        return [r for r in rows if date.fromisoformat(r["session_date"]) < run.holdout_starts]
+        days = [date.fromisoformat(r["session_date"]) for r in rows]
     except ValueError as exc:
         raise AdvisorError(f"{path}: {exc!r}") from exc
+    refuse_sealed(str(path), days=days)
+    return [r for r, day in zip(rows, days, strict=True) if day < run.holdout_starts]
 
 
 def bucket(value: Decimal, edges: Sequence[Decimal]) -> str:
@@ -226,9 +234,11 @@ def load_bars_for(data: Path, symbols: Sequence[str]) -> dict[str, tuple[Bar, ..
         raise AdvisorError(f"minute bars missing for traded symbols: {missing[:3]} "
                            f"({len(missing)} files)")
     try:
-        return load_bars(paths) if paths else {}
+        bars = load_bars(paths) if paths else {}
     except ReplayError as exc:
         raise AdvisorError(f"backtest bars refused: {exc}") from exc
+    refuse_sealed("minute bars", days=[b.start for series in bars.values() for b in series])
+    return bars
 
 
 def _plain(value: Any, places: int) -> Any:

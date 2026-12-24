@@ -1940,7 +1940,7 @@ window. It never fetches: `summary.last_day` is where the data ends, and the app
 
 POST body: `{}`, or any of `version` (folder to replay, default the active one), `compare` (a
 second folder, replayed after the first) and `day` (`YYYY-MM-DD`, one of `days`: replay that
-session only). It starts `python -m tickr.backtest run --last-sessions N` (`--last-sessions 1
+session only). It starts `python -m tickr.backtest lab --last-sessions N` (`--last-sessions 1
 --end-day D` for one day) as a child process of the API under `nice -n [api] lab_replay_niceness`,
 writing into `[api] lab_replay_results_dir`; a comparison starts the second child when the first
 ends, never both at once. The bot reads nothing of it. One run at a time, shared by both
