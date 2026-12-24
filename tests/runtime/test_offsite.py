@@ -102,8 +102,10 @@ def test_no_live_activity_lists_the_alert_push_to_every_app_and_the_telegram_tex
         assert (push["host"], push["push_type"], push["priority"]) == (host, "alert", "10")
         assert push["expires_at"] is None  # registered without an end of sign-in
         aps = body(push)["aps"]
-        assert aps["alert"] == {"title": cfg.offsite_alarm.push_title,
-                                "body": cfg.offsite_alarm.push_body}
+        title, text = cfg.offsite_alarm.push_title, cfg.offsite_alarm.push_body
+        # The apps translate it: the English texts are also their String Catalog keys.
+        assert aps["alert"] == {"title": title, "body": text, "title-loc-key": title,
+                                "loc-key": text}
         assert aps["interruption-level"] == "time-sensitive"
     assert {p["topic"] for p in pushes} == {"bot.tickr.ios", "bot.tickr.mac"}
     assert journal == []
