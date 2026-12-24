@@ -155,7 +155,8 @@ if ! "$mountpoint" -q "$data"; then
 fi
 
 image_id() { # id -u or id -g of the image's runtime user, in a throwaway container
-  "$docker" run --rm --pull never --network none --entrypoint id "$image" "$1"
+  "$docker" run --rm --pull never --cap-drop ALL --security-opt no-new-privileges \
+    --network none --entrypoint id "$image" "$1"
 }
 if ! image_uid=$(image_id -u) || ! image_gid=$(image_id -g); then
   echo "refused: image-user-unknown: cannot read the image's runtime uid and gid; nothing was changed" >&2
@@ -180,7 +181,8 @@ fi
 # was built with, which the image carries at /app/ops/docker/compose.yaml. Any difference, or an
 # image that cannot show its copy, refuses.
 image_compose="$(mktemp)"
-if ! "$docker" run --rm --pull never --network none --entrypoint cat "$image" \
+if ! "$docker" run --rm --pull never --cap-drop ALL --security-opt no-new-privileges \
+    --network none --entrypoint cat "$image" \
     /app/ops/docker/compose.yaml > "$image_compose" || ! cmp -s "$image_compose" "$compose"; then
   rm -f "$image_compose"
   echo "refused: compose-mismatch: $compose is not the compose.yaml of the release image of $commit (copy ops/docker/compose.yaml of $commit, docs/deploy-server.md); nothing was changed" >&2
@@ -197,7 +199,8 @@ if ! chown "$image_uid:$image_gid" "$scratch"; then
   echo "refused: cannot give the scratch folder to the image's user; nothing was changed" >&2
   exit 1
 fi
-if ! "$docker" run --rm --pull never --network none --entrypoint python \
+if ! "$docker" run --rm --pull never --cap-drop ALL --security-opt no-new-privileges \
+    --network none --entrypoint python \
     --mount "type=bind,source=$config,target=/app/config/bot.toml,readonly" \
     --mount "type=bind,source=$compose,target=$compose,readonly" \
     --mount "type=bind,source=$scratch,target=/out" \
@@ -243,7 +246,8 @@ if [ -n "$key_files" ]; then
     --mount "type=bind,source=$key_folder,target=$key_folder,readonly" \
     --mount "type=bind,source=$key_state,target=$key_state,readonly"
 fi
-if ! "$docker" run --rm --pull never --network host -e TICKR_ENV_FILE=/run/tickr/env "$@" \
+if ! "$docker" run --rm --pull never --cap-drop ALL --security-opt no-new-privileges \
+    --network host -e TICKR_ENV_FILE=/run/tickr/env "$@" \
     --mount "type=bind,source=$config,target=/app/config/bot.toml,readonly" \
     --mount "type=bind,source=$env_file,target=/run/tickr/env,readonly" \
     --mount "type=bind,source=$data,target=/app/data" \
@@ -369,7 +373,8 @@ fi
 # release, reads only its own schema, so the days the previous release wrote would stay
 # unreadable until the bot's next start migrated them. migrate-database keeps a verified copy of
 # the old schema first (Store.open) and never creates a database; no network, no env file.
-if ! "$docker" run --rm --pull never --network none --entrypoint python \
+if ! "$docker" run --rm --pull never --cap-drop ALL --security-opt no-new-privileges \
+    --network none --entrypoint python \
     --mount "type=bind,source=$config,target=/app/config/bot.toml,readonly" \
     --mount "type=bind,source=$data,target=/app/data" \
     "$image" -m tickr.runtime --config /app/config/bot.toml migrate-database; then

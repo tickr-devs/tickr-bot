@@ -58,6 +58,14 @@ x-tickr: &tickr
   # No core dumps: a crashed job's memory (credentials, the Webull token) never lands on disk.
   ulimits:
     core: 0
+  # Nothing in the image may become root through a set-uid program: with host networking, root in a
+  # container reaches the instance metadata, and with it the server role that reads every service's
+  # secrets, the credentials worker's private key among them (docs/broker-keys.md). The image's user
+  # needs no capability.
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
   volumes:
     - type: bind
       source: ${TICKR_CONFIG_HOST:?absolute path of bot.toml}

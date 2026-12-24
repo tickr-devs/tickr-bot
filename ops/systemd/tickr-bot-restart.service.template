@@ -30,6 +30,6 @@ EnvironmentFile={{COMPOSE_ENV}}
 Environment=TICKR_CONFIG_HOST={{CONFIG_HOST}}
 Environment=TICKR_ENV_FILE_HOST={{ENV_FILE}}
 ExecStart=/bin/mv -fT {{RESTART_REQUEST}} {{RESTART_TAKEN}}
-ExecStart=/usr/bin/docker run --rm --pull never --network none --mount type=bind,source={{CONTROL_HOST}},target={{CHECK_MOUNT}},readonly --entrypoint python {{IMAGE}} -m tickr.runtime.restartrequest check-today {{CHECK_TAKEN}}
+ExecStart=/usr/bin/docker run --rm --pull never --cap-drop ALL --security-opt no-new-privileges --network none --mount type=bind,source={{CONTROL_HOST}},target={{CHECK_MOUNT}},readonly --entrypoint python {{IMAGE}} -m tickr.runtime.restartrequest check-today {{CHECK_TAKEN}}
 ExecStart=/usr/bin/flock {{COMPOSE_LOCK}} /usr/bin/docker compose -f {{COMPOSE}} -p tickr --profile jobs up -d --force-recreate --no-deps --pull never --no-build -t {{BOT_STOP_GRACE}} bot
 ExecStart=/bin/cat {{RESTART_TAKEN}}

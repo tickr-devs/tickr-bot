@@ -30,6 +30,6 @@ EnvironmentFile=/srv/tickr/etc/limits.env
 Environment=TICKR_CONFIG_HOST=/srv/tickr/etc/bot.toml
 Environment=TICKR_ENV_FILE_HOST=/run/tickr/env
 ExecStart=/bin/mv -fT /srv/tickr/data/control/restart-request /srv/tickr/data/control/restart-request.taken
-ExecStart=/usr/bin/docker run --rm --pull never --network none --mount type=bind,source=/srv/tickr/data/control,target=/control,readonly --entrypoint python registry.example/tickr-bot:0123456789abcdef0123456789abcdef01234567 -m tickr.runtime.restartrequest check-today /control/restart-request.taken
+ExecStart=/usr/bin/docker run --rm --pull never --cap-drop ALL --security-opt no-new-privileges --network none --mount type=bind,source=/srv/tickr/data/control,target=/control,readonly --entrypoint python registry.example/tickr-bot:0123456789abcdef0123456789abcdef01234567 -m tickr.runtime.restartrequest check-today /control/restart-request.taken
 ExecStart=/usr/bin/flock /srv/tickr/data/control/compose.lock /usr/bin/docker compose -f /srv/tickr/etc/compose.yaml -p tickr --profile jobs up -d --force-recreate --no-deps --pull never --no-build -t 120 bot
 ExecStart=/bin/cat /srv/tickr/data/control/restart-request.taken
