@@ -1638,12 +1638,12 @@ def test_the_channel_probe_needs_a_start_token(world):
     assert lines == [{"failures": [live_activity.NO_START_TOKEN]}]
 
 
-def _probe(world, manage, wire=None, wait=lambda _s: None):
+def _probe(world, manage, wire=None, wait=lambda _s: None, lines=None):
     live = replace(world.cfg.live_activity, probe_intervals_seconds=(10,), probe_pushes=2)
     cfg = replace(world.cfg, live_activity=live)
     client = ApnsClient(cfg.alerts, world.store, world.environ, wire or world.wire, Clock(),
                         request=manage)
-    lines: list[dict] = []
+    lines = [] if lines is None else lines
     ok = live_activity.probe_channels(cfg, client, world.now, wait,
                                       lambda record, body: lines.append(body))
     return ok, lines
@@ -1691,9 +1691,40 @@ def test_a_probe_stopped_midway_still_deletes_its_channel_and_prints_its_counts(
     def stop(_seconds):
         raise KeyboardInterrupt
 
+    lines: list[dict] = []
     with pytest.raises(KeyboardInterrupt):
-        _probe(world, manage, wait=stop)
+        _probe(world, manage, wait=stop, lines=lines)
     assert [h["apns-channel-id"] for m, _, _, h, _ in manage.calls if m == "DELETE"] == [CHANNEL]
+    assert [(line["taken"], line["throttled"], line["other"]) for line in lines] == [(1, 0, [])]
+
+
+def test_a_card_going_live_mid_probe_stops_it_and_deletes_its_channel(world):
+    manage = Manage()
+
+    def card_starts(_seconds):
+        _started(world, POSITION)
+
+    ok, lines = _probe(world, manage, wait=card_starts)
+    assert not ok
+    assert [m for m, *_ in manage.calls] == ["POST", "DELETE"]  # no second channel made
+    assert lines[0]["taken"] == 1
+    assert lines[-1] == {"failures": [live_activity.PROBE_ACTIVE_REFUSED]}
+
+
+def test_a_stop_signal_takes_the_probes_cleanup_path(monkeypatch):
+    import os
+    import signal
+
+    from tickr.runtime import __main__ as main
+    before = signal.getsignal(signal.SIGTERM)
+
+    def probe(cfg, client, clock, wait, out):
+        os.kill(os.getpid(), signal.SIGTERM)
+        raise AssertionError("the stop signal did not raise")
+
+    monkeypatch.setattr(live_activity, "probe_channels", probe)
+    assert main._live_activity_channel_probe(BOT) == int(main.ExitCode.FAILED)
+    assert signal.getsignal(signal.SIGTERM) is before
 
 
 def test_a_negative_or_empty_probe_setting_is_refused(tmp_path):

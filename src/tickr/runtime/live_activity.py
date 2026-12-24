@@ -907,14 +907,18 @@ def probe_channels(config: Config, client: ApnsClient, clock: Callable[[], datet
     midway. One line per step: how many APNs took, how many it answered 429, at which push the
     first 429 came, and any other answers (channel ids by hash only). Measures the broadcast
     rate APNs takes on one channel, which Apple does not publish. Refuses while the state file
-    says a card is live, so neither its pushes nor the probe's share a window. True when every
+    says a card is live, read again before each push, and stops (deleting the step's channel)
+    once it does, so a card's pushes and the probe's never share a window. True when every
     channel was made and deleted."""
     live = config.live_activity
-    publisher = Publisher(config, client, out, clock)
-    if publisher.live:
+
+    def card_live() -> bool:
+        return Publisher(config, client, out, clock).live
+
+    if card_live():
         out(PROBE_RECORD, {"failures": [PROBE_ACTIVE_REFUSED]})
         return False
-    devices, failures = publisher.recipients(Event.START)
+    devices, failures = Publisher(config, client, out, clock).recipients(Event.START)
     environments = sorted({device.environment for device in devices})
     if not environments:
         out(PROBE_RECORD, {"failures": failures or [NO_START_TOKEN]})
@@ -923,6 +927,9 @@ def probe_channels(config: Config, client: ApnsClient, clock: Callable[[], datet
     for environment in environments:
         for priority in PROBE_PRIORITIES:
             for interval in live.probe_intervals_seconds:
+                if card_live():
+                    out(PROBE_RECORD, {"failures": [PROBE_ACTIVE_REFUSED]})
+                    return False
                 body: dict[str, Any] = {"environment": environment, "priority": priority,
                                         "interval_seconds": interval, "pushes": live.probe_pushes,
                                         "taken": 0, "throttled": 0, "first_throttled": None,
@@ -935,8 +942,8 @@ def probe_channels(config: Config, client: ApnsClient, clock: Callable[[], datet
                     clean = False
                     continue
                 try:
-                    _probe_step(client, live, environment, channel, priority, interval, body,
-                                clock, wait)
+                    stopped = _probe_step(client, live, environment, channel, priority, interval,
+                                          body, clock, wait, card_live)
                 finally:
                     # Also when stopped midway: no channel is left at APNs, the counts are printed.
                     try:
@@ -945,16 +952,23 @@ def probe_channels(config: Config, client: ApnsClient, clock: Callable[[], datet
                         body["other"].append(f"channel {short_hash(channel)} not deleted: {exc}")
                         clean = False
                     out(PROBE_RECORD, body)
+                if stopped:
+                    out(PROBE_RECORD, {"failures": [PROBE_ACTIVE_REFUSED]})
+                    return False
     return clean
 
 
 def _probe_step(client: ApnsClient, live: LiveActivityConfig, environment: str, channel: str,
                 priority: str, interval: int, body: dict[str, Any],
-                clock: Callable[[], datetime], wait: Callable[[float], None]) -> None:
-    """One probe step's broadcasts on `channel`, counted into `body`."""
+                clock: Callable[[], datetime], wait: Callable[[float], None],
+                card_live: Callable[[], bool]) -> bool:
+    """One probe step's broadcasts on `channel`, counted into `body`; True when it stopped
+    because a card went live."""
     for number in range(1, live.probe_pushes + 1):
         if number > 1:
             wait(float(interval))
+            if card_live():
+                return True
         content = ContentState(ActivityState.FLAT, number, (), None, None, None)
         data = payload(Event.UPDATE, content.jsonable(), _unix(clock()), live)
         error = client.broadcast(environment, live.app_bundle_id, channel, data,
@@ -966,6 +980,7 @@ def _probe_step(client: ApnsClient, live: LiveActivityConfig, environment: str, 
             body["first_throttled"] = body["first_throttled"] or number
         else:
             body["other"].append(f"push {number}: {error}")
+    return False
 
 
 def _restartable(tokens: list[PushToken], started_at: int, unix: int,
