@@ -84,7 +84,10 @@ class Quotes:
 
 @dataclass(frozen=True)
 class TradeFill:
+    first_day: date
+    """New York day the trade was opened."""
     day: date
+    """New York day it was closed."""
     trade_id: str
     symbol: str
     entry_shares: Decimal | None
@@ -183,12 +186,11 @@ def trade_fills(database: Path, zone: ZoneInfo, quotes: Quotes | None,
     for row in rows:
         orders = by_trade.get(row["trade_id"], [])
         if any(o.filled_quantity > 0 for o in orders):
-            day = datetime.fromisoformat(row["closed_at"]).astimezone(zone).date()
-            result.append(_measure(day, row, orders, quotes, times))
+            result.append(_measure(*slippage.trade_days(row, zone), row, orders, quotes, times))
     return result
 
 
-def _measure(day: date, row, orders: list[OrderRow], quotes: Quotes | None,
+def _measure(first_day: date, day: date, row, orders: list[OrderRow], quotes: Quotes | None,
              times: tuple[dict[str, datetime], dict[str, datetime], dict[str, datetime]]
              ) -> TradeFill:
     intent, attempted, filled = times
@@ -225,7 +227,7 @@ def _measure(day: date, row, orders: list[OrderRow], quotes: Quotes | None,
                      for o in group if o.client_order_id in filled), None)
 
     return TradeFill(
-        day=day, trade_id=row["trade_id"], symbol=row["symbol"],
+        first_day=first_day, day=day, trade_id=row["trade_id"], symbol=row["symbol"],
         entry_shares=sum((o.filled_quantity for o in entries), ZERO) or None,
         entry_limit=entries[0].limit_price if entries else None, entry_fill=entry_fill,
         entry_ask=ask, entry_quote_age_s=age, entry_delay_s=delay(entries),

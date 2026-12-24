@@ -1,17 +1,22 @@
 """The measured slippage file (backlog R5): written by `python -m tickr.research slippage`,
 read by the replay settings when `measured_slippage_file` selects it.
 
-One JSON object. The replay reads only `format`, `measured_trades` and
-`stop_slippage_percent` (a decimal string); everything else in it is for people.
+One JSON object. The replay reads `format`, `measured_trades`, `stop_slippage_percent` (a decimal
+string) and `days`, the days the figure was summed over: the file is a cached summary, so a day of
+the sealed exam window among them (a file written before the window covered it) refuses it.
+Everything else in it is for people.
 """
 
 from __future__ import annotations
 
 import json
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from tickr.replay.errors import MeasuredSlippageError
+from tickr.research.errors import ResearchError
+from tickr.research.sealed import refuse_sealed
 
 FORMAT = "tickr-measured-slippage-v1"
 # `slippage_operations.json` of the same command: every live day, the sealed exam window
@@ -21,8 +26,9 @@ OPERATIONS_FORMAT = "tickr-slippage-operations-v1"
 
 def load_measured_slippage(path: Path, min_trades: int) -> Decimal:
     """`stop_slippage_percent` of the file at `path`, refused when the file is missing or
-    malformed, measured fewer than `min_trades` stopped trades, or measured a negative value
-    (the replay never assumes a better fill than planned)."""
+    malformed, measured fewer than `min_trades` stopped trades, measured a negative value (the
+    replay never assumes a better fill than planned), does not say over which days, or was
+    summed over a day of the sealed exam window."""
     if not path.is_file():
         raise MeasuredSlippageError(f"measured slippage file not found: {path}")
     try:
@@ -54,4 +60,14 @@ def load_measured_slippage(path: Path, min_trades: int) -> Decimal:
         raise MeasuredSlippageError(
             f"{path}: stop_slippage_percent {raw} is negative or not finite; the replay "
             "never assumes a fill better than planned")
+    days = body.get("days")
+    try:
+        if not isinstance(days, list) or not days:
+            raise ValueError("no days")
+        refuse_sealed("days", days=[date.fromisoformat(d) for d in days])
+    except (TypeError, ValueError) as exc:
+        raise MeasuredSlippageError(
+            f"{path}: days is not a list of YYYY-MM-DD dates: {exc}") from exc
+    except ResearchError as exc:
+        raise MeasuredSlippageError(f"{path}: {exc}") from exc
     return value

@@ -156,7 +156,7 @@ app sends a refresh and never sees the answer (a dropped connection), its refres
 the app does not resend it, and asks the owner to sign in again (no grace period for a lost answer,
 so a stolen token gets no second use either). A sign-in bound to its device (next) has no such case.
 
-Bound sign-ins (`api/dpop.py`, off while `[api] bound_sessions_enabled` is false). A public client's
+Bound sign-ins (`api/dpop.py`, on while `[api] bound_sessions_enabled` is true). A public client's
 refresh token must be rotated or bound to the client (RFC 9700, 4.14.2); a sign-in made with a key is
 bound. The app makes a P-256 key in the Secure Enclave for this sign-in and sends a DPoP proof
 (RFC 9449) with `POST /session`; `session-v1` then says `refresh_bound: true`. The refresh token stays
@@ -262,8 +262,12 @@ and set it there while `/account/onboarding` is in `[api] web_read_routes`.
 Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
 web_session_enabled` is false). The site signs in at tickr-auth with a web client and redeems the
 grant, whose audience is `[api] web_signin_audience` (POST /session refuses it, and this route
-refuses an app's), at `POST /web/session {"grant"}`: spent once and floors first like POST
-/session, it adds a device `web-<8 hex>` bound to the account, client and security version, and
+refuses an app's), at `POST /web/session {"grant"}`. The grant is checked against the site's own
+issuer and pinned key (`web_signin_issuer`, `web_signin_key_file`, apart from the apps'
+`remote_signin_*`), and its security version is required when `web_signin_require_version` is
+true; the API refuses to start with an empty issuer or an unusable key file while web sessions are
+on. The broker key process checks the site's broker grants against the same issuer. The grant
+is spent once and floors first like POST /session; the route adds a device `web-<8 hex>` bound to the account, client and security version, and
 answers `200 {"device", "idle_seconds", "expires_in"}` with a `__Host-` cookie (Secure, HttpOnly,
 SameSite=Strict, Path=/) holding the session secret; the device list keeps only its SHA-256. The
 value is never rotated within a session and the session ends `web_absolute_seconds` after sign-in
@@ -1937,7 +1941,7 @@ window. It never fetches: `summary.last_day` is where the data ends, and the app
 
 POST body: `{}`, or any of `version` (folder to replay, default the active one), `compare` (a
 second folder, replayed after the first) and `day` (`YYYY-MM-DD`, one of `days`: replay that
-session only). It starts `python -m tickr.backtest run --last-sessions N` (`--last-sessions 1
+session only). It starts `python -m tickr.backtest lab --last-sessions N` (`--last-sessions 1
 --end-day D` for one day) as a child process of the API under `nice -n [api] lab_replay_niceness`,
 writing into `[api] lab_replay_results_dir`; a comparison starts the second child when the first
 ends, never both at once. The bot reads nothing of it. One run at a time, shared by both
@@ -2193,10 +2197,12 @@ For a date before today (New York) these answers are built once and kept on disk
 restart or a release:
 
 - `/flow`, `/watching`, `/symbols`, `/movers`, `/observers` and `/skipped`: the first request for a
-  day builds all six (the others wait for it) and keeps their encoded answers. The key covers
-  the code, the config file's digest, every file of the day's decision and capture folders
-  (size and modification time), the replay settings, the session calendar, the shown
-  strategies' files and the day's trades in the database: any change builds the day again. An
+  day builds all six (the others wait for it) and keeps their encoded answers. The answers are
+  kept under the day's records (every file of its decision and capture folders by size and
+  modification time, the replay settings, the session calendar, the shown strategies' files and
+  its trades in the database): any change there builds the day again before it answers. After a
+  release or a config change alone, the kept answers are served as they are until the day is
+  built again ahead of a pick, except a route whose schema changed, which is built first. An
   answer a transient failure decided, or a refused read, is never kept.
 - `/days/<date>` and `/bars?symbol=&date=`: the trades are read from the database every time
   (fees and net results can be proven days later); only the day's captured bars are indexed by
@@ -2204,10 +2210,11 @@ restart or a release:
 
 Today is always built live. The API builds past days ahead of their first pick (`api/warm.py`):
 the newest one with captured bars on the first request of a New York date (or after a start),
-then the other `[api] settled_disk_days` newest ones, one at a time, newest first, only outside
-the bot's trading day and while the data volume has `[runtime] disk_clear_free_mb` free. A
-release or a config change makes every kept answer stale, so after one the days are built again
-in the night. A day whose build could not keep every answer (a damaged file) is not built ahead
+then the other `[api] settled_disk_days` newest ones and any other day whose answers are on
+disk (picked before, without captured bars), one at a time, newest first, only outside
+the bot's trading day and while the data volume has `[runtime] disk_clear_free_mb` free. After
+a release or a config change the days are built again in the night; while the disk is short of
+that space the kept answers stay as they are. A day whose build could not keep every answer (a damaged file) is not built ahead
 again until one of its inputs changes. A day picked before its turn is built by its own request.
 A kept file that turns out damaged is built again by the request that reads it. Memory keeps `[api]
 settled_memory_days` days of answers; the disk keeps the `settled_disk_days` newest days gzipped,
@@ -2323,11 +2330,12 @@ decision file keeps the text):
   has), or `UNKNOWN` (see below). The schema lists the closed set.
 - `message`: the detail as a sentence without raw timestamps. For most codes it is the recorded
   detail itself (`1 own position(s) open`); `SYMBOL_COOLDOWN`, `AFTER_LAST_ENTRY`,
-  `OUTSIDE_REGULAR_SESSION` and `SESSION_TIMES_INVALID` get a fixed sentence and their times move
+  `BEFORE_FIRST_ENTRY`, `OUTSIDE_REGULAR_SESSION` and `SESSION_TIMES_INVALID` get a fixed sentence and their times move
   to the fields below.
 - `since` / `until`: wire times (UTC, milliseconds) or `null`. `SYMBOL_COOLDOWN`: `since` is when
   the losing trade closed and `until` when the cooldown ended (no entry in that symbol before it).
-  `AFTER_LAST_ENTRY`: `since` is the session's last entry time, `until` is `null`. Every other
+  `AFTER_LAST_ENTRY`: `since` is the session's last entry time, `until` is `null`.
+  `BEFORE_FIRST_ENTRY`: `until` is the window's first entry time, `since` is `null`. Every other
   code: both `null`.
 - `params`: the values in the detail, for a translated sentence (`{}` when the code has none or
   the detail is in no known shape; then show `message`): `POSITION_LIMIT_REACHED` `{open,
@@ -2335,12 +2343,15 @@ decision file keeps the text):
   `QUOTE_STALE` `{age, limit}`; `CLOCK_INVALID` `{seconds}` (a broker read in the future);
   `QUOTE_TIME_INVALID` `{seconds, limit}`; `CALENDAR_UNKNOWN` `{calendar}`;
   `CALENDAR_DAY_MISMATCH` `{calendar_day, today}`; `HALF_DAY` `{day}`;
-  `OUTSIDE_REGULAR_SESSION` `{open, close}`; `AFTER_LAST_ENTRY` `{time}`; `SYMBOL_COOLDOWN`
+  `OUTSIDE_REGULAR_SESSION` `{open, close}`; `AFTER_LAST_ENTRY` and `BEFORE_FIRST_ENTRY` `{time}`
+  (`HH:MM` New York); `STRATEGY_NOT_EXTENDED` `{strategy}`; `SYMBOL_COOLDOWN`
   `{symbol, until}` (`until` as `HH:MM`); `DECISION_NOT_ENTER` `{verdict}`;
   `DECISION_NOT_ACTIVE` `{strategy, version, active}`; `DECISION_INCOMPLETE` `{fields}`;
   `DECISION_INVALID` `{stop, entry_low, entry_high}`; `ORDER_PRICES_INVALID` `{limit, entry_low,
   entry_high}` or `{stop, limit}`; `QUOTE_SYMBOL_MISMATCH` `{quote_symbol, symbol}`;
-  `QUOTE_INVALID` `{bid, ask}`; `PRICE_OUTSIDE_WINDOW` `{ask, entry_low, limit}`;
+  `QUOTE_INVALID` `{bid, ask}`; `SPREAD_TOO_WIDE` `{spread, limit}` (both in percent: `3.12`
+  for a recorded ratio of `0.0312`); `PRICE_OUTSIDE_WINDOW` `{ask, entry_low, limit}` or `{ask,
+  entry_low}` (a resting buy with the ask already under its window);
   `QUANTITY_NOT_WHOLE` `{quantity}`; `QUANTITY_BELOW_ONE` `{quantity, maximum}`;
   `NOTIONAL_OVER_CAP` `{notional, cap}`; `PLANNED_LOSS_OVER_LIMIT` `{planned_loss, limit}`;
   `DAILY_MONEY_UNKNOWN` `{missing}`; `DAILY_CEILING` `{room, ceiling, realized, reserved,

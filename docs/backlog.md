@@ -355,8 +355,8 @@ whose history is the change history. Order: design first, then macOS, then iOS.
 - **S6** App screens. Trading rules (every limit and the trading hours, each changed by itself, with
   Change history and put back): in review, tickr-ios#290 (iPhone, iPad), #291 (Mac), #326 (a share
   of the account beside three limits). The site shows the protection in force, read only
-  (tickr-web#67, #71). Not built: a "platform rule" label with the rule's value on every refusal, and a count of
-  entries the platform stopped, by cause. The model's settings are R14's. Status: in progress.
+  (tickr-web#67, #71). Not built in the apps: a "platform rule" label with the rule's value on every refusal (the bot sends
+  the values, #387), and a count of entries the platform stopped, by cause. The model's settings are R14's. Status: in progress.
 - **R30** Size by model confidence: a bot setting "size by confidence: off / on,
   from X to Y USD" that scales a position's size with the model's probability. Needs no retraining.
   Both bounds sit inside the platform's position cap (one source of truth for the cap); the setting
@@ -432,7 +432,7 @@ as written in November.
   average of 3-5 seeds. The first layer is judged by measures that need no trading settings;
   dollars only for the whole chain, under several setting sets, corrected for the number of trials.
   Status: not started: the exam needs a model that passed R44 and the owner's yes; the
-  sealed-window guard for research is merged (tickr-bot#4), its second part is R40.
+  sealed-window guard for research is merged (tickr-bot#4, and R40).
 - **R21** Stage 6: tick data. Status: done: the tick history is downloaded and stored, and is the source of R44.
 - **R22** Stage 7: neural networks, only after everything else and only if tick data pays off. Status: decided, waits.
 - **R32** Free float history from SEC filings as a feature. Status: no known current work; R44 does not use it.
@@ -445,11 +445,11 @@ as written in November.
   predictions were computed; no targets were read), with a date-guard test. Status: done.
 - **R39** Bars-only top-gainer detector: corrected figures and a parity fixture
   against a reference gainer list. Status: proposed, low priority.
-- **R40** Sealed-window guard, next touch: check the Eastern trading date on every
-  contributing record, including range queries and cached summaries; the operations path reads only
-  the bot's own execution records; research and replay refuse to ingest its outputs; an
-  unclassified command or output is refused on sealed days. Before R20's exam. The first guard is
-  merged (tickr-bot#4). Status: in progress.
+- **R40** Sealed-window guard, second part: the Eastern trading date of every contributing record is
+  checked, range queries and cached summaries included, in `tickr.research`, `tickr.replay`,
+  `tickr.backtest` and `tickr.advisor`; an unclassified command or output column is refused on
+  sealed days (docs/research.md, "Sealed exam window"). The Lab and the app's observer and what-if
+  screens keep showing recent days. Status: built.
 
 ## Design rules for ticker.bot (apply from now on)
 

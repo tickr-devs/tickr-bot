@@ -33,7 +33,8 @@ FORMAT = 1  # version of this file's layout; the apps' check refuses another
 # (a calendar's own code, the names of missing amounts), so the app shows the bot's words.
 REFUSALS_IN_BOT_WORDS = {"CALENDAR_UNKNOWN", "DAILY_MONEY_UNKNOWN", "WEEKLY_MONEY_UNKNOWN"}
 # Values reasons.refusal_params adds beyond the recorded detail's shape.
-REFUSAL_EXTRA_PARAMS = {"AFTER_LAST_ENTRY": {"time"}, "SYMBOL_COOLDOWN": {"until"}}
+REFUSAL_EXTRA_PARAMS = {
+    "AFTER_LAST_ENTRY": {"time"}, "BEFORE_FIRST_ENTRY": {"time"}, "SYMBOL_COOLDOWN": {"until"}}
 # Causes the API writes itself whose values are English text (a simulation's own outcome words,
 # an unexpected error's message), so the app shows the bot's words.
 PROSE_IN_BOT_WORDS = {"simulation_outcome", "display_failed"}

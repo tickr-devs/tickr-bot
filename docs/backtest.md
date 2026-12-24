@@ -10,7 +10,7 @@ an evaluation tool, never an acceptance gate (decisions.md, 2026-11-14). The bot
 
 ```
 # Where the Massive API key is set ([massive] api_key_variable; read-only market data):
-python -m tickr.backtest fetch-all --out data/backtest --first 2026-08-17 --last 2026-11-13
+python -m tickr.backtest fetch-all --out data/backtest --first 2026-08-24 --last 2026-11-13
 # Anywhere (offline):
 python -m tickr.backtest run --out data/backtest --results out/backtest \
   --strategy tickr.strategy.price_action_v1 --values strategies/price-action-v1/strategy.toml
@@ -70,6 +70,15 @@ a rerun resumes. The first response of each kind and every failed one are kept i
    report then has `last_sessions`: the count asked for, the first and last day of the window,
    and how many of its sessions had no replayed day (no gainer, or incomplete data). With few
    sessions, the interval and the hold-out are wide by construction, and report.md says so.
+
+## Sealed exam window
+
+`run` and `select` refuse the whole step when a day they read is sealed
+(`docs/research.md`, "Sealed exam window"): `run` checks its window, the pool and every bar of the
+minute files it reads, so a folder holding sealed days (the nightly one) cannot be used, whatever
+`--end-day` says. The history sessions of each pool day count too, so after a sealed range the first
+day `run` can use is `[market_data] history_sessions` sessions later (2026-08-24, with 5). `lab` takes the same arguments as `run` and is what the API starts for the app's
+Lab: it replays any fetched day. The fetch steps, `fetch-all` included, store any day.
 
 ## Nightly
 

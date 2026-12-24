@@ -1864,6 +1864,11 @@
     "time"
    ]
   ],
+  "BEFORE_FIRST_ENTRY": [
+   [
+    "time"
+   ]
+  ],
   "BROKER_READ_STALE": [
    [
     "age",
@@ -2002,6 +2007,10 @@
   "PRICE_OUTSIDE_WINDOW": [
    [
     "ask",
+    "entry_low"
+   ],
+   [
+    "ask",
     "entry_low",
     "limit"
    ]
@@ -2041,10 +2050,21 @@
     "seconds"
    ]
   ],
+  "SPREAD_TOO_WIDE": [
+   [
+    "limit",
+    "spread"
+   ]
+  ],
   "STOP_OUT_STREAK": [
    [
     "count",
     "limit"
+   ]
+  ],
+  "STRATEGY_NOT_EXTENDED": [
+   [
+    "strategy"
    ]
   ],
   "SYMBOL_COOLDOWN": [

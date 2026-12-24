@@ -88,12 +88,12 @@ def _time(where: str, value: Any) -> datetime:
 
 
 def capture_times(files: Sequence[Path], keys: frozenset[str]) -> list[datetime]:
-    """Every receipt time of the capture files (quotes), parsed and refused exactly
+    """Both times of every record of the capture files (quotes), parsed and refused exactly
     as the reports do; the research commands check them against the sealed window first."""
     times: list[datetime] = []
     for path in files:
-        _read(path, keys, lambda where, record: times.append(
-            _time(where, record["receipt_time"])))
+        _read(path, keys, lambda where, record: times.extend(
+            _time(where, record[key]) for key in ("receipt_time", "provider_time")))
     return times
 
 

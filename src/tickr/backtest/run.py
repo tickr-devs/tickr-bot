@@ -10,6 +10,9 @@ prior-session history is incomplete, so it never trades it.
 A symbol whose replay the engine refuses (a bad bar, such as a 0.01 USD print that makes the
 synthetic bid non-positive) is replayed again one pool day at a time on only that day's bars,
 and only the days that are still refused are skipped (`REPLAY_REFUSED`), never the whole run.
+
+The sealed exam window (research/sealed.py) refuses the whole run: a sealed day in the window, the
+pool or a minute file that is read, history sessions included. Only `live=True` (the Lab) reads it.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ import csv
 import importlib
 import tomllib
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import date
@@ -46,6 +49,7 @@ from tickr.replay.engine import ReplayResult, replay
 from tickr.replay.errors import ReplayError
 from tickr.replay.report import write_all
 from tickr.replay.settings import ReplaySettings
+from tickr.research.sealed import refuse_sealed
 from tickr.strategy.base import SizingLimits, Strategy
 
 SKIPPED_FILE = "skipped.csv"
@@ -119,8 +123,10 @@ def run_symbol(task: Task) -> tuple[ReplayResult | None, list[dict[str, str]]]:
 
 def tradable_days(cfg: Config, calendar: SessionCalendar, pool: list[PoolEntry], out: Path,
                   history_sessions: int, tolerance_percent: Decimal,
+                  check: Callable[[str, Iterable[date]], None] = lambda _what, _days: None,
                   ) -> tuple[dict[str, list[date]], list[dict[str, str]]]:
-    """Pool days per symbol that can be replayed as live would see them, and the skipped ones."""
+    """Pool days per symbol that can be replayed as live would see them, and the skipped ones.
+    `check(file, its session dates)` sees every minute file that is read, and may refuse it."""
     incomplete: dict[str, dict[date, str]] = defaultdict(dict)
     for status in fetch.load_statuses(out):
         if not status["complete"]:
@@ -148,6 +154,7 @@ def tradable_days(cfg: Config, calendar: SessionCalendar, pool: list[PoolEntry],
             continue
         if symbol not in session_days:
             session_days[symbol] = _last_closes(path)
+            check(str(path), session_days[symbol])
         closes = session_days[symbol]
         missing = [d for d in [*wanted, day] if d not in closes]
         if missing:
@@ -212,7 +219,12 @@ def data_sessions(calendar: SessionCalendar, pool: list[PoolEntry],
 
 def run_backtest(cfg: Config, settings: BacktestSettings, replay_settings: ReplaySettings,
                  out: Path, results: Path, strategy_module: str, values_path: Path,
-                 last_session_count: int | None = None, end_day: date | None = None) -> None:
+                 last_session_count: int | None = None, end_day: date | None = None,
+                 live: bool = False) -> None:
+    def check(what: str, dates: Iterable[date]) -> None:
+        if not live:
+            refuse_sealed(what, days=dates)
+
     calendar_dir = (cfg.root / cfg.session.calendar_file).parent
     calendar = SessionCalendar.load(calendar_dir)
     with open(values_path, "rb") as handle:
@@ -229,8 +241,10 @@ def run_backtest(cfg: Config, settings: BacktestSettings, replay_settings: Repla
         caps = [c for c in caps if c.session_date in set(window)]
     # The hold-out splits on these dates, fixed before any symbol is chosen or refused.
     sessions = window if window is not None else data_sessions(calendar, pool, caps)
+    check("the replayed window", [*sessions, *(e.session_date for e in pool),
+                                  *(c.session_date for c in caps)])
     days, skipped = tradable_days(cfg, calendar, pool, out, replay_settings.history_sessions,
-                                  settings.split_tolerance_percent)
+                                  settings.split_tolerance_percent, check)
     tasks = [Task(symbol, out / fetch.MINUTES_DIR / f"{symbol}.jsonl", tuple(sorted(d)),
                   strategy_module, values, settings.gainer_change_percent, calendar_dir,
                   cfg, replay_settings) for symbol, d in sorted(days.items())]

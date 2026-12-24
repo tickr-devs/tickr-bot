@@ -260,8 +260,8 @@ def test_a_proof_at_a_refresh_never_binds_an_unbound_sign_in(on, serve, phone): 
     assert listed(on)[0].session.refresh_key is None
 
 
-def test_while_off_the_proof_is_ignored_at_sign_in(settings, serve, phone):  # noqa: F811
-    server = serve(settings)
+def test_while_off_the_proof_is_ignored_at_sign_in(on, serve, phone):  # noqa: F811
+    server = serve(replace(on, bound_sessions=replace(on.bound_sessions, enabled=False)))
     body = {"grant": GRANTS["tokens"]["valid"], "name": NAME}
     resp, payload = post(server, "/session", body, phone.proof(None, "/session"))
     assert resp.status == 200 and doc(payload)["refresh_bound"] is False
