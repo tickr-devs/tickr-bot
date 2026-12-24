@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -46,6 +46,11 @@ _SESSION_KEY = "session"
 _EXTENDED_SESSIONS = frozenset({ScreenerSession.PRE.value, ScreenerSession.POST.value})
 _TEXTS = itemgetter("instrument_id", "symbol", "exchange_code", "currency")
 _TEXT_ONLY = frozenset({str})
+_WRONG_TYPE = "a screener record field has the wrong type"
+# Where a captured line is cut (`_Lines`): between these texts stand the parts of one row.
+_CUT_FIELDS, _CUT_ID = '"fields":{', '},"instrument_id":'
+_CUT_RANK, _CUT_TIME, _CUT_TYPE = ',"rank":', ',"receipt_time":', ',"security_type":'
+_ANY_TIME = "2000-01-01T00:00:00+00:00"  # stands in for the time of a line's repeated parts
 _KIND_ORDER = {kind: index for index, kind in enumerate(ScreenerKind)}
 PERCENT = Decimal(100)
 PRICE, PRE_CLOSE = "price", "pre_close"  # list row keys (data/massive_lists.py)
@@ -85,11 +90,87 @@ def _row(raw: Any, receipt_time: Callable[[Any], datetime]) -> tuple[datetime, S
             or not isinstance(raw["rank"], int) or isinstance(raw["rank"], bool)
             or not isinstance(fields, dict)
             or not _TEXT_ONLY.issuperset(map(type, fields.values()))):
-        raise RowRefused("a screener record field has the wrong type")
+        raise RowRefused(_WRONG_TYPE)
     at = receipt_time(raw["receipt_time"])
     return at, ScreenerRow(ScreenerKind(raw["kind"]), raw["rank"], raw["instrument_id"],
                            raw["symbol"], listing_exchange(raw["provider"], raw["exchange_code"]),
                            raw["currency"], raw["security_type"], fields)
+
+
+class _Fields(Mapping[str, str]):
+    """A captured row's `fields`, parsed when first read: a day's lists hold hundreds of rows
+    per symbol and only the latest one's price is ever shown. Text that is not an object of
+    texts raises RowRefused then."""
+
+    __slots__ = ("_read", "_text")
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._read: dict[str, str] | None = None
+
+    def _fields(self) -> dict[str, str]:
+        if self._read is None:
+            try:
+                found = json.loads(self._text)
+            except ValueError as exc:
+                raise RowRefused(f"screener record fields: {safe_cause(exc)}") from exc
+            if not isinstance(found, dict) or not _TEXT_ONLY.issuperset(map(type, found.values())):
+                raise RowRefused(_WRONG_TYPE)
+            self._read = found
+        return self._read
+
+    def __getitem__(self, key: str) -> str:
+        return self._fields()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._fields())
+
+    def __len__(self) -> int:
+        return len(self._fields())
+
+
+class _Lines:
+    """The rows of captured lines, without decoding again what earlier lines already said. A
+    line as `CaptureWriter` writes it (sorted keys, no spaces) is cut at four of its key names;
+    a cut never falls inside a value, where JSON writes a quote as `\\"`. What names the
+    instrument and the list repeats all day, the receipt time for one read of a list: each
+    distinct text goes through `_row` once. The fields are parsed when read (`_Fields`). A line
+    written any other way is decoded whole. Fields that are not texts are refused only in a row
+    whose fields are read, a symbol's latest: no other row's decide anything."""
+
+    def __init__(self) -> None:
+        self._rows = lru_cache(maxsize=None)(self._template)  # a few per symbol and list
+        # The rows of one screener read (hundreds) repeat its receipt time: parsed once.
+        self._receipt_time = lru_cache(maxsize=1)(_receipt_time)
+        self._time = lru_cache(maxsize=1)(lambda text: _receipt_time(json.loads(text)))
+        self._ranks = lru_cache(maxsize=None)(_rank)
+
+    def row(self, text: str) -> tuple[datetime, ScreenerRow]:
+        head, cut_fields, rest = text.partition(_CUT_FIELDS)
+        fields, cut_id, rest = rest.partition(_CUT_ID)
+        listed, cut_rank, rest = rest.partition(_CUT_RANK)
+        rank, cut_time, rest = rest.partition(_CUT_TIME)
+        at, cut_type, tail = rest.partition(_CUT_TYPE)
+        if not (cut_fields and cut_id and cut_rank and cut_time and cut_type):
+            return _row(json.loads(text), self._receipt_time)
+        same = self._rows(head, listed, tail)
+        return self._time(at), ScreenerRow(
+            same.kind, self._ranks(rank), same.instrument_id, same.symbol, same.exchange_code,
+            same.currency, same.security_type, _Fields(f"{{{fields}}}"))
+
+    @staticmethod
+    def _template(head: str, listed: str, tail: str) -> ScreenerRow:
+        """The row of a line with these parts; its rank, time and fields are not the line's."""
+        text = "".join((head, _CUT_FIELDS, _CUT_ID, listed, _CUT_RANK, "1", _CUT_TIME,
+                        json.dumps(_ANY_TIME), _CUT_TYPE, tail))
+        return _row(json.loads(text), _receipt_time)[1]
+
+
+def _rank(text: str) -> int:
+    rank = json.loads(text)
+    if type(rank) is not int:
+        raise RowRefused(_WRONG_TYPE)
+    return rank
 
 
 def listing_exchange(provider: object, code: str) -> str:
@@ -108,8 +189,7 @@ class _Passes:
         self.path = path
         self.lines = 0  # lines consumed, for error messages
         self._previous: tuple[ScreenerKind, datetime] | None = None
-        # The rows of one screener read (hundreds) repeat its receipt time: parsed once.
-        self._receipt_time = lru_cache(maxsize=1)(_receipt_time)
+        self._parse = _Lines()
 
     @property
     def last_read_at(self) -> datetime | None:
@@ -122,7 +202,7 @@ class _Passes:
         if not text.strip():
             return False
         try:
-            at, row = _row(json.loads(text), self._receipt_time)
+            at, row = self._parse.row(text)
         except (ValueError, TypeError) as exc:  # JSONDecodeError is a ValueError
             raise CaptureError(f"line {self.lines}: {safe_cause(exc)}") from exc
         read = (row.kind, at)
@@ -350,7 +430,10 @@ class ScreenerChips:
                     state = self._state.copy() if self._open else self._state
                     for rows in self._open:
                         state.fold(rows, self.settings)
-                    self._chips = state.chips(self.places)
+                    try:
+                        self._chips = state.chips(self.places)
+                    except RowRefused as exc:  # the latest row's fields (`_Fields`)
+                        raise CaptureError(safe_cause(exc)) from exc
                     self._listed_at = dict(self._rows_at)
                     self._key = key
             except OSError as exc:

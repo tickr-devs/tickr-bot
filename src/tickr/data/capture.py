@@ -66,7 +66,7 @@ from tickr.data.base import (
     ScreenerSession,
     StreamTrade,
 )
-from tickr.replay.bars import BAR_KEYS, bar_from_record
+from tickr.replay.bars import BAR_KEYS, Known, bar_from_record
 from tickr.replay.errors import BarFileError
 from tickr.types import Bar, Quote
 
@@ -413,7 +413,7 @@ def read_captured_bars(captured: Path, *, open_tail: bool = False) -> CapturedBa
     return CapturedBars(latest, duplicates, revised)
 
 
-def _captured_bar(captured: Path, number: int, text: str) -> Bar:
+def _captured_bar(captured: Path, number: int, text: str, known: Known | None = None) -> Bar:
     """The bar of line `number` of a captured bars.jsonl; CaptureError naming the line."""
     try:
         record = json.loads(text)
@@ -422,13 +422,13 @@ def _captured_bar(captured: Path, number: int, text: str) -> Bar:
     # bars-extended.jsonl names each bar's session; bars.jsonl never does.
     extended = captured.name.removesuffix(GZ_SUFFIX) == BARS_EXTENDED_FILE
     keys = BAR_KEYS | CAPTURE_KEYS | ({SESSION_KEY} if extended else set())
-    if not isinstance(record, dict) or set(record) != keys:
+    if not isinstance(record, dict) or record.keys() != keys:
         raise CaptureError(f"{captured.name}:{number}: not a captured bar record")
     if extended and record[SESSION_KEY] not in EXTENDED_SESSIONS:
         raise CaptureError(f"{captured.name}:{number}: a bar names an unknown session")
     bar_only = {k: record[k] for k in BAR_KEYS}
     try:
-        return bar_from_record(captured.name, number, bar_only)
+        return bar_from_record(captured.name, number, bar_only, known)
     except BarFileError as exc:
         raise CaptureError(f"{captured.name}:{number}: {type(exc).__name__}") from exc
 
@@ -462,16 +462,7 @@ class _BarsTail:
         self._lines = 0  # lines parsed so far, for the line number of a malformed one
         self._latest: dict[str, dict[datetime, Bar]] = {}
         self._by_symbol: dict[str, tuple[Bar, ...]] = {}
-        # Each distinct value read so far, by its type and text: `_share`.
-        self._values: dict[tuple[type, str], Any] = {}
-
-    def _share(self, bar: Bar) -> Bar:
-        """`bar` built from the values already kept, when equal ones were read before. A value
-        is the same when its type and text are: an equal Decimal written another way ("12.3",
-        "12.30") stays its own, so every bar keeps exactly what was captured."""
-        values = self._values
-        fields = (bar.symbol, bar.start, bar.open, bar.high, bar.low, bar.close, bar.volume)
-        return Bar(*(values.setdefault((type(v), str(v)), v) for v in fields))
+        self._known = Known()  # each distinct value read so far, by its text
 
     def by_symbol(self, open_tail: bool) -> dict[str, tuple[Bar, ...]]:
         if self.captured.name.endswith(GZ_SUFFIX):  # archived: read once, never appended to
@@ -518,7 +509,7 @@ class _BarsTail:
                 text = raw
             number += 1
             if text.strip():
-                bar = self._share(_captured_bar(self.captured, number, text))
+                bar = _captured_bar(self.captured, number, text, self._known)
                 found.setdefault(bar.symbol, {})[bar.start] = bar
         return found, consumed, number
 
