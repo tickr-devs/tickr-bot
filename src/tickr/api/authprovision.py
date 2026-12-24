@@ -107,8 +107,9 @@ def _install(settings: ApiSettings, text: str | bytes) -> authsync.Checkpoint:
             raise ProvisionRefused(FLOORS_UNREADABLE) from None
         checkpoint = authsync.first(document)
         # Every floor that holds tickr-auth's versions: the site's, and the apps' while they
-        # sign in through tickr-auth too (api/revoke.py `revoked_keys`).
-        if any(revocation.highest(floors, revoked_keys(settings, account)) > state.version
+        # sign in through tickr-auth too (`revoked_keys` in api/server.py).
+        if any(revocation.highest(floors, revoked_keys(settings, account, floors))
+               > state.version
                for account, state in checkpoint.accounts.items()):
             raise ProvisionRefused(FLOOR_AHEAD)
         try:

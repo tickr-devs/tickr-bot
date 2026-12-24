@@ -280,6 +280,22 @@ def test_through_one_issuer_a_newer_version_on_either_side_ends_both(settings, s
         ACCOUNT: 2, revocation.floor_key(ACCOUNT, True): 2}
 
 
+def test_a_revoke_while_web_sessions_are_off_still_ends_a_listed_one(settings, serve,  # noqa: F811
+                                                                     provider):
+    """A browser session stays on the list while web sessions are switched off; a revoke then
+    raises its recorded floor too, so its cookie never works again when the switch is back."""
+    on = serve(settings)
+    cookie, _, _ = opened(on, provider)
+    floors = revocation.load(settings.revocation_path).accounts
+    assert floors.get(revocation.floor_key(ACCOUNT, True)) == 0
+    off = serve(replace(settings, web=None))
+    apply(off, ACCOUNT, 3)
+    assert revocation.load(settings.revocation_path).accounts == {
+        ACCOUNT: 3, revocation.floor_key(ACCOUNT, True): 3}
+    again = serve(settings)
+    assert turned_away(again, cookie) == live.ACCESS_EXPIRED
+
+
 def test_idle_moves_only_with_owner_activity_and_never_past_the_end(settings, serve, provider):  # noqa: F811
     server = serve(settings)
     cookie, name, _ = opened(server, provider)

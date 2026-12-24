@@ -3912,16 +3912,22 @@ def apps_follow(settings: ApiSettings) -> bool:
     return web is None or rules is None or rules.issuer == web.signin.issuer
 
 
-def revoked_keys(settings: ApiSettings, account: str) -> tuple[str, ...]:
+def revoked_keys(settings: ApiSettings, account: str, floors: revocation.Floors
+                 ) -> tuple[str, ...]:
     """The floor keys of `account` that hold the versions of tickr-auth, the issuer that sends
-    revokes: the apps' while they follow (`apps_follow`), the site's while its sessions are on."""
+    revokes: the apps' while they follow (`apps_follow`), and the site's while its sessions are
+    on or one is recorded in `floors` (a browser session listed while they are switched off
+    must not outlive a revoke and come back with the switch)."""
     apps = (revocation.floor_key(account, False),) if apps_follow(settings) else ()
-    web = (revocation.floor_key(account, True),) if settings.web is not None else ()
+    site = revocation.floor_key(account, True)
+    web = (site,) if settings.web is not None or site in floors.accounts else ()
     return apps + web
 
 
 def sign_in_keys(settings: ApiSettings, account: str, web: bool) -> tuple[str, ...]:
-    """The floor keys a sign-in (a browser session's when `web`) is checked against and raises."""
+    """The floor keys a sign-in (a browser session's when `web`) is checked against and raises.
+    While web sessions are off, the site's issuer is not configured, so an app's sign-in raises
+    only the apps' floor; a revoke still reaches a recorded site floor (`revoked_keys`)."""
     return revocation.floor_keys(account, web, settings.web is not None, apps_follow(settings))
 
 

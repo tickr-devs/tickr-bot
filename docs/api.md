@@ -200,10 +200,12 @@ per account (key `web-<account>`): while they sign in through another issuer tha
 (`web_signin_issuer` against `remote_signin_issuer`), the two version counts are not comparable,
 so a revoke or a site sign-in at a higher version ends only the site's sessions and never refuses
 an app's grant that carries no version, nor winds down the Live trading an app turned on. While
-both sign in through one issuer (or web sessions are off), the versions are one count again:
-every sign-in checks and raises both floors, and a revoke raises both, ends the unbound
-sign-ins and winds down Live turned on by an older sign-in. No `remote_signin_accounts` id may
-begin with `web-`.
+both sign in through one issuer, the versions are one count again: every sign-in checks and
+raises both floors, and a revoke raises both, ends the unbound sign-ins and winds down Live
+turned on by an older sign-in. While web sessions are off, a revoke is the apps' (their floor,
+the unbound sign-ins, Live) and also raises a site floor already recorded, so a browser session
+left on the list never comes back with the switch; an app's sign-in then raises only the apps'
+floor. No `remote_signin_accounts` id may begin with `web-`.
 
 `POST /internal/revoke` on the third loopback port `[api] revoke_port` (0 keeps it closed; shipped
 8771, tickr-auth's `[revoke] url`; never behind a proxy) is tickr-auth's only route here. Bearer: the token whose SHA-256 is

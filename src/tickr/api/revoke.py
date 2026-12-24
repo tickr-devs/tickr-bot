@@ -234,7 +234,7 @@ def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
         floors = revocation.load(settings.revocation_path)
         new = floors
         follow = apps_follow(settings)
-        for key in revoked_keys(settings, account):
+        for key in revoked_keys(settings, account, floors):
             new = revocation.raised(new, key, version, unbound=follow)
         if new != floors:
             # The floor first: from this write on, every sign-in below it is refused.
