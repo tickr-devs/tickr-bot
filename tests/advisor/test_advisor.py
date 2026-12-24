@@ -427,3 +427,17 @@ def test_a_sealed_day_is_refused_before_its_files_are_opened(tmp_path, capsys):
                 client_factory=lambda _: object())
     assert code == 2 and not (tmp_path / "out").exists()
     assert "advisor refused: sealed_window: --days" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("which", "what"), [(0, "decisions"), (1, "bars")])
+def test_a_sealed_record_in_an_open_days_file_is_refused(tmp_path, capsys, which, what):
+    cfg = make_root(tmp_path)
+    path = day_files(cfg, DAYS[0])[which]
+    first, *rest = path.read_text().splitlines(keepends=True)
+    path.write_text("".join([first.replace("2026-11-16", "2026-08-14"), *rest]))
+    out = tmp_path / "out"
+    code = main(["--days", *[d.isoformat() for d in DAYS],
+                 "--config", str(tmp_path / "config" / "bot.toml"), "--out", str(out)],
+                client_factory=lambda _: FakeClient(answer()))
+    assert code == 2 and not out.exists()
+    assert f"advisor refused: sealed_window: {what}" in capsys.readouterr().err

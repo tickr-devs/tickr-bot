@@ -12,7 +12,7 @@ looks sensible, runs it as an observer (see `docs/observers.md`).
 ```
 pip install -e '.[advisor]'          # the Anthropic SDK is an optional extra
 export ANTHROPIC_API_KEY=...         # set in your shell; never in the repo
-python -m tickr.advisor --days 2026-11-16 2026-11-17 2026-11-18 2026-11-19 2026-11-20
+python -m tickr.advisor --days 2026-11-13 2026-11-16 2026-11-17 2026-11-18 2026-11-19
 ```
 
 A day of the sealed exam window (`docs/research.md`: today every day from 2026-11-20) refuses the

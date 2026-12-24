@@ -163,6 +163,8 @@ def test_start_runs_the_niced_backtest_then_reports_done(cfg, spawner):
     assert (started.strategy, started.version) == ("price-action-v1", "1")
     command, kwargs = spawn.calls[0]
     assert command[:3] == ["nice", "-n", "19"]
+    # `lab`, never `run`: `run` refuses the sealed days the nightly pool ends on.
+    assert command[command.index("--config") + 2] == "lab"
     assert command[command.index("--last-sessions") + 1] == "20"
     assert command[command.index("--strategy") + 1] == "tickr.strategy.price_action_v1"
     values = Path(command[command.index("--values") + 1])
