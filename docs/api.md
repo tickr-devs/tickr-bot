@@ -2192,10 +2192,12 @@ For a date before today (New York) these answers are built once and kept on disk
 restart or a release:
 
 - `/flow`, `/watching`, `/symbols`, `/movers`, `/observers` and `/skipped`: the first request for a
-  day builds all six (the others wait for it) and keeps their encoded answers. The key covers
-  the code, the config file's digest, every file of the day's decision and capture folders
-  (size and modification time), the replay settings, the session calendar, the shown
-  strategies' files and the day's trades in the database: any change builds the day again. An
+  day builds all six (the others wait for it) and keeps their encoded answers. The answers are
+  kept under the day's records (every file of its decision and capture folders by size and
+  modification time, the replay settings, the session calendar, the shown strategies' files and
+  its trades in the database): any change there builds the day again before it answers. After a
+  release or a config change alone, the kept answers are served as they are until the day is
+  built again ahead of a pick, except a route whose schema changed, which is built first. An
   answer a transient failure decided, or a refused read, is never kept.
 - `/days/<date>` and `/bars?symbol=&date=`: the trades are read from the database every time
   (fees and net results can be proven days later); only the day's captured bars are indexed by
@@ -2203,10 +2205,11 @@ restart or a release:
 
 Today is always built live. The API builds past days ahead of their first pick (`api/warm.py`):
 the newest one with captured bars on the first request of a New York date (or after a start),
-then the other `[api] settled_disk_days` newest ones, one at a time, newest first, only outside
-the bot's trading day and while the data volume has `[runtime] disk_clear_free_mb` free. A
-release or a config change makes every kept answer stale, so after one the days are built again
-in the night. A day whose build could not keep every answer (a damaged file) is not built ahead
+then the other `[api] settled_disk_days` newest ones and any other day whose answers are on
+disk (picked before, without captured bars), one at a time, newest first, only outside
+the bot's trading day and while the data volume has `[runtime] disk_clear_free_mb` free. After
+a release or a config change the days are built again in the night; while the disk is short of
+that space the kept answers stay as they are. A day whose build could not keep every answer (a damaged file) is not built ahead
 again until one of its inputs changes. A day picked before its turn is built by its own request.
 A kept file that turns out damaged is built again by the request that reads it. Memory keeps `[api]
 settled_memory_days` days of answers; the disk keeps the `settled_disk_days` newest days gzipped,

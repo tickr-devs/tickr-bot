@@ -995,8 +995,8 @@ next_session_search_days = 10
 training_progress_file = "training-progress.json"
 # Folder, relative to data_dir, where the API keeps the built answers of past days (GET /flow, /watching, /symbols,
 # /movers, /observers, /skipped; one folder per environment and NY date), so a past day picked in the apps shows at
-# once; rebuilt whenever an input file, the config or the code changes; read and written by the api server
-# (api/settled.py).
+# once; rebuilt before it answers when an input file changes, and ahead of a pick, in the night, after a config or
+# code change; read and written by the api server (api/settled.py).
 settled_cache_dir = "api-settled"
 # Past days whose built answers the API keeps in memory (least recently read dropped first), count; read by the api
 # server (api/settled.py).
