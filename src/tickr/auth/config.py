@@ -17,7 +17,7 @@ ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/
           "/password/set", "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start",
           "/passkey/register/finish", "/live/proof", "/broker/grant", "/email/request",
           "/email/sign-in", "/recovery/register/start", "/recovery/register/finish",
-          "/recovery/codes", "/recovery/request")
+          "/recovery/codes", "/recovery/request", "/methods")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
 CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on",
                       "recovery-codes", "broker-key")

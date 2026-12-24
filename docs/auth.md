@@ -45,6 +45,13 @@ password and TOTP are off.
 | `/auth/v1/recovery/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 | `/auth/v1/recovery/codes` | `{proof}` (purpose `recovery-codes`) | `200 {codes}` (shown once) |
 | `/auth/v1/recovery/request` | `{email, password, code}` | `200 {status: "received"}` (no grant) |
+| `/auth/v1/methods` | `{}` | `200 {methods}` (always on) |
+
+`methods` lists, by name, the sign-in methods served now: `passkey`, `password` (with the
+authenticator code as its second step) and `email_code`, each only while its routes answer. An
+app shows a method missing from the list as not available, never as an error. A method this
+service does not have yet (a password reset, a passkey or recovery code as the second step) is
+never listed; it joins the list, under its own name, in the release that adds its routes.
 
 `credential` is the WebAuthn assertion in its JSON form (`id`, `rawId`, `type`, `response` with
 `clientDataJSON`, `authenticatorData`, `signature`, `userHandle`, base64url). `client` is named
