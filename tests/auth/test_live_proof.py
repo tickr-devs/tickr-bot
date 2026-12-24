@@ -158,6 +158,7 @@ def test_with_live_off_both_routes_are_absent(live, cfg):
 ])
 def test_the_live_profile_stays_apart_from_the_grants(tmp_path, change, match):
     raw = tomllib.loads(CONFIG.read_text("utf-8"))
+    raw["grant"]["web_enabled"] = False  # the Live profile needs it, whatever is shipped
     for section, values in change.items():
         raw[section].update(values)
     with pytest.raises(config.ConfigError, match=match):

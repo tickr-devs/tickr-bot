@@ -62,7 +62,7 @@ def test_web_and_app_grants_have_different_audiences(cfg, rsa_key):
     with pytest.raises(signin.SignInRefused):
         signin.check(web_grant, key, rules, now)
     assert web.grant.signing_clients() == ("tickr-ios", "tickr-mac", "tickr-web")
-    assert cfg.grant.signing_clients() == ("tickr-ios", "tickr-mac")  # web is off as shipped
+    assert cfg.grant.signing_clients() == ("tickr-ios", "tickr-mac")  # web off in this fixture
 
 
 def test_web_clients_and_audience_must_stay_apart(tmp_path):

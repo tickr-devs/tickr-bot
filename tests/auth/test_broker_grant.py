@@ -195,6 +195,7 @@ def test_with_the_switch_off_both_routes_are_absent(broker):
 ])
 def test_the_broker_profile_stays_apart_from_the_others(tmp_path, change, match):
     raw = tomllib.loads(CONFIG.read_text("utf-8"))
+    raw["grant"]["web_enabled"] = False  # the broker profile needs it, whatever is shipped
     raw["broker"].update(change)
     with pytest.raises(config.ConfigError, match=match):
         config.parse(raw, tmp_path)

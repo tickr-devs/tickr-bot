@@ -53,6 +53,8 @@ def fast(settings, **changes):
 @pytest.fixture
 def settings(tmp_path):
     cfg = with_remote_hosts(config.load(ROOT / "config" / "bot.toml", root=tmp_path), REMOTE)
+    # The site and revoke switches as these tests need them, apart from the shipped values.
+    cfg = replace(cfg, api=replace(cfg.api, web_session_enabled=False, revoke_port=0))
     return fast(replace(settings_from_config(cfg), port=0, remote_port=0, signin_rules=RULES,
                         signin_key=_key()))
 

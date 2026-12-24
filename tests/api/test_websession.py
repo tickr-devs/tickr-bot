@@ -312,9 +312,12 @@ def test_the_config_keeps_the_cookie_to_read_routes_and_apart_from_the_apps(tmp_
 
     from .test_server import ROOT
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    assert _web(cfg, RULES) is None  # off as shipped
-    on = replace(cfg, api=replace(cfg.api, web_session_enabled=True))
+    on = cfg  # on as shipped, with tickr-auth's issuer and pinned key
     assert _web(on, RULES).read_routes == frozenset(cfg.api.web_read_routes)
+    web = _web(on, RULES)
+    assert web.signin.issuer == cfg.api.web_signin_issuer != cfg.api.remote_signin_issuer
+    assert _web(on, RULES).signin.require_version
+    assert _web(replace(cfg, api=replace(cfg.api, web_session_enabled=False)), RULES) is None
     with pytest.raises(ConfigError, match="remote_signin_accounts"):
         _web(on, None)
     for change in ({"web_read_routes": ("/status", "/commands/stop")},

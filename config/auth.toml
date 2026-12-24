@@ -48,8 +48,8 @@ busy_timeout_seconds = 5
 journal_days = 90
 
 [passkey]
-# Whether POST <prefix>/passkey/* answers (challenge, sign-in, register/start, register/finish); false = 404 for all four (off until the native checks pass); when true, serve also needs the data key variable ([secrets]) even with password and TOTP off; read by the server.
-enabled = false
+# Whether POST <prefix>/passkey/* answers (challenge, sign-in, register/start, register/finish); false = 404 for all four; on for the site's sign-in; serve also needs the data key variable ([secrets]) even with password and TOTP off; read by the server.
+enabled = true
 # WebAuthn relying party id: the domain the owner's passkeys are registered for (apps: webcredentials:tickr.bot); read by passkey.
 rp_id = "tickr.bot"
 # The exact origin signed into clientDataJSON: Apple's native API signs https://<rp_id>, the site's pages sign the same; read by passkey.
@@ -126,7 +126,7 @@ scope = "bot"
 # Apps that may ask for a grant (`client_id`); equals the bot's [api] remote_signin_clients; read by the server.
 clients = ["tickr-ios", "tickr-mac"]
 # Whether the tickr.bot site may start a sign-in (its grants open a browser session at the bot's web route); read by the server.
-web_enabled = false
+web_enabled = true
 # The site's client ids; never one of `clients`; a ceremony started for one gets a grant with `web_audience`; read by the server and grant.
 web_clients = ["tickr-web"]
 # `aud` of the site's grants: only the bot's web session route accepts it, never POST /session; must differ from `audience`; read by grant.
@@ -154,7 +154,7 @@ ipv6_prefix_length = 64
 
 [revoke]
 # Whether serve delivers revoke events to the trading API; false while the bot's [api] revoke_port is 0; read by revoker.
-enabled = false
+enabled = true
 # The trading API's revoke route on its own loopback port (the bot's [api] revoke_port), never through a proxy; read by revoker.
 url = "http://127.0.0.1:8771/internal/revoke"
 # Environment variable holding the bearer token for that route (its SHA-256 is the bot's [api] revoke_token_hash_file); never printed; read by revoker at start.
