@@ -283,7 +283,8 @@ enroll_socket_file = "enroll.sock"
 # carries it; "none" = no deployment installed, every enrollment refused; read by syncsocket.
 deployment = "none"
 # The logical recipient of the authority (the trading API; Paper and Live share it): an enrollment request must name it
-# and it is enrolled once; read by syncsocket.
+# and it is enrolled once; a new name (equal to the bot's [api] auth_sync_recipient) binds the API again after a restore
+# (docs/auth.md); read by syncsocket.
 recipient = "api"
 # Bytes of an enrollment request the socket reads at most (a small JSON object); a longer one is refused with
 # bad_request and nothing is claimed; read by syncsocket.

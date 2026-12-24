@@ -706,8 +706,9 @@ auth_sync_enroll_socket = "/run/tickr-auth-sync/enroll.sock"
 # This deployment's id, equal to tickr-auth's [sync] deployment (32 lowercase hex digits); "none" = not installed, so
 # `auth-sync-enroll` refuses before asking; read by that command (auth_sync_enabled).
 auth_sync_deployment = "none"
-# The logical recipient this API enrolls as, equal to tickr-auth's [sync] recipient (Paper and Live share it); read by
-# `auth-sync-enroll` (auth_sync_enabled).
+# The logical recipient this API enrolls as, equal to tickr-auth's [sync] recipient (Paper and Live share it); lowercase
+# letters, 1 to 32; a new name binds the API again after a restore (docs/auth.md); read by `auth-sync-enroll`
+# (auth_sync_enabled).
 auth_sync_recipient = "api"
 # Host folder holding tickr-auth's snapshot socket (2750, owner tickr-auth, group = this account's; made by tickr-infra's
 # tickr-auth-setup), mounted read-only into the API's container at the folder of auth_sync_socket; read by

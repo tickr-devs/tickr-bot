@@ -187,6 +187,11 @@ def test_enrollment_stays_off_and_its_keys_are_checked(cfg):
         bad = {**raw, "sync": {**raw["sync"], key: value}}
         with pytest.raises(config.ConfigError, match=cause):
             config.parse(bad, cfg.root)
+    on = {**raw, "sync": {**raw["sync"], "enrollment_enabled": True, "deployment": "d1" * 16}}
+    assert config.parse(on, cfg.root).sync.enrollment_enabled
+    wrong = {**on, "sync": {**on["sync"], "deployment": "D1" * 16}}
+    with pytest.raises(config.ConfigError, match="deployment"):
+        config.parse(wrong, cfg.root)
 
 
 def test_a_late_request_is_answered_under_the_full_timeout(servers, monkeypatch):

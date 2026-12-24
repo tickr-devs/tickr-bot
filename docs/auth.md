@@ -314,9 +314,24 @@ again in the next one.
 After a restore of either data disk from a snapshot, the operator ends every sign-in
 (`sign-out-everywhere` for each account) and the owner signs in again with his passkey, then
 checks the lists of passkeys and devices: a passkey or device removed after the snapshot is
-back until it is removed again. If only one disk was restored, the API's checkpoint no longer
-matches tickr-auth and every account stays refused; binding again takes a new `[sync]
-recipient` (and the same `[api] auth_sync_recipient`) and enrollment on, in one deploy.
+back until it is removed again. While `[api] auth_sync_enabled` is false nothing more is needed.
+With it on, the API's checkpoint and tickr-auth may then disagree; which disk went back decides
+the case:
+
+- tickr-auth's disk: the generation is the same and its revision is below the checkpoint's, so
+  each snapshot is `snapshot_older` and every account stays `snapshot_stale` (503). Bind again.
+- the API's disk, to a point after enrollment: its older checkpoint has the same generation and a
+  lower revision, so the next snapshot applies. Nothing to do.
+- the API's disk, to a point before enrollment: there is no checkpoint (`uninitialized`) while
+  tickr-auth still holds the claim (`already_enrolled`). Bind again.
+
+Binding again uses a new recipient name, because a claim is never reused: in one deploy, set the
+same new name in `[sync] recipient` and `[api] auth_sync_recipient` (lowercase letters, 1 to 32),
+turn `enrollment_enabled` on, remove the API's old checkpoint file (otherwise `auth-sync-enroll`
+refuses with `checkpoint_exists`), and run `auth-sync-enroll`. If it refuses with `floor_ahead`
+(an account's floor on the API is above tickr-auth's restored version), run `sign-out-everywhere`
+for that account until its version passes the floor, then enroll again. Turn enrollment off in the
+next deploy.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`

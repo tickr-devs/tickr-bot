@@ -15,6 +15,7 @@ returned to be parsed (strictly) by `authsync`.
 
 from __future__ import annotations
 
+import re
 import socket
 import struct
 import time
@@ -35,7 +36,9 @@ TIMEOUT = "snapshot_timeout"
 NOT_TEXT = "snapshot_not_text"
 
 NO_DEPLOYMENT = "none"  # [api] auth_sync_deployment while no deployment id is installed
-RECIPIENT = "api"  # the one logical recipient (tickr-auth's [sync] recipient)
+RECIPIENT = "api"  # the logical recipient as first bound (tickr-auth's [sync] recipient)
+# A recipient name, as tickr-auth's [sync] recipient (fullmatch); a new one binds the API again.
+RECIPIENT_NAME = re.compile(r"[a-z]{1,32}")
 
 
 @dataclass(frozen=True)
