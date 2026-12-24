@@ -146,3 +146,21 @@ def test_the_shipped_provider_key_is_tickr_bots_grant_key():
     thumbprint = base64.urlsafe_b64encode(hashlib.sha256(jwk.encode()).digest()).rstrip(b"=")
     assert key.modulus.bit_length() == 3072
     assert thumbprint.decode() == "vX45fH22Yuqamw3FA7sRPhhDDuEQlFoVaghMGr_QaEc"
+
+
+def test_the_shipped_site_key_is_tickr_auths_grant_key():
+    """config/signin/tickr-auth.pem is the public half of tickr-auth's grant key on the server
+    (`python -m tickr.auth public-key`): RSA 3072 (its [grant] min_key_bits), and its RFC 7638
+    thumbprint is the `kid` of tickr-auth's grants."""
+    root = Path(__file__).resolve().parents[2]
+    key = signin.load_key((root / "config/signin/tickr-auth.pem").read_text("utf-8"))
+
+    def b64(value: int) -> str:
+        raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    jwk = json.dumps({"e": b64(key.exponent), "kty": "RSA", "n": b64(key.modulus)},
+                     separators=(",", ":"), sort_keys=True)
+    thumbprint = base64.urlsafe_b64encode(hashlib.sha256(jwk.encode()).digest()).rstrip(b"=")
+    assert key.modulus.bit_length() == 3072
+    assert thumbprint.decode() == "jrhhYAbpr3qpPgV0LC5Q7Ry4F-15a73nb0PjI-ykayw"

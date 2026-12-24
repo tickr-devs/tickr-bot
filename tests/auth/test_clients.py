@@ -180,3 +180,5 @@ def test_the_site_values_match_the_bots_web_session():
     assert cfg.server.site_origin == api["web_origin"]
     assert cfg.grant.web_audience == api["web_signin_audience"]
     assert set(cfg.grant.web_clients) == set(api["web_signin_clients"])
+    assert cfg.grant.issuer == api["web_signin_issuer"]  # the site's grants are this service's
+    assert cfg.grant.web_enabled == api["web_session_enabled"]  # switched together

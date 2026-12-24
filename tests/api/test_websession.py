@@ -228,7 +228,38 @@ def test_a_revoke_ends_the_browser_session(settings, serve, provider):  # noqa: 
         assert name in apply(server, ACCOUNT, 1)
         assert closed_with(ws)[0] == live.REVOKED
     assert turned_away(server, cookie) == live.ACCESS_EXPIRED
-    assert revocation.load(settings.revocation_path).accounts == {ACCOUNT: 1}
+    # One issuer for both here, so the revoke raises the apps' floor and the site's.
+    assert revocation.load(settings.revocation_path).accounts == {
+        ACCOUNT: 1, revocation.floor_key(ACCOUNT, True): 1}
+
+
+def test_the_sites_versions_never_lock_out_an_app_of_another_issuer(settings, serve,  # noqa: F811
+                                                                    provider):
+    """The site signs in through its own issuer (versioned) and the apps through theirs (no
+    version): a site sign-in or a revoke at a higher version ends the site's sessions only, and
+    an app still signs in."""
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = other.public_key().public_bytes(serialization.Encoding.PEM,
+                                          serialization.PublicFormat.SubjectPublicKeyInfo)
+    web_rules = replace(settings.web, key=signin.load_key(pem.decode("ascii")),
+                        signin=replace(settings.web.signin, issuer=AUTH_ISSUER,
+                                       require_version=True))
+    apps = replace(settings.signin_rules, require_version=False)
+    server = serve(replace(settings, web=web_rules, signin_rules=apps))
+    resp, payload = sign_in(server, grant(provider))  # an app, no version
+    assert resp.status == 200
+    app_token = doc(payload)["access_token"]
+    resp, _ = web(server, "POST", websession.SESSION_ROUTE,
+                  body={"grant": grant(other, sv=3, aud=WEB_AUDIENCE, client_id="tickr-web",
+                                     iss=AUTH_ISSUER)})
+    assert resp.status == 200
+    assert remote(server, "GET", "/status", token=app_token)[0].status != 401
+    ended = apply(server, ACCOUNT, 5)
+    assert all(websession.NAME_PREFIX in n for n in ended) and ended
+    assert remote(server, "GET", "/status", token=app_token)[0].status != 401
+    assert sign_in(server, grant(provider), "Dana iPad")[0].status == 200
+    assert revocation.load(settings.revocation_path).accounts == {
+        ACCOUNT: 0, revocation.floor_key(ACCOUNT, True): 5}
 
 
 def test_idle_moves_only_with_owner_activity_and_never_past_the_end(settings, serve, provider):  # noqa: F811

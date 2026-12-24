@@ -37,6 +37,7 @@ from tickr.api.server import (
     LOCAL_DEVICE,
     SIMULATOR_DEVICE,
     ApiServer,
+    ApiSettings,
     _pairing_lock,
     _write_private,
     drop_push_tokens,
@@ -216,6 +217,15 @@ class CleanupPending(Exception):
     remain; the same event applied again finishes the sweep. The text says why (no token)."""
 
 
+def apps_follow(settings: ApiSettings) -> bool:
+    """Whether a revoke ends the apps' sign-ins too. With the site's browser sessions on, the
+    revokes carry the versions of the site's issuer, so they reach the apps only when the apps
+    sign in through that same issuer; with them off, every revoke is the apps' (as before the
+    site had sessions of its own)."""
+    rules, web = settings.signin_rules, settings.web
+    return web is None or rules is None or rules.issuer == web.signin.issuer
+
+
 def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
     """Raise `account`'s floor to `version` and end every sign-in below it (and every unbound
     one); the names ended by this call. Repeating it only finishes what a crash left undone.
@@ -224,7 +234,11 @@ def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
     settings = api.settings
     with api.pair_lock, _pairing_lock(settings):
         floors = revocation.load(settings.revocation_path)
-        new = revocation.raised(floors, account, version, unbound=True)
+        new = floors
+        if settings.web is not None:  # the site's browser sessions follow every revoke
+            new = revocation.raised(new, revocation.floor_key(account, True), version)
+        if apps_follow(settings):
+            new = revocation.raised(new, account, version, unbound=True)
         if new != floors:
             # The floor first: from this write on, every sign-in below it is refused.
             _write_private(settings.revocation_path, revocation.render(new))

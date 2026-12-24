@@ -1707,7 +1707,8 @@ class Handler(BaseHTTPRequestHandler):
                 paired, device = self._match_device(header)
                 if device is not None and device.session is not None:
                     ended = revocation.refused(
-                        device.session, revocation.load(settings.revocation_path))
+                        device.session, revocation.load(settings.revocation_path),
+                        revocation.is_web(device))
             except revocation.FloorFileError as exc:
                 paired = exc
             finally:  # every answer below for a readable list without a match is a 401
@@ -1832,7 +1833,8 @@ class Handler(BaseHTTPRequestHandler):
                     device = None  # an app's token is never a cookie
                 if device is not None and device.session is not None:
                     ended = revocation.refused(
-                        device.session, revocation.load(settings.revocation_path))
+                        device.session, revocation.load(settings.revocation_path),
+                        revocation.is_web(device))
             except revocation.FloorFileError as exc:
                 paired = exc
             finally:
@@ -2379,7 +2381,8 @@ class Handler(BaseHTTPRequestHandler):
                 yield False
                 return
             yield holder.session is None or revocation.refused(
-                holder.session, revocation.load(settings.revocation_path)) is None
+                holder.session, revocation.load(settings.revocation_path),
+                revocation.is_web(holder)) is None
 
     def _register_push_token(self) -> None:
         """POST /push-token with {"token", "environment", "bundle_id", "platform"} and an
@@ -2704,7 +2707,8 @@ class Handler(BaseHTTPRequestHandler):
             self._error("unauthorized", "this grant was used already; sign in again")
             return None
         version = checked.security_version or 0
-        if version < floors.accounts.get(checked.account, 0):
+        floor = revocation.floor_key(checked.account, web is not None)
+        if version < floors.accounts.get(floor, 0):
             self._error("unauthorized", "the grant was signed before a security change on the "
                         "account; sign in again")
             return None
@@ -2718,7 +2722,7 @@ class Handler(BaseHTTPRequestHandler):
             {d: contract.format_time(t) for d, t in sorted(used.items())}) + "\n")
         # The account's floor is written before the device that relies on it: a bound sign-in
         # never exists without its floor (api/revocation.py refuses one that does).
-        floors = revocation.raised(floors, checked.account, version)
+        floors = revocation.raised(floors, floor, version)
         _write_private(settings.revocation_path, revocation.render(floors))
         issued: Any
         if web is None:
@@ -3226,7 +3230,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "(signed out, revoked or renewed)")
         session = device.session
         if session is not None:
-            ended = revocation.refused(session, floors)
+            ended = revocation.refused(session, floors, revocation.is_web(device))
             if ended is not None:
                 return live.Closing(live.REVOKED, ended)
             if sessions.access_expired(device, self.server.clock()):
