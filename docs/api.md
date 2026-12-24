@@ -706,7 +706,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
 - guard and pairing: `host_not_allowed` {host}, `origin_not_allowed` {origin},
   `no_phone_paired`, `token_required`, `token_not_paired`, `no_pairing_waiting`,
   `pairing_expired`, `pairing_code_wrong`;
-- fast movers: `no_fast_mover_rules`;
+- fast movers: `no_fast_mover_rules`, `fast_mover_rules_not_recorded`;
 - the session calendar and the day's session: `calendar_weekend` {day}, `calendar_holiday`
   {day}, `calendar_not_covered` {day}, `calendar_invalid` {detail}, `calendar_naive_time`
   {detail}, `calendar_invalid_offset` {detail}, `half_day_off` {day}, `no_next_session`
@@ -1072,9 +1072,10 @@ Each `days-v1` entry has `parts`: what the bot has of that date, by the files an
 An app shows a part of a day only when the day lists it, so an older day with fewer records has
 fewer parts on screen and nothing in an app depends on the date. An empty list of a part that is
 there still means "none that day" (no trade, no signal); trades are always known and have no part.
-`/days/<date>` has `max_daily_loss_usd`, the daily loss limit its latest closed trade was opened under
-(each trade names its `strategy` and settings version): never today's, and null when no trade closed
-or that version was not recorded.
+`/days/<date>` has `max_daily_loss_usd`, the daily loss limit of the settings version its latest closed
+trade that names one was opened under (a manual trade names none): never today's. It is null when no
+closed trade names a version, that version was not recorded, or it also set `max_daily_loss_percent`:
+the limit in force was then the smaller of the two, and the day's equity is not recorded.
 
 | Part | Present when | Answers it is for |
 |---|---|---|

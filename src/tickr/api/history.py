@@ -328,6 +328,7 @@ def trade_strategy(store: Store, trade_id: str) -> api.StrategyId | None:
 
 
 DAILY_LOSS_LIMIT = "risk.max_daily_loss_usd"  # its key in a settings version's platform part
+DAILY_LOSS_PERCENT = "risk.max_daily_loss_percent"
 
 
 def recorded_settings(store: Store, settings_version: str) -> dict[str, Any] | None:
@@ -918,11 +919,16 @@ class History:
             store.close()
 
     def _daily_loss_limit(self, of_day: Sequence[api.DayTrade]) -> Decimal | None:
-        """`DayV1.max_daily_loss_usd` of the day's closed trades, oldest close first."""
-        strategy = of_day[-1].strategy if of_day else None
-        version = None if strategy is None else strategy.settings_version
+        """`DayV1.max_daily_loss_usd` of the day's closed trades, oldest close first. With a
+        percent of equity set too, the limit in force was the smaller of the two, and the equity
+        is not recorded: None, never the USD setting alone."""
+        version = next((t.strategy.settings_version for t in reversed(of_day)
+                        if t.strategy is not None and t.strategy.settings_version is not None),
+                       None)
         settings = None if version is None else self.settings_of(version)
-        limit = None if settings is None else settings["platform"].get(DAILY_LOSS_LIMIT)
+        if settings is None or settings["platform"].get(DAILY_LOSS_PERCENT):
+            return None
+        limit = settings["platform"].get(DAILY_LOSS_LIMIT)
         return None if limit is None else Decimal(limit)
 
     def days(self, today: date) -> api.DaysV1:

@@ -627,6 +627,35 @@ def test_a_day_keeps_the_daily_loss_limit_it_traded_under(paths):
     assert history.day(PREVIOUS, LATER).max_daily_loss_usd is None  # no trade that day
 
 
+def test_a_days_limit_comes_from_the_latest_trade_that_names_its_settings(paths):
+    store = _store(paths)
+    run = _run(store)
+    _trade(store, run, "bot", OPEN + timedelta(minutes=1))
+    with store.transaction():
+        store.append("trade-opened", {"strategy": "a", "strategy_version": "1",
+                                      "settings_version": "v"}, key="bot")
+    _trade(store, run, "by-hand", OPEN + timedelta(minutes=2))  # names no strategy
+    store.record_settings_version("v", '{"model":{},"platform":{"risk.max_daily_loss_usd":500,'
+                                       '"risk.max_daily_loss_percent":0}}')
+    store.close()
+    day = History(paths).day(DAY, LATER)
+    assert day.trades[-1].strategy is None
+    assert day.max_daily_loss_usd == 500
+
+
+def test_a_days_limit_is_unknown_when_a_percent_of_equity_was_set_too(paths):
+    store = _store(paths)
+    run = _run(store)
+    _trade(store, run, "bot", OPEN + timedelta(minutes=1))
+    with store.transaction():
+        store.append("trade-opened", {"strategy": "a", "strategy_version": "1",
+                                      "settings_version": "v"}, key="bot")
+    store.record_settings_version("v", '{"model":{},"platform":{"risk.max_daily_loss_usd":5000,'
+                                       '"risk.max_daily_loss_percent":2}}')
+    store.close()
+    assert History(paths).day(DAY, LATER).max_daily_loss_usd is None
+
+
 def test_no_database_and_no_capture_is_an_empty_history(paths):
     history = History(paths)
     assert history.days(DAY).days == ()
