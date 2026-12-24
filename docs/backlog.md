@@ -45,11 +45,11 @@ later version by priority.
 | **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done |
 | **v2** (next) | The model trades the Sandbox alone, in every session | R33 (R43), R26, R28 and R27 merged and released |
 | **v3** | The owner sets the bot up from the apps | S6 merged in both apps; R30 turned on if R29 passes |
-| **v4** | Real money | R23, M2 and M4 to M6 done; enabling Production, and the limits in force (T11, X2), are the owner's |
+| **v4** | Real money at small size | R23 passed, M2 and M4 to M6 done, T11 and X2 turned on; enabling Production stays an owner decision |
 | **v5** | The product: one cloud bot per user, accounts on tickr.bot | W1 agreed with the owner, W3-W7, W15-W17 and the kept P items built |
 | **v6** | Selling it: legal and business | only if the owner still wants it after v5; O3 (Webull's answer) gates it |
 
-The model research track (R1, R15-R22, R32) runs beside every version and gates none of them,
+The model research track (R1, R15-R22, R32, R34, R44) runs beside every version and gates none of them,
 except R23 before real money (v4). Its plan owner is the model thread.
 
 ---
@@ -221,8 +221,9 @@ The model path so far:
 - **R24** The trained model in the bot, behind `[model] enabled = false`: live data for its features, its scores
   in a process beside the bot, entries and exits through the normal admission, a stream drop
   repaired, and the status saying why a model opens nothing (#322, #326, #328 to #330, #332, #336,
-  #337, #365). Status: done, switched off. The model's libraries are not in the server image; they
-  go in with R26.
+  #337, #365). Status: done, switched off. Left for R26: the model's libraries
+  go into the server image, and the bot records its bundle loads (until then the API's `model` block says
+  `model_load_not_recorded`).
 - **T13** Profit target and time exit are exit rules stored per model version, in its manifest (`tickr.model.rules`),
   with the levels and the sessions. A trade another version opened gets no exit by the running rules and stops new entries until it is
   closed (`runtime.model_versions`). Status: done (#339, #364); no version has a target or a time exit yet.
@@ -310,11 +311,6 @@ Model live in the Sandbox (the model thread owns R24 to R43):
   (R24, R37). A model that reads a company, news, earnings or float feature is refused
   (`feature_not_live`); the kept models read none. A paid data group stays in a final model only if
   its measured gain clearly exceeds its monthly price. Status: built; left: the real-day check, R43.
-- **R34** (part of R33) News feed lag monitor: for every article, the first-seen time minus the published
-  time, shown on the System card (A2), with an alert when it exceeds the lag assumed in training
-  (one config key, read by the feature code and the monitor). Built: the revision store, its poller
-  and the receipt-time probe (`tickr probe-news-delay`); the monitor itself is not in main. Status:
-  waits for a model that reads news; the kept models do not.
 - **R43** (part of R33) Real-day check of the live feature path, due before the model is switched
   on (it blocks R33): replay one recorded open day (2026-11-17) through `tickr.model.parity` with
   the merged code (Benzinga records kept as digests of the read fields, the harness history one
@@ -347,7 +343,8 @@ Unattended days:
   translation, but its body (`[live_activity] start_alert_body`) is one English line for every
   phone. Status: proposed.
 
-Exit: the items above merged and released, and the model trading Sandbox days unattended.
+Exit: R33 (R43), R26, R28 and R27 merged and released, and the model trading Sandbox days unattended.
+R14 and A13 do not hold the version.
 
 ## v3: Settings from the apps
 
@@ -374,13 +371,11 @@ whose history is the change history. Order: design first, then macOS, then iOS.
 
 Exit: S6 merged and shown in both apps; nothing the owner sets needs an edit of a file.
 
-## v4: Real money
+## v4: Real money at small size
 
-Goal: the bot is ready to trade the real Webull account. Enabling Production stays an
+Goal: the bot is ready to trade the real Webull account at small size. Enabling Production stays an
 owner decision plus the authorization file (rule 5), never a code change. M1 (the readiness view)
-and the switch in the apps (M7, M8) are built in v1. No staged rule
-(days in the Sandbox, a small size first, then full size) stands before it: the owner turns live trading on in the
-app, for the limits set there.
+and the switch in the apps (M7, M8) are built in v1.
 
 - **R23** Step 0 gate (needs R33 first), applied before real money (v4), not before the Sandbox start:
   plus after costs on the sealed period, plus in 2 of 3 months, plus without the best 1% of trades,
@@ -401,7 +396,7 @@ app, for the limits set there.
 - **M6** Before Production: site alerts (about 1.20 USD a month), CloudTrail
   (cents) and GuardDuty (about 3 USD a month) are switched on, each with the owner's yes on its sum;
   probe H2d (one open-orders page holds 4N + 6 orders) is repeated on Production. Status: decided.
-Exit: R23, M2 and M4 to M6 done. Which model version goes live, when, and with which limits (T11, X2) is the owner's decision.
+Exit: R23 passed, M2 and M4 to M6 done, and T11 and X2 turned on with the owner's numbers. Which model version goes live, and when, is the owner's decision.
 
 ## Model research track (beside every version)
 
@@ -409,36 +404,43 @@ Goal: a model version with a positive net result after costs, on data it was not
 research only; models never send orders (rule 8); research runs never gate a merge. Acceptance:
 income goes up AND losses go down, on every validation period.
 
-The plan of record (since 2026-12-23) is a buy-only money test on tick history: intraday, stocks already
-rising, walk-forward by year, rules fixed in advance. The test code is written and reviewed; no full
-run has started. It waits for a safe launcher and the owner's decision on scope and budget. The
+The plan of record (since 2026-12-23) is the money test, R44. The
 staged plan R15 to R20 (training spec https://claude.ai/artifact/RLasCBhBcU9JiwF6QZ8BkR) is frozen
 as written in November.
 
-- **R1** What a MODEL version shows before it is used: the exam on sealed data (R20), then the Sandbox, with one report
-  format. Written in `docs/promotion.md`. The staged climb to real money (a number of Sandbox days, a
-  small size, then full size) is dropped: the owner turns live trading on in the app. Binding
-  criteria for the exam are written before any exam result is read. Status: written; the exam's criteria are open.
+- **R1** Promotion ladder of MODEL versions with written criteria: exam on sealed data (R20), then the
+  Sandbox, then the real account at small size, then full size. The model plan adds binding
+  promotion criteria for the exam, written before any exam result is read (proposed). Answers Q3 ("what counts as Sandbox
+  proved the model version"). Written in `docs/promotion.md` (rungs, evidence, who decides, report
+  format); numbers the owner has not set are listed there. Status: criteria written.
+- **R44** Money test: a buy-only test on tick history, in dollars: intraday, stocks already
+  rising, walk-forward by year, rules fixed in advance. Status: in progress: the test code is written
+  and reviewed, no full run has started; it waits for a safe launcher and the owner's decision on scope and
+  budget.
 - **R15** Stage 0: baseline, and a journal of every variant tried (includes R2's use counter).
   Status: frozen.
 - **R16** Stage 1: day-level comparison with its spread, walk-forward and the sensitivity check of R2
-  and R3. Status: replaced by the money test, whose walk-forward goes by year.
+  and R3. Status: replaced by R44, whose walk-forward goes by year.
 - **R17** Stage 2: the second (entry) layer trained on money, not on hit rate, then an exit model
   only if it beats the exit rule in dollars. Status: replaced: an entry and an exit model were trained and evaluated on development days, and
-  are kept, not deployed; the money test decides whether an entry is worth using.
+  are kept, not deployed; R44 decides whether an entry is worth using.
 - **R18** Stage 3: market context as input to the second layer. Status: frozen.
 - **R19** Stage 4: ONE final first-layer training on the whole history, by the first section of the training
-  spec. Status: replaced by the money test; it did not take place as described there.
+  spec. Status: replaced by R44; it did not take place as described there.
 - **R20** Stage 5: rebuild the second layer, then ONE exam on the sealed data (2026-07-01 to
   2026-08-14 and every day from 2026-11-20), then a production refit on the whole span as the
   average of 3-5 seeds. The first layer is judged by measures that need no trading settings;
   dollars only for the whole chain, under several setting sets, corrected for the number of trials.
-  Status: not started: the exam needs a model that passed the money test and the owner's yes; the
+  Status: not started: the exam needs a model that passed R44 and the owner's yes; the
   sealed-window guard for research is merged (tickr-bot#4), its second part is R40.
-- **R21** Stage 6: tick data. Status: done: the tick history is downloaded and stored, and is the source of the
-  money test.
+- **R21** Stage 6: tick data. Status: done: the tick history is downloaded and stored, and is the source of R44.
 - **R22** Stage 7: neural networks, only after everything else and only if tick data pays off. Status: decided, waits.
-- **R32** Free float history from SEC filings as a feature. Status: no known current work; the money test does not use it.
+- **R32** Free float history from SEC filings as a feature. Status: no known current work; R44 does not use it.
+- **R34** News feed lag monitor: for every article, the first-seen time minus the published
+  time, shown on the System card (A2), with an alert when it exceeds the lag assumed in training
+  (one config key, read by the feature code and the monitor). Built: the revision store, its poller
+  and the receipt-time probe (`tickr probe-news-delay`); the monitor itself is not in main. Status:
+  frozen until a model that reads news is chosen (the kept models do not); then R33 needs it.
 - **R38** Incident record of training starts 2 and 3 (the whole package was staged and Nov 2025
   predictions were computed; no targets were read), with a date-guard test. Status: done.
 - **R39** Bars-only top-gainer detector: corrected figures and a parity fixture
@@ -552,9 +554,8 @@ Answered (recorded in `docs/decisions.md`):
 - **Q2** A halt, or a position that cannot close: keep the resting stop, alert, send no order into the
   halted book, close at the first chance once trading resumes, the next morning if forced
   (2026-11-16).
-- **Q3** What counts as "Sandbox proved the strategy": no rule. No number of days and no result opens
-  or bars real money; the owner decides from the report (`docs/promotion.md`) and turns live trading
-  on in the app.
+- **Q3** What counts as "Sandbox proved the strategy": R1's promotion ladder, written in
+  `docs/promotion.md`.
 - **Q4** Captured quotes, bars and decisions are kept forever (archived as gzip, never deleted);
   low disk is caught by preflight's `[runtime] min_free_disk_mb` check (2026-11-16).
 - **Q5** A new listing without relative-volume history is refused with a typed cause (2026-11-16).
@@ -570,7 +571,8 @@ Kept for the record; ids are never reused.
   10 s at most 6 times, never worse than 0.5 ATR from the first reference, then MARKET in the regular
   session (old Q22, Q110). Status: dropped (2026-12-23), code removed: it was never wired to live
   prices, and the extended sessions close by their own LIMIT exits.
-- **X5** Short selling. Status: dropped: the bot only buys; the ban on short selling stays.
+- **X5** Short selling. Status: dropped (2026-12-23): the model is built and judged on buying only, so no
+  research could lift the ban any more; the ban of 2026-10-23 stays for good.
 - **R2** Walk-forward run as the standard evaluation, with a counter of how often each data set and
   hold-out was used. Status: merged into R15 and R16 (2026-11-19).
 - **R3** Parameter sweep and sensitivity report: result against each parameter moved by one step; a
