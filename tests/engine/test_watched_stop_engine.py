@@ -278,9 +278,11 @@ def test_a_price_under_the_stop_after_a_hung_call_is_a_breach(
     assert rig.engine.trade(t).exit_requested == "watched-stop-breach"
 
 
+@pytest.mark.parametrize("fails", [True, False])
 def test_the_book_is_taken_after_the_broker_reads(
-        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The bid falls under the stop while the positions read hangs: that same pass sees it."""
+        rig: Rig, monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
+    """The bid falls under the stop while the positions read hangs: that same pass sees it,
+    whether the read then answers or fails."""
     t = rig.open(monkeypatch)
     taken: list[WatchQuote | None] = [None]
     serve = rig.quote
@@ -291,6 +293,8 @@ def test_the_book_is_taken_after_the_broker_reads(
 
     def falls():
         rig.bid = D("9.70")
+        if fails:
+            raise BrokerError("read timed out")
         return real()
 
     monkeypatch.setattr(rig.broker, "positions", falls)

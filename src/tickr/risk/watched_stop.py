@@ -11,7 +11,9 @@ provider time is an unchanged book, not a dead one. A dropped or lagging stream 
 
 A gap between two checks (a hung broker call, a slow pass) says nothing about the price, so it
 is no verdict by itself: the first check after it judges the book and the prints it is given
-like any other, and the time nobody looked is not counted as time without a book.
+like any other. The time nobody looked is not counted as time without a book when the check
+before the gap was safe; when that check already had no usable book above the stop, it is
+counted in full.
 """
 
 from __future__ import annotations

@@ -557,9 +557,10 @@ class Engine:
         # The book a bot-watched stop is checked against (an extended-hours trade, Webull takes
         # no stop there, F7), or None; the default has none, so such a watch goes blind.
         self.watch_quote = watch_quote
-        # Reads the books `watch_quote` serves for the given symbols; called at the start of
-        # every step (the loop's and the drain's), for the extended trades' symbols, and for the
-        # symbols of trades being handed to the regular session or still watched there, each
+        # Reads the books `watch_quote` serves for the given symbols; called in every
+        # step (the loop's and the drain's) after its positions and order reads, right before
+        # the trades are advanced (`_refresh_watch`), for the extended trades' symbols, and for
+        # the symbols of trades being handed to the regular session or still watched there, each
         # with the time its hand-over began (their prints are then the regular session's).
         self.watch_refresh = watch_refresh
         # Whether the market stream is connected now (runtime.massive_feed); while it is not,
