@@ -406,52 +406,41 @@ Exit: R23, M2 and M4 to M6 done. Which model version goes live, when, and with w
 ## Model research track (beside every version)
 
 Goal: a model version with a positive net result after costs, on data it was not fitted on. Offline
-research only; models never send orders (rule 8); research runs never gate a merge. Training stages
-approved 2026-11-19 (training spec https://claude.ai/artifact/RLasCBhBcU9JiwF6QZ8BkR). Acceptance for
-every stage: income goes up AND losses go down, on both validation periods.
+research only; models never send orders (rule 8); research runs never gate a merge. Acceptance:
+income goes up AND losses go down, on every validation period.
+
+The plan of record (since 2026-12-23) is a buy-only money test on tick history: intraday, stocks already
+rising, walk-forward by year, rules fixed in advance. The test code is written and reviewed; no full
+run has started. It waits for a safe launcher and the owner's decision on scope and budget. The
+staged plan R15 to R20 (training spec https://claude.ai/artifact/RLasCBhBcU9JiwF6QZ8BkR) is frozen
+as written in November.
 
 - **R1** What a MODEL version shows before it is used: the exam on sealed data (R20), then the Sandbox, with one report
   format. Written in `docs/promotion.md`. The staged climb to real money (a number of Sandbox days, a
   small size, then full size) is dropped: the owner turns live trading on in the app. Binding
   criteria for the exam are written before any exam result is read. Status: written; the exam's criteria are open.
 - **R15** Stage 0: baseline, and a journal of every variant tried (includes R2's use counter).
-  Status: decided.
+  Status: frozen.
 - **R16** Stage 1: day-level comparison with its spread, walk-forward and the sensitivity check of R2
-  and R3. Status: decided; the replay of entries and exits in the report (a secondary check, never
-  called tradable) is done in code, not yet checked against m11 on real October data.
+  and R3. Status: replaced by the money test, whose walk-forward goes by year.
 - **R17** Stage 2: the second (entry) layer trained on money, not on hit rate, then an exit model
-  only if it beats the exit rule in dollars. Status: waits for the first layer (R19).
-- **R18** Stage 3: market context as input to the second layer. Status: decided.
-- **R19** Stage 4: ONE final first-layer training. The plan lives only in the first section of the
-  training spec, the final first-layer plan of 2026-11-20 (link above); this line only points
-  at it. In short: the whole history 2021-11-16 to 2026-11-19 (all rows, top-500 lists), trade and
-  quote features inside the same models, 22 targets (barrier targets as probabilities, max rise,
-  market-relative), settings searched on three early folds then frozen, uniqueness weights, a
-  monthly walk-forward step. Before it: a full minute-data server run as rehearsal and as the
-  "without ticks" control. Runs on a rented server. Status: in progress (model plan, 2026-11-28):
-  (a) raw against spread-removed targets on fold dev-early (March 2023), heads h30e and t10e, 4 fits
-  in one paid start of at most 6 hours, about 6 USD: set 16 is being built after review, then
-  reviewed, then the owner's yes on the sum; (b) the same on fold dev-mid (September 2024), only if (a)
-  asks, own card; (c) the settings search, the rate pilot (set 13b, on hold after review) and other
-  heads, held until (a) is read; (d) day-horizon labels (buy any time from the pre-market to the
-  after-hours, hold across sessions, flat 19:55 ET), fixture v9 reviewed, waits for the
-  2026-11-17 tick and quote marks from the Mac; (e) converter v12 and a one-pass rebuild of ticks,
-  features (with the prior day's after-hours group) and day labels, waiting on the owner's yes (it
-  changes the frozen converter) and on a cost card.
+  only if it beats the exit rule in dollars. Status: replaced: an entry and an exit model were trained and evaluated on development days, and
+  are kept, not deployed; the money test decides whether an entry is worth using.
+- **R18** Stage 3: market context as input to the second layer. Status: frozen.
+- **R19** Stage 4: ONE final first-layer training on the whole history, by the first section of the training
+  spec. Status: replaced by the money test; it did not take place as described there.
 - **R20** Stage 5: rebuild the second layer, then ONE exam on the sealed data (2026-07-01 to
   2026-08-14 and every day from 2026-11-20), then a production refit on the whole span as the
   average of 3-5 seeds. The first layer is judged by measures that need no trading settings;
   dollars only for the whole chain, under several setting sets, corrected for the number of trials.
-  Status: decided; the sealed-window guard for research is merged (tickr-bot#4).
-- **R21** Stage 6: tick data. The 5-year tick download on Massive Advanced is running (59 numbers per
-  stock-minute; ticks of sealed days go to a closed prefix) and feeds R19. Massive's terms: raw
-  files are deleted 30 days after the subscription ends. Status: in progress.
-- **R22** Stage 7: neural networks, only if ticks pay off in R19 against its "without ticks"
-  control, and only after everything else. Status: decided, waits.
-- **R32** Free float history from SEC filings as a feature. Status: in progress.
+  Status: not started: the exam needs a model that passed the money test and the owner's yes; the
+  sealed-window guard for research is merged (tickr-bot#4), its second part is R40.
+- **R21** Stage 6: tick data. Status: done: the tick history is downloaded and stored, and is the source of the
+  money test.
+- **R22** Stage 7: neural networks, only after everything else and only if tick data pays off. Status: decided, waits.
+- **R32** Free float history from SEC filings as a feature. Status: no known current work; the money test does not use it.
 - **R38** Incident record of training starts 2 and 3 (the whole package was staged and Nov 2025
-  predictions were computed; no targets were read), with a date-guard test. Status: in progress
-  (model plan thread).
+  predictions were computed; no targets were read), with a date-guard test. Status: open (model track).
 - **R39** Bars-only top-gainer detector: corrected figures and a parity fixture
   against a reference gainer list. Status: proposed, low priority.
 - **R40** Sealed-window guard, next touch: check the Eastern trading date on every
