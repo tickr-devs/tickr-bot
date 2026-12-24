@@ -72,6 +72,33 @@ _STOP_LEG = "stop"  # Leg.STOP
 _SQL_BATCH = 500  # keys per IN (...) query, under SQLite's bound-parameter limit
 
 
+class JournalDays:
+    """The New York dates the journal holds rows of, whatever the rows say. Each call reads only
+    the rows after the last one seen; a database where that row is gone or differs is another
+    file, read again from the start (as `cleanday.JournalFold`)."""
+
+    def __init__(self) -> None:
+        self._days: set[date] = set()
+        self._last: tuple[int, str] | None = None  # seq and at_utc of the last row seen
+
+    def read(self, store: Store) -> frozenset[date]:
+        if self._last is not None:
+            same = store.query("SELECT at_utc FROM journal WHERE seq = ?", (self._last[0],))
+            if not same or same[0]["at_utc"] != self._last[1]:
+                self._days, self._last = set(), None
+        newest = store.query("SELECT seq, at_utc FROM journal ORDER BY seq DESC LIMIT 1")
+        if newest:
+            seen = 0 if self._last is None else self._last[0]
+            # `Store.stamp()` writes UTC, and New York is whole hours from it: a row's hour names
+            # its date, so at most 24 values a day are parsed.
+            self._days.update(
+                ny_date_of(datetime.fromisoformat(f"{row['hour']}:00+00:00"))
+                for row in store.query("SELECT DISTINCT substr(at_utc, 1, 13) AS hour FROM journal "
+                                       "WHERE seq > ? AND seq <= ?", (seen, newest[0]["seq"])))
+            self._last = newest[0]["seq"], newest[0]["at_utc"]
+        return frozenset(self._days)
+
+
 def day_events(database: Path, day: date) -> api.DayEventsV1:
     """The readable events of New York date `day`, oldest first."""
     if not database.exists():

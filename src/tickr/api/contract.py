@@ -1425,7 +1425,7 @@ class DayPart(StrEnum):
     the day lists it. A reader takes a value it does not know as nothing to show."""
 
     LIVE = "live"  # the present: open positions, bot state, room left, quotes; today only
-    EVENTS = "events"  # the journal of a day the bot ran: /events
+    EVENTS = "events"  # journal rows of that date: /events
     BARS = "bars"  # captured minutes: /bars
     SCREENERS = "screeners"  # captured screener lists: the first stages of /flow
     SYMBOLS = "symbols"  # recorded discovery passes: /symbols and /movers

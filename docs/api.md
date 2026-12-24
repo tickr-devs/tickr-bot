@@ -1072,7 +1072,7 @@ there still means "none that day" (no trade, no signal); trades are always known
 | Part | Present when | Answers it is for |
 |---|---|---|
 | `live` | the date is today | open positions, bot state and commands, room left, quotes: never recorded |
-| `events` | the bot ran | `/events` |
+| `events` | the journal has rows of that date | `/events` |
 | `bars` | `bars.jsonl` or `bars-extended.jsonl` exists | `/bars`, the day's chart |
 | `screeners` | `screener.jsonl` exists | the first stages and chips of `/flow` |
 | `symbols` | `discovery.jsonl` exists | `/symbols`, `/movers` |

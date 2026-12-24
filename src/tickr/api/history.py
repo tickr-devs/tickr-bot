@@ -24,6 +24,7 @@ from tickr.api import reasons
 from tickr.api.after import AfterSettings, Closes, trade_after
 from tickr.api.causes import safe_cause
 from tickr.api.cleanday import JournalFold, clean_days
+from tickr.api.journal import JournalDays
 from tickr.api.performance import performance
 from tickr.api.settled import DayBarsIndex, PastDayBuildFailed
 from tickr.archive import existing
@@ -542,6 +543,7 @@ class History:
         self._session_calendar: SessionCalendar | None = None
         # The clean-day journal fold, extended per request with the new rows only (T17).
         self._fold = JournalFold(paths.environment)
+        self._journal_days = JournalDays()
         self._fold_lock = threading.Lock()
 
     # ------------------------------------------------------------ sources
@@ -837,6 +839,20 @@ class History:
             if store is not None:
                 store.close()
 
+    def _journaled(self) -> frozenset[date]:
+        """The New York dates the journal has rows of (what GET /events reads): a run started the
+        day before and one whose rows a verdict cannot read count too."""
+        store = self._open()
+        if store is None:
+            return frozenset()
+        try:
+            with self._fold_lock:
+                return self._journal_days.read(store)
+        except sqlite3.Error as exc:
+            raise HistoryUnavailable(f"database unreadable ({type(exc).__name__})") from exc
+        finally:
+            store.close()
+
     def past_days_with_bars(self, today: date) -> list[date]:
         """The New York dates before `today` with captured bars, newest first (a weekend day
         the bot only started on has a capture folder without any)."""
@@ -851,7 +867,7 @@ class History:
 
     def _parts(self, day: date, today: date, ran: bool) -> tuple[api.DayPart, ...]:
         """What the bot has of `day`, by the files and rows that exist (nothing is parsed).
-        `ran`: the journal holds a bot run of that date."""
+        `ran`: the journal holds rows of that date."""
         folder = self.paths.capture / day.isoformat()
         has = {
             api.DayPart.LIVE: day == today,
@@ -867,6 +883,7 @@ class History:
         trades, runs = self._read_db()
         dates = runs | self._capture_days() | {ny_date_of(t.closed_at) for t in trades}
         clean = self._clean(dates, today)
+        journaled = self._journaled()
         calendar = self._calendar()
         summaries = []
         for day in sorted(dates, reverse=True):
@@ -879,9 +896,7 @@ class History:
                 result_net_usd=total_net(of_day),
                 has_bars=self._bars_file(day) is not None, clean=clean[day],
                 session=day_session(calendar, day),
-                # A run started the day before may have worked past midnight: its rows count too.
-                parts=self._parts(day, today, day in runs or bool(of_day)
-                                  or clean[day].reconcile_rows > 0)))
+                parts=self._parts(day, today, day in journaled)))
         return api.DaysV1(environment=self.paths.environment, days=tuple(summaries))
 
     def day(self, day: date, today: date) -> api.DayV1:

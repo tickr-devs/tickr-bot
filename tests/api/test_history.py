@@ -6,13 +6,13 @@ import json
 import shutil
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from tickr.api import contract
+from tickr.api import cleanday, contract
 from tickr.api.history import (
     History,
     HistoryPaths,
@@ -21,7 +21,7 @@ from tickr.api.history import (
     day_session,
     trade_metrics,
 )
-from tickr.calendar import SessionCalendar
+from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.data.capture import BARS_EXTENDED_FILE, BARS_FILE
 from tickr.store import Store
 from tickr.types import OrderState
@@ -579,6 +579,33 @@ def test_each_day_names_the_parts_the_bot_has_of_it(paths):
     assert history.days(DAY).days[1].parts == (P.BARS, P.SCREENERS, P.SYMBOLS, P.DECISIONS)
     # The day once over is no longer the present.
     assert history.days(LATER).days[0].parts == (P.EVENTS,)
+
+
+def test_a_day_has_events_whenever_the_journal_has_rows_of_it(paths):
+    P = contract.DayPart
+    store = _store(paths)
+    run = _run(store)
+    store.close()
+    # Bars alone name the next day until the journal holds a row of it.
+    _bars_file(paths, LATER, [_bar("ABCD", 0, day=LATER)])
+    history = History(paths)
+    assert history.days(LATER).days[0].parts == (P.LIVE, P.BARS)
+    # The run of the day before works on past midnight and closes a trade: no run starts that
+    # date, and a row no verdict can read hides nothing.
+    night = datetime.combine(LATER, time(1), NEW_YORK)
+    store = Store.open(paths.database, busy_timeout_seconds=1, now=lambda: night)
+    with store.transaction():
+        store.append(cleanday.RECONCILE_CHECKED, {}, run_id=run)
+    _trade(store, run, "late", night)
+    store.close()
+    later, day = history.days(LATER).days
+    assert later.clean.reconcile_rows == 0 and "unreadable" in later.clean.cause
+    assert (later.trades, later.parts) == (1, (P.LIVE, P.EVENTS, P.BARS))
+    assert day.parts == (P.EVENTS,)
+    # Another database in its place is read from its start.
+    paths.database.unlink()
+    Store.open(paths.database, busy_timeout_seconds=1, now=lambda: night).close()
+    assert history.days(LATER).days[0].parts == (P.LIVE, P.BARS)
 
 
 def test_no_database_and_no_capture_is_an_empty_history(paths):
