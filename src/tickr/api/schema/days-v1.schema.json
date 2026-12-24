@@ -321,6 +321,27 @@
                 "type": "null"
               }
             ]
+          },
+          "parts": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "live",
+                    "events",
+                    "bars",
+                    "screeners",
+                    "symbols",
+                    "decisions"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

@@ -93,7 +93,8 @@ def _bar(symbol: str, minute: int, close: str = "12.40", end: str = "\n", day: d
 @pytest.fixture
 def paths(tmp_path) -> HistoryPaths:
     return HistoryPaths("sandbox", tmp_path / "tickr.sqlite3",
-                        tmp_path / "capture" / "sandbox", CALENDAR_DIR, Decimal(900))
+                        tmp_path / "capture" / "sandbox", CALENDAR_DIR, Decimal(900),
+                        tmp_path / "decisions" / "sandbox")
 
 
 # ---------------------------------------------------------------- closed trades
@@ -555,6 +556,29 @@ def test_days_join_trades_runs_and_capture_newest_first(paths):
     assert (today.trades, today.wins, today.losses) == (2, 1, 1)
     assert today.result_gross_usd == Decimal("4.10") + Decimal("-3.40")
     assert not today.has_bars and previous.has_bars and previous.trades == 0
+
+
+def test_each_day_names_the_parts_the_bot_has_of_it(paths):
+    P = contract.DayPart
+    store = _store(paths)
+    run = _run(store)
+    _trade(store, run, "win", OPEN + timedelta(minutes=30))
+    store.close()
+    _bars_file(paths, PREVIOUS, [_bar("ABCD", 0, day=PREVIOUS)])
+    folder = paths.capture / PREVIOUS.isoformat()
+    history = History(paths)
+    today, previous = history.days(DAY).days
+    assert today.parts == (P.LIVE, P.EVENTS)
+    assert previous.parts == (P.BARS,)
+    # Archived files count as the plain ones do, whatever they hold: nothing is parsed.
+    (folder / "screener.jsonl").write_text("")
+    (folder / "discovery.jsonl.gz").write_bytes(b"")
+    decisions = paths.decisions / PREVIOUS.isoformat()
+    decisions.mkdir(parents=True)
+    (decisions / "decisions.jsonl.gz").write_bytes(b"")
+    assert history.days(DAY).days[1].parts == (P.BARS, P.SCREENERS, P.SYMBOLS, P.DECISIONS)
+    # The day once over is no longer the present.
+    assert history.days(LATER).days[0].parts == (P.EVENTS,)
 
 
 def test_no_database_and_no_capture_is_an_empty_history(paths):

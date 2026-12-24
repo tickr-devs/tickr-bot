@@ -25,7 +25,15 @@
         "own_symbols": []
       },
       "result_net_usd": null,
-      "session": null
+      "session": null,
+      "parts": [
+        "live",
+        "events",
+        "bars",
+        "screeners",
+        "symbols",
+        "decisions"
+      ]
     },
     {
       "day": "2026-11-13",
@@ -46,7 +54,10 @@
         "own_symbols": []
       },
       "result_net_usd": null,
-      "session": null
+      "session": null,
+      "parts": [
+        "events"
+      ]
     },
     {
       "day": "2026-11-12",
@@ -156,7 +167,8 @@
         ]
       },
       "result_net_usd": null,
-      "session": null
+      "session": null,
+      "parts": null
     },
     {
       "day": "2026-11-11",
@@ -182,7 +194,8 @@
         "own_symbols": []
       },
       "result_net_usd": null,
-      "session": null
+      "session": null,
+      "parts": null
     }
   ],
   "api_version": 1

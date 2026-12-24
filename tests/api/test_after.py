@@ -166,7 +166,7 @@ def test_a_last_hour_exit_keeps_its_overshoot_without_post_market_bars():
 @pytest.fixture
 def paths(tmp_path) -> HistoryPaths:
     return HistoryPaths("sandbox", tmp_path / "tickr.sqlite3", tmp_path / "capture" / "sandbox",
-                        CALENDAR, Decimal(900))
+                        CALENDAR, Decimal(900), tmp_path / "decisions" / "sandbox")
 
 
 def _line(minute: int, high: str, close: str) -> str:

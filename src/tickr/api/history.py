@@ -35,7 +35,14 @@ from tickr.calendar import (
     ny_date_of,
 )
 from tickr.config import Config
-from tickr.data.capture import BARS_EXTENDED_FILE, BARS_FILE, CapturedBarsDays, CaptureError
+from tickr.data.capture import (
+    BARS_EXTENDED_FILE,
+    BARS_FILE,
+    DISCOVERY_FILE,
+    SCREENER_FILE,
+    CapturedBarsDays,
+    CaptureError,
+)
 from tickr.engine.core import (
     OPEN_TRADE_STATES,
     ORDER_HELD,
@@ -51,6 +58,7 @@ from tickr.engine.core import (
     order_from_row,
     trade_from_row,
 )
+from tickr.observers.log import DecisionLog
 from tickr.risk.timers import WindowKind
 from tickr.store import IN_LIST_LIMIT, MIGRATIONS, Store, marks
 from tickr.types import Bar, OrderState
@@ -454,6 +462,7 @@ class HistoryPaths:
     capture: Path  # <capture_dir>/<environment>
     calendar: Path  # the session calendar's folder (clean-day verdicts)
     reconcile_max_gap_seconds: Decimal  # [orders]: clean-day verdicts
+    decisions: Path  # <decisions_dir>/<environment>
 
     @classmethod
     def from_config(cls, config: Config) -> HistoryPaths:
@@ -461,7 +470,8 @@ class HistoryPaths:
         return cls(config.environment_name, config.database,
                    data / config.market_data.capture_dir / config.environment_name,
                    (config.root / config.session.calendar_file).parent,
-                   config.orders.reconcile_max_gap_seconds)
+                   config.orders.reconcile_max_gap_seconds,
+                   DecisionLog.from_config(config).directory)
 
 
 # Fences on one of a closing trade's orders that stop the close from going on by itself.
@@ -839,6 +849,20 @@ class History:
         return path is not None and self.bars_index is not None and (
             self.bars_index.kept(day, path))
 
+    def _parts(self, day: date, today: date, ran: bool) -> tuple[api.DayPart, ...]:
+        """What the bot has of `day`, by the files and rows that exist (nothing is parsed).
+        `ran`: the journal holds a bot run of that date."""
+        folder = self.paths.capture / day.isoformat()
+        has = {
+            api.DayPart.LIVE: day == today,
+            api.DayPart.EVENTS: ran,
+            api.DayPart.BARS: self._bars_file(day) is not None,
+            api.DayPart.SCREENERS: existing(folder / SCREENER_FILE) is not None,
+            api.DayPart.SYMBOLS: existing(folder / DISCOVERY_FILE) is not None,
+            api.DayPart.DECISIONS: existing(
+                DecisionLog(self.paths.decisions).path(day)) is not None}
+        return tuple(part for part in api.DayPart if has[part])
+
     def days(self, today: date) -> api.DaysV1:
         trades, runs = self._read_db()
         dates = runs | self._capture_days() | {ny_date_of(t.closed_at) for t in trades}
@@ -854,7 +878,10 @@ class History:
                 result_gross_usd=sum((t.result_gross_usd for t in of_day), ZERO),
                 result_net_usd=total_net(of_day),
                 has_bars=self._bars_file(day) is not None, clean=clean[day],
-                session=day_session(calendar, day)))
+                session=day_session(calendar, day),
+                # A run started the day before may have worked past midnight: its rows count too.
+                parts=self._parts(day, today, day in runs or bool(of_day)
+                                  or clean[day].reconcile_rows > 0)))
         return api.DaysV1(environment=self.paths.environment, days=tuple(summaries))
 
     def day(self, day: date, today: date) -> api.DayV1:

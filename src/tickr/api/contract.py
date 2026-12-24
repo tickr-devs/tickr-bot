@@ -1420,6 +1420,18 @@ class DaySession(StrEnum):
     NONE = "none"  # no session: a weekend or a market closure
 
 
+class DayPart(StrEnum):
+    """What the bot has of a New York date (GET /days): an app shows a part of a day only when
+    the day lists it. A reader takes a value it does not know as nothing to show."""
+
+    LIVE = "live"  # the present: open positions, bot state, room left, quotes; today only
+    EVENTS = "events"  # the journal of a day the bot ran: /events
+    BARS = "bars"  # captured minutes: /bars
+    SCREENERS = "screeners"  # captured screener lists: the first stages of /flow
+    SYMBOLS = "symbols"  # recorded discovery passes: /symbols and /movers
+    DECISIONS = "decisions"  # the decision file: /watching, /skipped, /decisions, /observers
+
+
 @dataclass(frozen=True)
 class DaySummary:
     """One New York date with records: closed trades, a bot run, or captured market data."""
@@ -1438,6 +1450,9 @@ class DaySummary:
     # calendar, for the apps' day picker; null when the calendar does not cover the date or
     # cannot be read (the apps keep the row and never guess).
     session: DaySession | None = _added_later(None)
+    # Added after version 1 shipped (2026-12-24): the parts of the day the bot has, in the order
+    # of DayPart; null only from an older API.
+    parts: tuple[DayPart, ...] | None = _added_later(None)
 
 
 @dataclass(frozen=True)

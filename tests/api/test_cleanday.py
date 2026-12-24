@@ -293,7 +293,7 @@ def test_days_carry_the_verdict(tmp_path):
     journal = _clean_day(tmp_path)
     journal.store.close()
     paths = HistoryPaths("sandbox", tmp_path / "db.sqlite3", tmp_path / "capture", CALENDAR_DIR,
-                         MAX_GAP)
+                         MAX_GAP, tmp_path / "decisions")
     (summary,) = History(paths).days(TODAY).days
     assert summary.day == DAY and summary.clean.verdict is api.CleanVerdict.CLEAN
     assert api.loads(api.DaysV1, api.dumps(History(paths).days(TODAY))).days == (summary,)

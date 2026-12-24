@@ -492,10 +492,11 @@ def documents() -> dict[str, object]:
         "days-v1": DaysV1("sandbox", (
             DaySummary(DAY, 2, 1, 1, Decimal("2.50"), True, CleanDay(
                 CleanVerdict.UNKNOWN, "the day is not over", (), 41, T0 - timedelta(hours=6),
-                T0 + timedelta(minutes=5), None)),
+                T0 + timedelta(minutes=5), None), parts=tuple(contract.DayPart)),
             DaySummary(DAY - timedelta(days=3), 0, 0, 0, Decimal("0"), False, CleanDay(
                 CleanVerdict.CLEAN, None, (), 80, T0 - timedelta(days=3, hours=6),
-                T0 - timedelta(days=3) + timedelta(hours=1), 9120)),
+                T0 - timedelta(days=3) + timedelta(hours=1), 9120),
+                       parts=(contract.DayPart.EVENTS,)),
             DaySummary(DAY - timedelta(days=4), 1, 0, 1, Decimal("-1.60"), True, CleanDay(
                 CleanVerdict.NOT_CLEAN, None, (
                     CleanCause(CleanCauseKind.RECONCILE_MISMATCH,
