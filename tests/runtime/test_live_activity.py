@@ -950,7 +950,7 @@ def test_enabled_is_refused_without_apns_for_its_app(tmp_path, extra, match):
         config_module.load(_copy(tmp_path, text))
 
 
-def test_only_the_watchdog_and_the_test_command_import_the_publisher():
+def test_only_the_watchdog_and_the_test_commands_import_the_publisher():
     importers = []
     for path in (ROOT / "src" / "tickr").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text("utf-8"))):
@@ -967,7 +967,8 @@ def test_only_the_watchdog_and_the_test_command_import_the_publisher():
                  if any(isinstance(i, ast.ImportFrom) and any("live_activity" in a.name
                                                               for a in i.names)
                         for i in ast.walk(node))}
-    assert importing == {"_push_threads", "_live_activity_test"}  # imported inside these only
+    assert importing == {"_push_threads", "_live_activity_test",
+                         "_live_activity_channel_probe"}  # imported inside these only
 
 
 def test_the_bot_never_loads_the_publisher():
@@ -1582,3 +1583,186 @@ def test_a_malformed_retired_list_makes_the_state_file_unreadable(world, retired
     path.write_text(json.dumps(state))
     world.publisher = world.new_publisher()
     assert {"state_file": "unreadable (ValueError)"} in world.journal
+
+
+class Throttling(Wire):
+    """APNs answering every broadcast after the first `taken` on a channel with 429."""
+
+    def __init__(self, taken: int) -> None:
+        super().__init__()
+        self.taken = taken
+        self.seen: dict[str, int] = {}
+
+    def __call__(self, host, path, headers, body, timeout):
+        answer = super().__call__(host, path, headers, body, timeout)
+        if path != BROADCAST_PATH:
+            return answer
+        channel = dict(headers)["apns-channel-id"]
+        self.seen[channel] = self.seen.get(channel, 0) + 1
+        if self.seen[channel] > self.taken:
+            return 429, b'{"reason":"TooManyRequests"}'
+        return 200, b""
+
+
+def test_the_channel_probe_counts_what_apns_takes_on_one_channel(cfg, store, environ):  # noqa: F811
+    live = replace(cfg.live_activity, probe_intervals_seconds=(30, 10), probe_pushes=4)
+    cfg = replace(cfg, live_activity=live)
+    made = [f"Y2hhbm5lbC{n}=" for n in range(4)]
+    manage = Manage(made=made)
+    wire = Throttling(taken=2)
+    world = World(cfg, store, environ, wire)
+    _register(world, PushTokenKind.ACTIVITY_START, START_TOKEN, world.now.at)
+    client = ApnsClient(cfg.alerts, store, environ, wire, Clock(), request=manage)
+    waited: list[float] = []
+    lines: list[dict] = []
+    ok = live_activity.probe_channels(cfg, client, world.now, waited.append,
+                                      lambda record, body: lines.append(body))
+    assert ok and waited == [30.0] * 3 + [10.0] * 3 + [30.0] * 3 + [10.0] * 3
+    assert [(line["priority"], line["interval_seconds"]) for line in lines] == [
+        ("10", 30), ("10", 10), ("5", 30), ("5", 10)]
+    assert all((line["taken"], line["throttled"], line["first_throttled"], line["other"])
+               == (2, 2, 3, []) for line in lines)
+    deleted = [h["apns-channel-id"] for m, _, _, h, _ in manage.calls if m == "DELETE"]
+    assert deleted == made
+    assert {c[2]["apns-priority"] for c in wire.calls} == {"10", "5"}
+    assert not any(channel in json.dumps(lines) for channel in made)
+
+
+def test_the_channel_probe_needs_a_start_token(world):
+    lines: list[dict] = []
+    world.store.remove_token(START_TOKEN)
+    client = ApnsClient(world.cfg.alerts, world.store, world.environ, world.wire, Clock(),
+                        request=Manage())
+    assert not live_activity.probe_channels(world.cfg, client, world.now, lambda _s: None,
+                                            lambda record, body: lines.append(body))
+    assert lines == [{"failures": [live_activity.NO_START_TOKEN]}]
+
+
+def _probe(world, manage, wire=None, wait=lambda _s: None, lines=None):
+    live = replace(world.cfg.live_activity, probe_intervals_seconds=(10,), probe_pushes=2)
+    cfg = replace(world.cfg, live_activity=live)
+    client = ApnsClient(cfg.alerts, world.store, world.environ, wire or world.wire, Clock(),
+                        request=manage)
+    lines = [] if lines is None else lines
+    ok = live_activity.probe_channels(cfg, client, world.now, wait,
+                                      lambda record, body: lines.append(body))
+    return ok, lines
+
+
+def test_the_channel_probe_refuses_while_a_card_is_live(world):
+    _started(world, POSITION)
+    manage = Manage()
+    ok, lines = _probe(world, manage)
+    assert not ok and lines == [{"failures": [live_activity.PROBE_ACTIVE_REFUSED]}]
+    assert manage.calls == []
+
+
+def test_a_probe_channel_not_made_is_named_and_the_next_step_runs(world):
+    ok, lines = _probe(world, Manage(refuse=(403, {}, b'{"reason":"Forbidden"}')))
+    assert not ok and len(lines) == 2  # both priorities
+    assert all(line["other"] == ["channel not made: HTTP 403 Forbidden"] for line in lines)
+
+
+def test_a_probe_channel_not_deleted_is_named_by_hash(world):
+    class Undeletable(Manage):
+        def __call__(self, method, host, path, headers, body, timeout):
+            if method == "DELETE":
+                self.calls.append((method, host, path, dict(headers), body))
+                return 500, {}, b'{"reason":"InternalServerError"}'
+            return super().__call__(method, host, path, headers, body, timeout)
+
+    ok, lines = _probe(world, Undeletable())
+    assert not ok
+    assert lines[0]["other"] == [f"channel {short_hash(CHANNEL)} not deleted: channel not "
+                                 "deleted: HTTP 500 InternalServerError"]
+    assert CHANNEL not in json.dumps(lines)
+
+
+def test_a_probe_answer_other_than_429_is_named_and_not_counted_throttled(world):
+    world.wire.answers[BROADCAST_PATH] = (400, b'{"reason":"BadChannelId"}')
+    ok, lines = _probe(world, Manage())
+    assert ok and (lines[0]["taken"], lines[0]["throttled"]) == (0, 0)
+    assert lines[0]["other"] == ["push 1: HTTP 400 BadChannelId", "push 2: HTTP 400 BadChannelId"]
+
+
+def test_a_probe_stopped_midway_still_deletes_its_channel_and_prints_its_counts(world):
+    manage = Manage()
+
+    def stop(_seconds):
+        raise KeyboardInterrupt
+
+    lines: list[dict] = []
+    with pytest.raises(KeyboardInterrupt):
+        _probe(world, manage, wait=stop, lines=lines)
+    assert [h["apns-channel-id"] for m, _, _, h, _ in manage.calls if m == "DELETE"] == [CHANNEL]
+    assert [(line["taken"], line["throttled"], line["other"]) for line in lines] == [(1, 0, [])]
+
+
+def test_a_card_going_live_mid_probe_stops_it_and_deletes_its_channel(world):
+    manage = Manage()
+
+    def card_starts(_seconds):
+        _started(world, POSITION)
+
+    ok, lines = _probe(world, manage, wait=card_starts)
+    assert not ok
+    assert [m for m, *_ in manage.calls] == ["POST", "DELETE"]  # no second channel made
+    assert lines[0]["taken"] == 1
+    assert lines[-1] == {"failures": [live_activity.PROBE_ACTIVE_REFUSED]}
+
+
+def test_a_card_going_live_between_probe_steps_stops_the_next_step(world):
+    class StartsOnDelete(Manage):
+        def __call__(self, method, host, path, headers, body, timeout):
+            answer = super().__call__(method, host, path, headers, body, timeout)
+            if method == "DELETE":
+                _started(world, POSITION)
+            return answer
+
+    manage, wire = StartsOnDelete(), Wire()
+    ok, lines = _probe(world, manage, wire=wire)
+    assert not ok
+    assert [m for m, *_ in manage.calls] == ["POST", "DELETE"]  # no second channel made
+    assert len(_broadcasts(wire.calls)) == 2  # the first step's pushes only
+    assert lines == [{"environment": "development", "priority": live_activity.PROBE_PRIORITIES[0],
+                      "interval_seconds": 10, "pushes": 2, "taken": 2, "throttled": 0,
+                      "first_throttled": None, "other": []},
+                     {"failures": [live_activity.PROBE_ACTIVE_REFUSED]}]
+
+
+def test_a_stop_signal_takes_the_probes_cleanup_path(monkeypatch):
+    import os
+    import signal
+
+    from tickr.runtime import __main__ as main
+    before = signal.getsignal(signal.SIGTERM)
+
+    def probe(cfg, client, clock, wait, out):
+        os.kill(os.getpid(), signal.SIGTERM)
+        raise AssertionError("the stop signal did not raise")
+
+    monkeypatch.setattr(live_activity, "probe_channels", probe)
+    assert main._live_activity_channel_probe(BOT) == int(main.ExitCode.FAILED)
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_a_negative_or_empty_probe_setting_is_refused(tmp_path):
+    for old, new, cause in (
+            (r"(?m)^probe_intervals_seconds = .*$", "probe_intervals_seconds = []",
+             "probe_intervals_seconds must list"),
+            (r"(?m)^probe_intervals_seconds = .*$", "probe_intervals_seconds = [10, 0]",
+             "probe_intervals_seconds must list"),
+            (r"(?m)^probe_pushes = \d+$", "probe_pushes = 0", "probe_pushes must be above 0")):
+        text = re.sub(old, new, BOT.read_text("utf-8"), count=1)
+        with pytest.raises(config_module.ConfigError, match=cause):
+            config_module.load(_copy(tmp_path, text))
+
+
+def test_the_probe_command_tells_the_feed_of_an_expired_sign_in(monkeypatch):
+    from tickr.runtime import __main__ as main
+    from tickr.runtime import alerts
+    seen = {}
+    monkeypatch.setattr(live_activity, "probe_channels",
+                        lambda cfg, client, *rest: seen.setdefault("client", client) is None)
+    main._live_activity_channel_probe(BOT)
+    assert seen["client"]._ended is not alerts._ignore_ended
