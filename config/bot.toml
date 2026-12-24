@@ -766,9 +766,10 @@ device_sign_out_window_seconds = 600
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
 # then (a token that expires and refreshes); read by the api server (POST /session, /session/refresh).
 remote_access_token_seconds = 900
-# How long a refresh token lives from its issue, seconds: 30 days, so a device used at least once a month stays signed
-# in and one left unused for longer signs in again; each refresh issues a new one and retires the old; read by the api
-# server (POST /session, /session/refresh).
+# How long a refresh token lives from the sign-in or the last refresh, seconds: 30 days, so a device used at least once
+# a month stays signed in and one left unused for longer signs in again; a refresh replaces the token and retires the
+# old, while a sign-in bound to its device's key (bound_sessions_enabled) keeps its token and only the end moves; read
+# by the api server (POST /session, /session/refresh).
 remote_refresh_token_seconds = 2592000
 # How long one sign-in lasts at most, however often it refreshes, seconds: 90 days, so every device proves the owner's
 # passkey or second factor at tickr.bot again at least once a quarter; read by the api server (POST /session).
@@ -778,7 +779,7 @@ remote_session_max_seconds = 7776000
 # off ignores the header and every refresh replaces the token. Sign-ins already bound stay bound either way. A bot
 # version without this key cannot read a device list that holds one, so turn it on only once the version to roll back
 # to has it too; read by the api server at start.
-bound_sessions_enabled = false
+bound_sessions_enabled = true
 # The remote port's public origin, scheme and host exactly as the apps call it: a proof signs this and the route, so
 # one made for another server is refused; read by the api server (POST /session, /session/refresh).
 bound_session_origin = "https://api.tickr.bot"
