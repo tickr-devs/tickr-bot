@@ -263,7 +263,10 @@ def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityC
     if event is Event.START:
         aps["attributes-type"] = attributes_type
         aps["attributes"] = {}
-        aps["alert"] = {"title": live.start_alert_title, "body": live.start_alert_body}
+        # Localized by the app (its String Catalog keys are these English texts, so an app
+        # without the key shows the English text itself).
+        aps["alert"] = {"title": {"loc-key": live.start_alert_title},
+                        "body": {"loc-key": live.start_alert_body}}
         if channel is not None:
             aps["input-push-channel"] = channel
     if event is not Event.END and live.keepalive_seconds > 0:

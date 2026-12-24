@@ -171,6 +171,9 @@ The bot, its safety and its server:
   before a login (`auth_failed`) keep the `market-feed-down` fence set, so its alert goes once; a
   connection refused after a login (`max_connections`) is up while logged in, so the fence clears
   and sets again each cycle, at the growing pause).
+- **A13** The Live Activity's start alert in EN and ES. Status: done (#386, tickr-ios#493): it and the off-server
+  alarm push are sent as String Catalog keys the phone translates; the per-kind `ApnsNotifier` alerts stay
+  English. Its check on a real iPhone is O8.
 - **T26** The API `DecisionCache` keeps every decision record of the day in memory (200k to 230k a
   day), so API memory grows all day. Fix: keep only the fields the active routes read, plus
   per-symbol file offsets for `/decisions?symbol`; `/observers` lists every observer decision and
@@ -294,7 +297,7 @@ Items from earlier versions of this file that are built:
   repository side is ready. Status: waiting on the owner.
 - **O8** Live checks on the owner's devices: the Mac app's chart pinch zoom and first-open build-up
   (A10), the iPhone after the reinstall, an Instruments trace of the iPhone day-swipe hitch, and a sign-in on
-  an iPhone, an iPad and a Mac whose step-up key Apple confirms (M8).
+  an iPhone, an iPad and a Mac whose step-up key Apple confirms (M8), and the Live Activity's translated start alert (A13).
   Status: waiting on the owner.
 
 ## v2 (next): the model trades the Sandbox alone
@@ -338,13 +341,8 @@ All sessions:
 - **R27** The model in the pre- and post-market. Status: decided, after R26; it needs a version evaluated in those
   sessions (its manifest names them, T13).
 
-Unattended days:
-- **A13** The alert that starts the Live Activity in EN and ES: its title is the product name, which needs no
-  translation, but its body (`[live_activity] start_alert_body`) is one English line for every
-  phone. Status: proposed.
-
 Exit: R33 (R43), R26, R28 and R27 merged and released, and the model trading Sandbox days unattended.
-R14 and A13 do not hold the version.
+R14 does not hold the version.
 
 ## v3: Settings from the apps
 

@@ -102,8 +102,10 @@ def test_no_live_activity_lists_the_alert_push_to_every_app_and_the_telegram_tex
         assert (push["host"], push["push_type"], push["priority"]) == (host, "alert", "10")
         assert push["expires_at"] is None  # registered without an end of sign-in
         aps = body(push)["aps"]
-        assert aps["alert"] == {"title": cfg.offsite_alarm.push_title,
-                                "body": cfg.offsite_alarm.push_body}
+        title, text = cfg.offsite_alarm.push_title, cfg.offsite_alarm.push_body
+        # The apps translate it: the English texts are also their String Catalog keys.
+        assert aps["alert"] == {"title": title, "body": text, "title-loc-key": title,
+                                "loc-key": text}
         assert aps["interruption-level"] == "time-sensitive"
     assert {p["topic"] for p in pushes} == {"bot.tickr.ios", "bot.tickr.mac"}
     assert journal == []
@@ -218,6 +220,14 @@ def test_every_text_must_be_named():
             config_module.check_offsite_alarm(replace(base.offsite_alarm, **{field: " "}))
     with pytest.raises(ConfigError, match="refresh_seconds"):
         config_module.check_offsite_alarm(replace(base.offsite_alarm, refresh_seconds=0))
+
+
+def test_a_push_text_sent_as_a_catalog_key_holds_no_format_sign():
+    base = config_module.load(BOT)
+    for field in ("push_title", "push_body"):
+        with pytest.raises(ConfigError, match="must not hold %"):
+            config_module.check_offsite_alarm(replace(base.offsite_alarm,
+                                                      **{field: "Down 5% today"}))
 
 
 
