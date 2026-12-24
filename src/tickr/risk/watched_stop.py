@@ -8,6 +8,10 @@ owns the state between checks. The book it supplies is the stream's current NBBO
 only while the symbol's subscription is acknowledged and the stream is up and caught up
 (`runtime.extended_watch`), and Massive sends a quote only when the NBBO changes, so an old
 provider time is an unchanged book, not a dead one. A dropped or lagging stream serves no book.
+
+A gap between two checks (a hung broker call, a slow pass) says nothing about the price, so it
+is no verdict by itself: the first check after it judges the book and the prints it is given
+like any other, and the time nobody looked is not counted as time without a book.
 """
 
 from __future__ import annotations
@@ -93,7 +97,9 @@ class WatchState:
     book in between neither counts nor clears them), and prints at or under the stop, each
     distinct print time once (`last_counted_trade`, the newest counted). `after_outage`: the
     first check after the process started with this trade open; nothing was watched meanwhile,
-    so that check holds only on a usable book above the stop and is BLIND otherwise."""
+    so that check holds only on a usable book above the stop and is BLIND otherwise. `resumed`:
+    the check that ended the last watch gap that began on a safe check; the blind clock runs
+    from it when it is later than the last safe check."""
 
     started: float
     last_check: float | None = None
@@ -104,6 +110,7 @@ class WatchState:
     breach_checks: int = 0
     last_counted_trade: datetime | None = None
     after_outage: bool = False
+    resumed: float | None = None
 
 
 @dataclass(frozen=True)
@@ -146,16 +153,23 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
     the last check) count once per distinct time at or under the stop not counted yet, whatever
     the book (above the stop, or not usable: a book that stopped moving while the symbol trades
     lower), so prints at two different times under the stop are two counts even when one pass
-    brings both, and one print is never counted twice. BLIND: a watch gap, or no usable book
+    brings both, and one print is never counted twice. BLIND: no usable book
     above the stop for `blind_seconds` without a confirmed breach (a book that flaps between
     broken and under the stop ends here), or the first check after a start without a usable
     book above the stop. Otherwise HOLD. `newest_print`: the symbol's newest known print; while
     it is at or under the stop the count is kept (only a newer print above the stop, with a
     usable book above it, resets it): a pass with nothing new is no evidence of recovery.
     `stream_down`: the stream itself is down, so the blind limit is `stream_down_blind_seconds`
-    (time for one reconnect) instead of `blind_seconds`."""
+    (time for one reconnect) instead of `blind_seconds`. After a gap of more than
+    `max_gap_seconds` since a safe check the blind clock starts at this check: nobody looked
+    meanwhile, so nothing says when the book was lost. When the check before the gap was not
+    safe either, the gap counts in full, so slow passes never put off a real loss of quotes
+    by more than the first of them."""
     gap = None if state.last_check is None else mono - state.last_check
     outage = state.after_outage
+    if (gap is not None and gap > lim.max_gap_seconds
+            and state.last_safe == state.last_check):
+        state = replace(state, resumed=mono)
     state = replace(state, last_check=mono, after_outage=False)
     refusal = book_refusal(quote, now, lim)
     if refusal is None:
@@ -165,9 +179,6 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
     if outage and (refusal is not None or quote is None or quote.bid <= stop_price):
         cause = refusal or f"bid {quote.bid if quote else None} <= stop {stop_price}"
         return WatchResult(Watch.BLIND, f"first check after a start: {cause}", state)
-    if gap is not None and gap > lim.max_gap_seconds:
-        return WatchResult(Watch.BLIND, f"watch gap {gap:.1f} s > {lim.max_gap_seconds} s",
-                           state)
     under_times = sorted({at for price, at in prints if price <= stop_price
                           and (state.last_counted_trade is None
                                or at > state.last_counted_trade)})
@@ -210,7 +221,10 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
             cause = f"{refusal}; {cause}"
     else:
         cause = str(refusal)
-    since = mono - (state.started if state.last_safe is None else state.last_safe)
+    lost_from = state.started if state.last_safe is None else state.last_safe
+    if state.resumed is not None:
+        lost_from = max(lost_from, state.resumed)
+    since = mono - lost_from
     if since > (lim.stream_down_blind_seconds if stream_down else lim.blind_seconds):
         return WatchResult(Watch.BLIND, f"no usable book above the stop for {since:.1f} s: "
                            f"{cause}", state)

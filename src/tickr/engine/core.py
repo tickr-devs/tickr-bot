@@ -54,6 +54,9 @@ MINUTE_SECONDS = 60  # unit factor: seconds in a minute
 # A bot-watched stop's BREACH or BLIND verdict (`Engine._watch_stop`), journaled with the exit
 # request it causes, in one transaction: once per trade.
 WATCH_VERDICT = "watched-stop-verdict"
+# One row per check of a bot-watched stop that came more than `[session]
+# extended_watch_max_gap_seconds` after the one before it: {seconds}. No verdict by itself.
+WATCH_GAP = "watched-stop-gap"
 # One row per raise of a bot-watched stop (risk.watched_stop.trailed_stop): from, to, the bid
 # and the risk distance it trails by (the first row's distance is kept for the trade).
 STOP_TRAILED = "watched-stop-trailed"
@@ -186,8 +189,8 @@ class Fence(StrEnum):
     # listed` from a listed open-orders row, cleared by an agreeing listed row. A Detail read
     # showing the order ended clears both.
     ORDER_CONFLICT = "order-conflict"
-    # An extended-hours trade's bot-watched stop went blind (no usable book above the stop, a
-    # watch gap, or the first check after a start): Webull holds no stop for it, so its exit
+    # An extended-hours trade's bot-watched stop went blind (no usable book above the stop,
+    # or the first check after a start): Webull holds no stop for it, so its exit
     # was asked and no new entry goes out until it is closed (the fence clears then).
     WATCH_BLIND = "watch-blind"
     # The Massive market stream (runtime.massive_feed) has no live connection: no book or trade
@@ -1968,6 +1971,41 @@ class Engine:
 
     def step(self) -> None:
         """One pass: read positions, observe orders within budget, advance every trade."""
+        self._note_market_feed()
+        self._positions = None
+        try:
+            positions = self.broker.positions()
+        except BrokerError as exc:
+            self.broker_view = None  # the latest read failed: what the broker holds is unknown
+            self._set_fence(Fence.BROKER_READ, "", f"positions read failed: {type(exc).__name__}")
+            self._step_blind()
+            return
+        self._positions = positions
+        self._clear_fence(Fence.BROKER_READ)
+        held = {p.symbol: p.quantity for p in positions if p.quantity != 0}
+
+        self._observe(held)
+        self._refresh_watch()
+
+        open_symbols = set()
+        for trade in self.trades():
+            open_symbols.add(trade.symbol)
+            self._advance(trade, held.get(trade.symbol, ZERO))
+
+        for symbol in held:
+            if symbol not in open_symbols:
+                self._set_fence(Fence.FOREIGN_POSITION, symbol,
+                                "position not opened by this bot")
+        for name in self.fences():
+            fence, _, symbol = name.partition(":")
+            if fence == Fence.FOREIGN_POSITION and (symbol not in held
+                                                    or symbol in open_symbols):
+                self._clear_fence(Fence.FOREIGN_POSITION, symbol)
+
+    def _refresh_watch(self) -> None:
+        """Take the watched symbols' books and prints for this pass, after its broker reads and
+        right before the trades are advanced: a read that hangs for its whole timeout must not
+        leave the watched stops, or an exit's price, with a book from before it."""
         trades = self.trades()
         to_regular = any(t.trading_window is not WindowKind.REGULAR for t in trades) and (
             self._window_open_now() is WindowKind.REGULAR)
@@ -1996,35 +2034,6 @@ class Engine:
                            {t.symbol: self._handed_since[t.trade_id] for t in trades
                             if t.trade_id in handing},
                            sorted({t.symbol for t in trades} - set(watched)))
-        self._note_market_feed()
-        self._positions = None
-        try:
-            positions = self.broker.positions()
-        except BrokerError as exc:
-            self.broker_view = None  # the latest read failed: what the broker holds is unknown
-            self._set_fence(Fence.BROKER_READ, "", f"positions read failed: {type(exc).__name__}")
-            self._step_blind()
-            return
-        self._positions = positions
-        self._clear_fence(Fence.BROKER_READ)
-        held = {p.symbol: p.quantity for p in positions if p.quantity != 0}
-
-        self._observe(held)
-
-        open_symbols = set()
-        for trade in self.trades():
-            open_symbols.add(trade.symbol)
-            self._advance(trade, held.get(trade.symbol, ZERO))
-
-        for symbol in held:
-            if symbol not in open_symbols:
-                self._set_fence(Fence.FOREIGN_POSITION, symbol,
-                                "position not opened by this bot")
-        for name in self.fences():
-            fence, _, symbol = name.partition(":")
-            if fence == Fence.FOREIGN_POSITION and (symbol not in held
-                                                    or symbol in open_symbols):
-                self._clear_fence(Fence.FOREIGN_POSITION, symbol)
 
     def _step_blind(self) -> None:
         """The positions read failed. Detail still says what filled and stops are sized on
@@ -2032,6 +2041,7 @@ class Engine:
         needs the held quantity happens: no order is declared absent, no trade is closed and
         no closing order is sent."""
         self._observe(None)
+        self._refresh_watch()
         for trade in self.trades():
             self._advance(trade, None)
 
@@ -2610,6 +2620,11 @@ class Engine:
             started=mono, after_outage=tid in self._open_at_start)
         self._open_at_start.discard(tid)  # only its first check here counts the outage
         lim = watched_stop.watch_limits(window or trade.trading_window, self.config)
+        gap = 0.0 if state.last_check is None else mono - state.last_check
+        if gap > lim.max_gap_seconds:
+            with self.store.transaction():
+                self.store.append(WATCH_GAP, {"seconds": round(gap, 3)}, key=tid,
+                                  run_id=self.run_id)
         seen = self.watch_quote(trade.symbol)
         now = datetime.fromtimestamp(self.clock(), UTC)
         result = watched_stop.watch(
