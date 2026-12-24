@@ -196,5 +196,6 @@
     "WXYZ"
   ],
   "result_net_usd": null,
+  "max_daily_loss_usd": "500",
   "api_version": 1
 }

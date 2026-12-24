@@ -14,6 +14,7 @@ from tickr.data.capture import CaptureWriter
 from tickr.observers.loader import read_values
 from tickr.observers.log import DecisionLog
 from tickr.research.records import Admission
+from tickr.store import Store
 from tickr.strategy.base import Verdict
 
 from .test_decisions import BAR, DAY, FAIL, PASS, _cfg, _get, _serve, _write
@@ -280,6 +281,32 @@ def test_movers_newest_first_with_watching_and_the_strategy_rules(api, cfg):
 def test_a_strategy_without_spike_has_no_rules_and_says_why():
     body = symbols.movers_document(DAY, symbols.DiscoveryFolded(), None, ())
     assert body.rules is None and body.rules_cause == symbols.NO_RULES
+
+
+def test_a_past_day_keeps_the_thresholds_it_was_measured_with(api, cfg):
+    _discovery(cfg, _pass(0, movers=(_mover("ABCD", 0),)))
+    decision = replace(_watch("ABCD", 0, PASS, FAIL), settings_version="then")
+    _write(DecisionLog.from_config(cfg), decision)
+    api.clock.now += timedelta(days=1)
+    database = api.settings.history.database
+    database.parent.mkdir(parents=True, exist_ok=True)
+    Store.open(database, busy_timeout_seconds=1).close()
+    records = (decision,)
+    today = api.clock.now.date()
+    unknown = api._movers(DAY, today, records)
+    assert unknown.rules is None and unknown.rules_cause == symbols.RULES_NOT_RECORDED
+    assert [m.symbol for m in unknown.movers] == ["ABCD"]
+    store = Store.open(database, busy_timeout_seconds=1)
+    store.record_settings_version("then", '{"model":{"strategy":{"spike":{"lookback_bars":7,'
+                                  '"min_bar_dollar_volume_usd":250000,'
+                                  '"min_dollar_volume_ratio":4.5,"min_move_atr":2,'
+                                  '"min_volume_ratio":3}}},"platform":{}}')
+    store.close()
+    rules = api._movers(DAY, today, records).rules
+    assert rules is not None and rules.lookback_bars == 7
+    assert str(rules.min_dollar_volume_ratio) == "4.5"
+    # A day without a decision names no version, so no thresholds either.
+    assert api._movers(DAY, today, ()).rules_cause == symbols.RULES_NOT_RECORDED
 
 
 def test_rules_come_from_the_strategy_spike_section():

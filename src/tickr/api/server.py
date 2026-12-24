@@ -1286,9 +1286,17 @@ class ApiServer(ThreadingHTTPServer):
     def _movers(self, day: date, today: date,
                 records: tuple[DecisionRecord, ...]) -> contract.MoversV1:
         settings = self.settings
-        toml = read_values(settings.strategies_root, settings.shown.active_strategy)
-        return symbols.movers_document(day, self._discovery(day, today),
-                                       symbols.mover_rules(toml), records)
+        found = self._discovery(day, today)
+        if day == today:
+            toml = read_values(settings.strategies_root, settings.shown.active_strategy)
+            return symbols.movers_document(day, found, symbols.mover_rules(toml), records)
+        # A past day keeps the thresholds its last decision was made under, never today's.
+        version = max(records, key=lambda r: r.time).settings_version if records else None
+        recorded = None if version is None else self.history.settings_of(version)
+        if recorded is None:
+            return symbols.movers_document(day, found, None, records, symbols.RULES_NOT_RECORDED)
+        return symbols.movers_document(
+            day, found, symbols.mover_rules(recorded["model"].get("strategy", {})), records)
 
     def enqueue(self, kind: CommandKind, symbol: str | None = None, key: str | None = None,
                 mode: contract.StopMode | None = None, account: str | None = None,

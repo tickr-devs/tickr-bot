@@ -608,6 +608,25 @@ def test_a_day_has_events_whenever_the_journal_has_rows_of_it(paths):
     assert history.days(LATER).days[0].parts == (P.LIVE, P.BARS)
 
 
+def test_a_day_keeps_the_daily_loss_limit_it_traded_under(paths):
+    store = _store(paths)
+    run = _run(store)
+    for index, version in enumerate(("old", "new"), start=1):
+        _trade(store, run, version, OPEN + timedelta(minutes=index))
+        with store.transaction():
+            store.append("trade-opened", {"strategy": "a", "strategy_version": "1",
+                                          "settings_version": version}, key=version)
+    store.record_settings_version("old", '{"model":{},"platform":{"risk.max_daily_loss_usd":500}}')
+    history = History(paths)
+    # The latest trade's version was never recorded: no other limit stands in for it.
+    assert history.day(DAY, LATER).max_daily_loss_usd is None
+    store.record_settings_version("new",
+                                  '{"model":{},"platform":{"risk.max_daily_loss_usd":1200.5}}')
+    store.close()
+    assert history.day(DAY, LATER).max_daily_loss_usd == Decimal("1200.5")
+    assert history.day(PREVIOUS, LATER).max_daily_loss_usd is None  # no trade that day
+
+
 def test_no_database_and_no_capture_is_an_empty_history(paths):
     history = History(paths)
     assert history.days(DAY).days == ()

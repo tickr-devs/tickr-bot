@@ -1072,6 +1072,9 @@ Each `days-v1` entry has `parts`: what the bot has of that date, by the files an
 An app shows a part of a day only when the day lists it, so an older day with fewer records has
 fewer parts on screen and nothing in an app depends on the date. An empty list of a part that is
 there still means "none that day" (no trade, no signal); trades are always known and have no part.
+`/days/<date>` has `max_daily_loss_usd`, the daily loss limit its latest closed trade was opened under
+(each trade names its `strategy` and settings version): never today's, and null when no trade closed
+or that version was not recorded.
 
 | Part | Present when | Answers it is for |
 |---|---|---|
@@ -2599,7 +2602,9 @@ and an upward move both fired: the strategy's spike setup) and `watching` (its l
 of the active strategy that day is `WATCH`).
 
 `rules` are the thresholds of the active strategy's `[spike]` section as the API loaded them;
-`null` with `rules_cause` when the strategy defines none. An unreadable `[spike]` is
+`null` with `rules_cause` when the strategy defines none. A past day's are those of the settings
+version its last decision was made under, `null` with `rules_cause` when that was not recorded:
+never today's. An unreadable `[spike]` is
 `503 unavailable`.
 
 ### Commands

@@ -327,6 +327,20 @@ def trade_strategy(store: Store, trade_id: str) -> api.StrategyId | None:
     return api.StrategyId(name, version, settings_version)
 
 
+DAILY_LOSS_LIMIT = "risk.max_daily_loss_usd"  # its key in a settings version's platform part
+
+
+def recorded_settings(store: Store, settings_version: str) -> dict[str, Any] | None:
+    """The values kept with `settings_version` (tickr.settings_version: `platform` and `model`),
+    exact numbers included; None when that version is not recorded."""
+    rows = store.query("SELECT contents FROM settings_versions WHERE settings_version = ?",
+                       (settings_version,))
+    if not rows:
+        return None
+    contents: dict[str, Any] = json.loads(rows[0]["contents"], parse_float=Decimal)
+    return contents
+
+
 def entry_send(store: Store, trade_id: str) -> tuple[api.EntrySend, str | None]:
     """The trade's entry send as journaled, and why any field is null (None when none is).
     Raises MalformedJournal for a row it cannot read. Display only: never on the daily-loss
@@ -891,6 +905,26 @@ class History:
                 DecisionLog(self.paths.decisions).path(day)) is not None}
         return tuple(part for part in api.DayPart if has[part])
 
+    def settings_of(self, settings_version: str) -> dict[str, Any] | None:
+        """`recorded_settings` from the bot's database; None while there is none."""
+        store = self._open()
+        if store is None:
+            return None
+        try:
+            return recorded_settings(store, settings_version)
+        except sqlite3.Error as exc:
+            raise HistoryUnavailable(f"database unreadable ({type(exc).__name__})") from exc
+        finally:
+            store.close()
+
+    def _daily_loss_limit(self, of_day: Sequence[api.DayTrade]) -> Decimal | None:
+        """`DayV1.max_daily_loss_usd` of the day's closed trades, oldest close first."""
+        strategy = of_day[-1].strategy if of_day else None
+        version = None if strategy is None else strategy.settings_version
+        settings = None if version is None else self.settings_of(version)
+        limit = None if settings is None else settings["platform"].get(DAILY_LOSS_LIMIT)
+        return None if limit is None else Decimal(limit)
+
     def days(self, today: date) -> api.DaysV1:
         trades, runs = self._read_db()
         dates = runs | self._capture_days() | {ny_date_of(t.closed_at) for t in trades}
@@ -917,7 +951,8 @@ class History:
         symbols = self._symbols_on(day, today)
         return api.DayV1(environment=self.paths.environment, day=day, trades=tuple(of_day),
                          result_gross_usd=sum((t.result_gross_usd for t in of_day), ZERO),
-                         bar_symbols=symbols, result_net_usd=total_net(of_day))
+                         bar_symbols=symbols, result_net_usd=total_net(of_day),
+                         max_daily_loss_usd=self._daily_loss_limit(of_day))
 
     def bars(self, symbol: str, day: date, today: date) -> api.BarsV1:
         bars = self._bars_of(symbol, day, today)

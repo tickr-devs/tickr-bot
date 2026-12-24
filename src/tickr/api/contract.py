@@ -1477,6 +1477,10 @@ class DayV1:
     bar_symbols: tuple[str, ...]
     # Added after version 1 shipped (2026-11-16): as `DaySummary.result_net_usd`.
     result_net_usd: Decimal | None = _added_later(None)
+    # Added after version 1 shipped (2026-12-24): the daily loss limit the day's latest closed
+    # trade was opened under, never today's; null when none closed or its settings version was
+    # not recorded.
+    max_daily_loss_usd: Decimal | None = _added_later(None)
     api_version: int = _const(API_VERSION)
 
 
