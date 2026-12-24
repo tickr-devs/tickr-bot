@@ -402,6 +402,14 @@ def test_a_push_registration_survives_a_refresh_and_delete_still_finds_it(settin
     assert push_tokens(settings) == {}
 
 
+def test_an_account_id_may_not_take_the_sites_floor_prefix():
+    """The site's floors are kept under `web-<account>`: an account named so would share them."""
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    cfg = replace(cfg, api=replace(cfg.api, remote_signin_accounts=("1", "web-1")))
+    with pytest.raises(ConfigError, match="may not begin with 'web-'"):
+        settings_from_config(cfg)
+
+
 def test_signing_out_drops_that_devices_push_tokens_only(settings, serve, alerts):
     server = serve(settings)
     token = doc(sign_in(server)[1])["access_token"]

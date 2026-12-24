@@ -199,8 +199,11 @@ account; they keep working until the first revoke, which ends all of them. A pai
 per account (key `web-<account>`): while they sign in through another issuer than the apps
 (`web_signin_issuer` against `remote_signin_issuer`), the two version counts are not comparable,
 so a revoke or a site sign-in at a higher version ends only the site's sessions and never refuses
-an app's grant that carries no version. A revoke reaches the apps' floor (and the unbound
-sign-ins) only while both sign in through one issuer, or while web sessions are off.
+an app's grant that carries no version, nor winds down the Live trading an app turned on. While
+both sign in through one issuer (or web sessions are off), the versions are one count again:
+every sign-in checks and raises both floors, and a revoke raises both, ends the unbound
+sign-ins and winds down Live turned on by an older sign-in. No `remote_signin_accounts` id may
+begin with `web-`.
 
 `POST /internal/revoke` on the third loopback port `[api] revoke_port` (0 keeps it closed; shipped
 8771, tickr-auth's `[revoke] url`; never behind a proxy) is tickr-auth's only route here. Bearer: the token whose SHA-256 is

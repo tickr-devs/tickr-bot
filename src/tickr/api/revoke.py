@@ -4,12 +4,16 @@ request, POST /internal/revoke, from tickr-auth only. It is never put behind a p
 tickr-auth sends {"event_id", "account", "security_version", "cause", "generation", "revision"}
 after a security change on the account (`parse_event`), with a bearer token whose SHA-256 is in
 `[api] revoke_token_hash_file` (the token is only in tickr-auth's secret). Under the pairing
-locks, the account's floor rises to the version and is written first (api/revocation.py), so
-every sign-in below it loses access and refresh at that moment. Then the device list drops them
-in one write, their open challenges are voided, their push tokens dropped, and push tokens left
-by any ended sign-in, or bound to an earlier holder of a name a new sign-in took, are swept. The
-answer is 204 only after all of that; if the push store could not be cleaned, it is 503 (the
-floor stands) and tickr-auth's retry of the same event repeats the sweep until it succeeds. The
+locks, the account's floors that hold tickr-auth's versions rise to the version and are written
+first (api/revocation.py; `revoked_keys` in api/server.py): the site's browser sessions' floor
+while they are on, and the apps' floor while the apps sign in through tickr-auth too
+(`apps_follow`). Every sign-in under a raised floor and below the version loses access and
+refresh at that moment; an app that signs in through another issuer, and the Live trading it
+turned on, are left alone (`apply`). Then the device list drops the ended sign-ins in one write,
+their open challenges are voided, their push tokens dropped, and push tokens left by any ended
+sign-in, or bound to an earlier holder of a name a new sign-in took, are swept. The answer is
+204 only after all of that; if the push store could not be cleaned, it is 503 (the floor
+stands) and tickr-auth's retry of the same event repeats the sweep until it succeeds. The
 operation is idempotent: a repeated or older event leaves the floor where it is and only
 finishes cleanup, so duplicate or out-of-order delivery never ends a later sign-in. Nothing
 secret is logged; the token is never echoed.
@@ -37,11 +41,12 @@ from tickr.api.server import (
     LOCAL_DEVICE,
     SIMULATOR_DEVICE,
     ApiServer,
-    ApiSettings,
     _pairing_lock,
     _write_private,
+    apps_follow,
     drop_push_tokens,
     load_devices,
+    revoked_keys,
 )
 from tickr.runtime.alerts import AlertKind
 from tickr.runtime.push_tokens import StoreError
@@ -217,32 +222,25 @@ class CleanupPending(Exception):
     remain; the same event applied again finishes the sweep. The text says why (no token)."""
 
 
-def apps_follow(settings: ApiSettings) -> bool:
-    """Whether a revoke ends the apps' sign-ins too. With the site's browser sessions on, the
-    revokes carry the versions of the site's issuer, so they reach the apps only when the apps
-    sign in through that same issuer; with them off, every revoke is the apps' (as before the
-    site had sessions of its own)."""
-    rules, web = settings.signin_rules, settings.web
-    return web is None or rules is None or rules.issuer == web.signin.issuer
-
-
 def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
-    """Raise `account`'s floor to `version` and end every sign-in below it (and every unbound
-    one); the names ended by this call. Repeating it only finishes what a crash left undone.
+    """Raise `account`'s floors that hold tickr-auth's versions (`revoked_keys`) to `version` and
+    end every sign-in below them; while the apps follow, also every unbound sign-in and the Live
+    trading an older app sign-in turned on. The names ended by this call. Repeating it only
+    finishes what a crash left undone.
     CleanupPending when the push store could not be swept: the revoke is in force, its
     acknowledgement waits for a repeat that sweeps."""
     settings = api.settings
     with api.pair_lock, _pairing_lock(settings):
         floors = revocation.load(settings.revocation_path)
         new = floors
-        if settings.web is not None:  # the site's browser sessions follow every revoke
-            new = revocation.raised(new, revocation.floor_key(account, True), version)
-        if apps_follow(settings):
-            new = revocation.raised(new, account, version, unbound=True)
+        follow = apps_follow(settings)
+        for key in revoked_keys(settings, account):
+            new = revocation.raised(new, key, version, unbound=follow)
         if new != floors:
             # The floor first: from this write on, every sign-in below it is refused.
             _write_private(settings.revocation_path, revocation.render(new))
-        left = api.end_live_below(account, version)
+        # Only app sign-ins turn Live trading on: a version of another issuer never ends it.
+        left = api.end_live_below(account, version) if follow else ""
         kept, ended = revocation.swept(load_devices(settings), new)
         if ended:
             _write_private(settings.devices_path, devices.render(kept))

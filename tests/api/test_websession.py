@@ -262,6 +262,24 @@ def test_the_sites_versions_never_lock_out_an_app_of_another_issuer(settings, se
         ACCOUNT: 0, revocation.floor_key(ACCOUNT, True): 5}
 
 
+def test_through_one_issuer_a_newer_version_on_either_side_ends_both(settings, serve,  # noqa: F811
+                                                                     provider):
+    """While the site and the apps sign in through one issuer, their versions are one sequence:
+    a site sign-in at a higher version ends the apps' older sign-ins and refuses their older
+    grants, and both floors rise together."""
+    server = serve(settings)
+    resp, payload = sign_in(server, grant(provider, sv=1))
+    assert resp.status == 200, payload
+    app_token = doc(payload)["access_token"]
+    resp, _ = web(server, "POST", websession.SESSION_ROUTE,
+                  body={"grant": grant(provider, sv=2, aud=WEB_AUDIENCE, client_id="tickr-web")})
+    assert resp.status == 200
+    assert remote(server, "GET", "/status", token=app_token)[0].status == 401
+    assert sign_in(server, grant(provider, sv=1), "Dana iPad")[0].status == 401
+    assert revocation.load(settings.revocation_path).accounts == {
+        ACCOUNT: 2, revocation.floor_key(ACCOUNT, True): 2}
+
+
 def test_idle_moves_only_with_owner_activity_and_never_past_the_end(settings, serve, provider):  # noqa: F811
     server = serve(settings)
     cookie, name, _ = opened(server, provider)
