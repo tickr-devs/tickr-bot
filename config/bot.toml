@@ -755,7 +755,7 @@ web_cors_max_age_seconds = 600
 # "/devices" is listed, and POST /account/onboarding/tour-seen (mark the account's tour seen) when "/account/onboarding"
 # is; read by the api server.
 web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/skipped", "/account/onboarding",
-                   "/broker"]
+                   "/broker", "/jobs", "/bars"]
 # Whether the site's page may enter, choose and remove a broker key (POST /broker/key on its live socket, handed to the
 # credentials worker; needs an environment with a credential_state_file); off answers 404; read by the api server.
 web_broker_keys_enabled = false

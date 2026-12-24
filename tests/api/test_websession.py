@@ -120,6 +120,22 @@ def test_the_page_watches_the_days_signals_not_taken(settings, serve, provider):
     assert pushed["status"] == 200 and pushed["body"]["signals"] == []
 
 
+def test_the_page_watches_the_days_hours_and_a_symbols_bars(settings, serve, provider):  # noqa: F811
+    """The site's pages draw the trading day from the bot's hours (GET /jobs) and each open
+    position's day from its minute bars (GET /bars), on the socket."""
+    on = replace(settings, web=replace(settings.web, read_routes=frozenset({"/jobs", "/bars"})))
+    server = serve(on)
+    cookie, _name, _raw = opened(server, provider)
+    with page(server, cookie) as ws:
+        frames(ws, "hello")
+        send(ws, type="watch", id="w1", watches=[
+            {"watch": "hours", "path": "/jobs", "have": None},
+            {"watch": "day", "path": "/bars?symbol=ABCD&date=2026-11-16", "have": None}])
+        pushed = {f["watch"]: f for f in frames(ws, "doc", 2)}
+    assert pushed["hours"]["status"] == 200 and "session" in pushed["hours"]["body"]
+    assert pushed["day"]["status"] == 200 and pushed["day"]["body"]["symbol"] == "ABCD"
+
+
 def test_the_page_reaches_nothing_else_and_its_cookie_is_no_bearer_token(settings, serve,
                                                                          provider):  # noqa: F811
     server = serve(settings)
