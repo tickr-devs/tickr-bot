@@ -115,7 +115,7 @@ def test_key_folders_that_cannot_be_mounted_apart_are_refused(cfg, change):
         _values(replace(cfg, broker_keys=replace(cfg.broker_keys, **change)))
 
 
-def test_no_container_of_the_bot_can_gain_rights():
+def test_no_container_compose_starts_can_gain_rights():
     shared = _block("x-tickr")
     assert "  cap_drop:\n    - ALL\n" in shared
     assert "  security_opt:\n    - no-new-privileges:true\n" in shared

@@ -92,7 +92,7 @@ The server has **no clone of the repo, no virtualenv and no GitHub credential**.
 Tickr runs comes from the release image; the few host files below are copied onto the server
 (by SSM from the owner's side) or written by the server's own bootstrap. Every Python step of the
 deploy (`render-systemd`, `require-flat`, `migrate-database`) runs inside the release image with `docker run --rm
---pull never`.
+--pull never`, without capabilities and with `no-new-privileges` like every service.
 
 Layout (`/srv/tickr/etc` is the bootstrap's folder, mode 700, owner `tickr:tickr`; the units
 run as `tickr` and read it). `deploy-server.sh` checks that folder and its `compose.yaml` and
@@ -132,7 +132,7 @@ install -m 644 -o tickr -g tickr /dev/stdin /srv/tickr/etc/bot.toml       # the 
 install -m 644 /dev/stdin /srv/tickr/etc/registry.env                     # once, if missing
 # deploy-server.sh from the image it deploys (no copy to keep in step):
 install -d -m 755 /srv/tickr/bin
-docker run --rm --pull never --network none --entrypoint cat \
+docker run --rm --pull never --cap-drop ALL --security-opt no-new-privileges --network none --entrypoint cat \
   "$(sed -n 's/^TICKR_IMAGE_REPOSITORY=//p' /srv/tickr/etc/registry.env):<commit>" \
   /app/ops/systemd/deploy-server.sh > /srv/tickr/bin/deploy-server.sh
 chmod 755 /srv/tickr/bin/deploy-server.sh
@@ -250,7 +250,7 @@ compose file named by `--compose` only. On the server it runs inside the release
 
 ```sh
 I=<registry>/tickr-bot:<commit>; out=$(mktemp -d); chown 1500:1500 "$out"
-docker run --rm --pull never --network none --entrypoint python \
+docker run --rm --pull never --cap-drop ALL --security-opt no-new-privileges --network none --entrypoint python \
   --mount type=bind,source=/srv/tickr/etc/bot.toml,target=/app/config/bot.toml,readonly \
   --mount type=bind,source=/srv/tickr/etc/compose.yaml,target=/srv/tickr/etc/compose.yaml,readonly \
   --mount type=bind,source="$out",target=/out \

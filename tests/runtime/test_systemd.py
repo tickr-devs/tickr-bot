@@ -957,7 +957,8 @@ def test_the_restart_unit_restarts_once_with_the_bots_grace_and_never_retries(
     assert steps == [
         "/bin/mv -fT /srv/tickr/data/control/restart-request "
         "/srv/tickr/data/control/restart-request.taken",
-        "/usr/bin/docker run --rm --pull never --network none --mount "
+        "/usr/bin/docker run --rm --pull never --cap-drop ALL "
+        "--security-opt no-new-privileges --network none --mount "
         "type=bind,source=/srv/tickr/data/control,target=/control,readonly --entrypoint python "
         f"{_values(cfg)['IMAGE']} -m tickr.runtime.restartrequest check-today "
         "/control/restart-request.taken",
@@ -1135,7 +1136,8 @@ def test_deploy_script_runs_every_python_step_in_the_release_image_and_never_pul
     # The fake docker fails every command that is not `run --pull never` of the release image:
     # the uid check, render-systemd and require-flat all ran in it; none may pull.
     runs = calls[1:-4] + calls[-2:-1]
-    assert len(runs) == 6 and all(c.startswith("run --rm --pull never ") for c in runs)
+    rights = "--cap-drop ALL --security-opt no-new-privileges"
+    assert len(runs) == 6 and all(c.startswith(f"run --rm --pull never {rights} ") for c in runs)
     # Last: the running-bot check, then (after the install) the removal of a stopped bot
     # container, the database migration, and the running-watchdog check; compose never pulls.
     assert calls[-4].startswith("compose ") and calls[-4].endswith(" ps --status running -q bot")
