@@ -179,7 +179,7 @@ def test_enrollment_stays_off_and_its_keys_are_checked(cfg):
     assert not cfg.sync.enrollment_enabled and cfg.sync.deployment == config.NO_DEPLOYMENT
     raw = config.tomllib.loads(config.Path(config.__file__).parents[3].joinpath(
         "config", "auth.toml").read_text("utf-8"))
-    for key, value, cause in (("enrollment_enabled", True, "operator record"),
+    for key, value, cause in (("enrollment_enabled", True, "needs a deployment id"),
                               ("enroll_socket_file", raw["sync"]["socket_file"], "not socket_file"),
                               ("enroll_socket_file", "a/b.sock", "plain file name"),
                               ("deployment", "D1" * 16, "deployment"),
@@ -187,6 +187,11 @@ def test_enrollment_stays_off_and_its_keys_are_checked(cfg):
         bad = {**raw, "sync": {**raw["sync"], key: value}}
         with pytest.raises(config.ConfigError, match=cause):
             config.parse(bad, cfg.root)
+    on = {**raw, "sync": {**raw["sync"], "enrollment_enabled": True, "deployment": "d1" * 16}}
+    assert config.parse(on, cfg.root).sync.enrollment_enabled
+    wrong = {**on, "sync": {**on["sync"], "deployment": "D1" * 16}}
+    with pytest.raises(config.ConfigError, match="deployment"):
+        config.parse(wrong, cfg.root)
 
 
 def test_a_late_request_is_answered_under_the_full_timeout(servers, monkeypatch):

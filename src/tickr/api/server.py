@@ -3952,8 +3952,8 @@ def _auth_sync(cfg: Config) -> authpoll.SyncSettings | None:
             and not authsync.GENERATION.fullmatch(api.auth_sync_deployment):
         raise ConfigError(f'[api] auth_sync_deployment must be "{authsocket.NO_DEPLOYMENT}" or '
                           "32 lowercase hex digits")
-    if api.auth_sync_recipient != authsocket.RECIPIENT:
-        raise ConfigError(f'[api] auth_sync_recipient must be "{authsocket.RECIPIENT}"')
+    if not authsocket.RECIPIENT_NAME.fullmatch(api.auth_sync_recipient):
+        raise ConfigError("[api] auth_sync_recipient: lowercase letters, 1 to 32")
     for key in ("auth_sync_uid", "auth_sync_timeout_seconds", "auth_sync_max_snapshot_bytes",
                 "auth_sync_poll_seconds"):
         if getattr(api, key) <= 0:

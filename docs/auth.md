@@ -314,9 +314,40 @@ before asking (`local_io_failed`) or tickr-auth refused before claiming (`bad_re
 `no_deployment`, `wrong_deployment`, `wrong_recipient`), and the command may run again once the
 cause is fixed. Otherwise the claim may be (or, naming it, is) spent, `already_enrolled` meaning
 an earlier request holds it: the command is never run again then, the claim is resolved through
-recovery. `checkpoint_not_durable` installed the checkpoint: check the file and sync its folder. `enrollment_enabled = true` is refused at start until the operator record
-that proves an instance was never enrolled (outside both backup sets) exists; until then
-`auth_sync_enabled` stays false.
+recovery. `checkpoint_not_durable` installed the checkpoint: check the file and sync its folder. `enrollment_enabled = true` needs a deployment id. It is on only for the
+deploy that binds the API (both containers on the one server, over the local socket) and off
+again in the next one.
+
+After a restore of either data disk from a snapshot, the operator ends every sign-in
+(`sign-out-everywhere` for each account) and the owner signs in again with his passkey, then
+checks the lists of passkeys and devices: a passkey or device removed after the snapshot is
+back until it is removed again. While `[api] auth_sync_enabled` is false nothing more is needed.
+With it on, the API's checkpoint and tickr-auth may then disagree; which disk went back decides
+the case:
+
+- tickr-auth's disk: the generation is the same and its revision is below the checkpoint's, so
+  each snapshot is `snapshot_older` and every account stays `snapshot_stale` (503). That holds
+  only until tickr-auth's revision reaches the checkpoint's: every authority write raises it,
+  the `sign-out-everywhere` step above too. At an equal revision with other content the
+  checkpoint is distrusted and every account is refused with `snapshot_conflict`; at a higher
+  one the snapshot applies again, and an account whose restored version is below the
+  checkpoint's is refused with `version_lower` while one whose version caught up is served.
+  Whichever of these shows, including snapshots applying again, bind again.
+- the API's disk, to a point after enrollment: its older checkpoint has the same generation and a
+  lower revision, so the next snapshot applies. Nothing to do.
+- the API's disk, to a point before enrollment: there is no checkpoint (`uninitialized`) while
+  tickr-auth still holds the claim (`already_enrolled`). Bind again.
+
+Binding again uses a new recipient name, because a claim is never reused: in one deploy, set the
+same new name in `[sync] recipient` and `[api] auth_sync_recipient` (lowercase letters, 1 to 32),
+turn `enrollment_enabled` on and remove the API's old checkpoint file (otherwise
+`auth-sync-enroll` refuses with `checkpoint_exists`). Before enrolling, compare each account's
+revocation floor on the API (`remote_revocation_file`) with its version in tickr-auth, and run
+`sign-out-everywhere` for an account until its version reaches the floor: tickr-auth commits the
+claim before it answers, so a `floor_ahead` refusal (an account's floor above the snapshot's
+version) comes after the claim is spent. Only then run `auth-sync-enroll`. If it still refuses
+with `floor_ahead`, or with any refusal that spends the claim, the next attempt needs another new
+recipient name in both configs. Turn enrollment off in the next deploy.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
