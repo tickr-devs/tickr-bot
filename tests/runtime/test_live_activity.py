@@ -1584,3 +1584,11 @@ def test_a_malformed_retired_list_makes_the_state_file_unreadable(world, retired
     path.write_text(json.dumps(state))
     world.publisher = world.new_publisher()
     assert {"state_file": "unreadable (ValueError)"} in world.journal
+
+
+def test_a_start_alert_text_sent_as_a_catalog_key_holds_no_format_sign():
+    base = config_module.load(BOT)
+    for field in ("start_alert_title", "start_alert_body"):
+        with pytest.raises(config_module.ConfigError, match="must not hold %"):
+            config_module.check_live_activity(replace(base.live_activity, **{field: "Up 5%"}),
+                                              base.alerts)

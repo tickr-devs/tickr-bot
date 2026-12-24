@@ -1801,8 +1801,10 @@ reading the file, since no publisher runs to update or end it. On
   on the update-token way, its cause on the start's journal line; a channel is named in the
   journal by `short_hash` only.
 - Payload: `aps {timestamp, event, content-state}`; on `start` also `attributes-type`
-  (`[live_activity] attributes_type`), `attributes` `{}` and `alert` `{title, body}`
-  (`start_alert_title`, `start_alert_body`: iOS starts an activity by push only with an alert that has both); on `start`
+  (`[live_activity] attributes_type`), `attributes` `{}` and `alert`
+  `{"title": {"loc-key": start_alert_title}, "body": {"loc-key": start_alert_body}}` (iOS starts an
+  activity by push only with an alert that has both; the keys are the English texts, which the
+  apps' String Catalogs translate, and hold no `%`); on `start`
   and `update` also `stale-date` = now + `stale_after_seconds` while `keepalive_seconds` is above
   0 (iOS marks the activity stale at that time unless another push came; the app then shows the
   last content in grey, "No update since", since Apple delays and coalesces priority `5` pushes

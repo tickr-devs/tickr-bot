@@ -222,6 +222,14 @@ def test_every_text_must_be_named():
         config_module.check_offsite_alarm(replace(base.offsite_alarm, refresh_seconds=0))
 
 
+def test_a_push_text_sent_as_a_catalog_key_holds_no_format_sign():
+    base = config_module.load(BOT)
+    for field in ("push_title", "push_body"):
+        with pytest.raises(ConfigError, match="must not hold %"):
+            config_module.check_offsite_alarm(replace(base.offsite_alarm,
+                                                      **{field: "Down 5% today"}))
+
+
 
 def test_a_token_with_an_end_of_sign_in_carries_its_expires_at(cfg, store, environ):  # noqa: F811
     # A day after the APNs client's clock: not yet past, so still pushed to.
