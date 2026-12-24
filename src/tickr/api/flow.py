@@ -135,7 +135,9 @@ class _Lines:
     a cut never falls inside a value, where JSON writes a quote as `\\"`. What names the
     instrument and the list repeats all day, the receipt time for one read of a list: each
     distinct text goes through `_row` once. The fields are parsed when read (`_Fields`). A line
-    written any other way is decoded whole. Fields that are not texts are refused only in a row
+    written any other way is decoded whole, and so is one with a brace among its fields: two
+    records run together by a torn write, or a key between the fields and the instrument, always
+    leave one there. Fields that are not texts are refused only in a row
     whose fields are read, a symbol's latest: no other row's decide anything."""
 
     def __init__(self) -> None:
@@ -151,7 +153,8 @@ class _Lines:
         listed, cut_rank, rest = rest.partition(_CUT_RANK)
         rank, cut_time, rest = rest.partition(_CUT_TIME)
         at, cut_type, tail = rest.partition(_CUT_TYPE)
-        if not (cut_fields and cut_id and cut_rank and cut_time and cut_type):
+        if (not (cut_fields and cut_id and cut_rank and cut_time and cut_type)
+                or "{" in fields or "}" in fields):
             return _row(json.loads(text), self._receipt_time)
         same = self._rows(head, listed, tail)
         return self._time(at), ScreenerRow(

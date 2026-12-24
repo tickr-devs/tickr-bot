@@ -755,13 +755,15 @@ def test_a_captured_line_reads_the_same_cut_as_decoded_whole():
     records = [base, {**base, "rank": 12, "receipt_time": (BAR + timedelta(minutes=1)).isoformat()},
                {**base, "security_type": None, "exchange_code": "NSQ"},
                {**base, "session": ScreenerSession.PRE.value},
-               {**base, "fields": {}}, {**base, "fields": {"name": odd, "price": "1.5"}},
+               {**base, "fields": {}}, {**base, "fields": {"name": 'a "b", c'}},
+               {**base, "fields": {"name": odd, "price": "1.5"}},
                {**base, "symbol": odd, "currency": odd, "security_type": odd}]
     lines = flow._Lines()
     for record in records:
         written = json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n"
         cut = lines.row(written)
-        assert isinstance(cut[1].fields, flow._Fields)
+        braces = record["fields"].get("name") == odd
+        assert type(cut[1].fields) is (dict if braces else flow._Fields)
         whole = lines.row(json.dumps(record, sort_keys=True) + "\n")
         assert type(whole[1].fields) is dict
         assert cut == whole
@@ -785,6 +787,33 @@ def test_a_wrong_field_of_a_written_line_is_refused(tmp_path, change, cause):
     path.write_text("".join(json.dumps(r, separators=(",", ":"), sort_keys=True) + "\n"
                             for r in (record, {**record, **change})), "utf-8")
     with pytest.raises(CaptureError, match=cause):
+        flow.ScreenerChips(settings, 2).chips(path, open_tail=False)
+
+
+@pytest.mark.parametrize("damaged", ["torn in its fields", "torn in its identity", "extra key"])
+def test_a_damaged_line_is_refused_with_its_number_though_a_later_row_follows(tmp_path, damaged):
+    """The writer appends after a torn last line, so two records can share one line: never a row
+    with one record's exchange and the other's symbol."""
+    from tickr.api import flow
+    from tickr.config import load
+    from tickr.data.discovery import DiscoverySettings
+
+    settings = DiscoverySettings.from_config(load(Path(__file__).resolve().parents[2] / "config"
+                                                  / "bot.toml"))
+
+    def line(symbol):
+        return json.dumps(screener_record(_row(ScreenerKind.GAINERS, 1, symbol), "massive", BAR),
+                          separators=(",", ":"), sort_keys=True) + "\n"
+
+    whole = line("ABCD")
+    fields = whole.index('"fields":{') + len('"fields":{"p')
+    bad = {"torn in its fields": line("EFGH")[:fields] + whole,
+           "torn in its identity": line("EFGH")[:whole.index('"rank"')] + whole,
+           "extra key": whole.replace('},"instrument_id"', '},"extra":{"a":"b"},"instrument_id"'),
+           }[damaged]
+    path = tmp_path / "screener.jsonl"
+    path.write_text(line("EFGH") + bad + whole, "utf-8")
+    with pytest.raises(CaptureError, match="line 2"):
         flow.ScreenerChips(settings, 2).chips(path, open_tail=False)
 
 
