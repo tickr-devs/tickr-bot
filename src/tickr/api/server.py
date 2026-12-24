@@ -2681,12 +2681,13 @@ class Handler(BaseHTTPRequestHandler):
         (`Session.family`); or None once refused. `proof` names the key to bind the sign-in to."""
         settings = self.server.settings
         rules = settings.signin_rules if web is None else web.signin
-        if rules is None or settings.signin_key is None:
+        key = settings.signin_key if web is None else web.key
+        if rules is None or key is None:
             self._error("unauthorized", "sign-in is off: [api] remote_signin_accounts is empty")
             return None
         now = self.server.clock()
         try:
-            checked = signin.check(grant, settings.signin_key, rules, now)
+            checked = signin.check(grant, key, rules, now)
         except signin.SignInRefused as exc:
             self._error("unauthorized", exc.cause)
             return None
@@ -4004,10 +4005,20 @@ def _web(cfg: Config, app: signin.Rules | None) -> websession.WebRules | None:
     reachable = frozenset(WEB_READABLE)
     if not set(api.web_read_routes) <= reachable:
         raise ConfigError(f"[api] web_read_routes may name only {sorted(reachable)}")
+    if not api.web_signin_issuer:
+        raise ConfigError("[api] web_signin_issuer must name the site grants' issuer")
+    try:
+        # Pinned in the checkout like remote_signin_key_file, never fetched.
+        key_path = running_code.CODE_ROOT / api.web_signin_key_file
+        key = signin.load_key(key_path.read_text("ascii"))
+    except (OSError, UnicodeDecodeError, signin.KeyFileError) as exc:
+        raise ConfigError(f"[api] web_signin_key_file is unusable ({safe_cause(exc)})") from exc
     return websession.WebRules(
         origin=api.web_origin,
-        signin=replace(app, audience=api.web_signin_audience,
-                       clients=frozenset(api.web_signin_clients)),
+        signin=replace(app, issuer=api.web_signin_issuer, audience=api.web_signin_audience,
+                       clients=frozenset(api.web_signin_clients),
+                       require_version=api.web_signin_require_version),
+        key=key,
         cookie_name=api.web_cookie_name, idle_seconds=api.web_idle_seconds,
         absolute_seconds=api.web_absolute_seconds,
         activity_write_seconds=api.web_activity_write_seconds,

@@ -319,6 +319,9 @@ class ApiConfig:
     web_origin: str
     web_signin_audience: str
     web_signin_clients: tuple[str, ...]
+    web_signin_issuer: str
+    web_signin_key_file: str
+    web_signin_require_version: bool
     web_cookie_name: str
     web_idle_seconds: int
     web_absolute_seconds: int

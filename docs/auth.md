@@ -317,7 +317,8 @@ writes one like the grant key. New values are sealed with the newest; to rotate,
 version, run `reseal`, then drop the old entry. The grant signing key: base64 PKCS#8 DER in the variable named by
 `[grant] key_variable`, read once at start, never logged. `new-grant-key --out <file>` writes a
 new one to a 0600 file (never the terminal); `public-key` prints its public half for the bot's
-`[api] remote_signin_key_file`.
+`[api] web_signin_key_file` (the site's grants) and, once the apps sign in here,
+`remote_signin_key_file`.
 
 ## Commands
 

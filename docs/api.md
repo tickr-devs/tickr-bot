@@ -262,8 +262,12 @@ and set it there while `/account/onboarding` is in `[api] web_read_routes`.
 Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
 web_session_enabled` is false). The site signs in at tickr-auth with a web client and redeems the
 grant, whose audience is `[api] web_signin_audience` (POST /session refuses it, and this route
-refuses an app's), at `POST /web/session {"grant"}`: spent once and floors first like POST
-/session, it adds a device `web-<8 hex>` bound to the account, client and security version, and
+refuses an app's), at `POST /web/session {"grant"}`. The grant is checked against the site's own
+issuer and pinned key (`web_signin_issuer`, `web_signin_key_file`, apart from the apps'
+`remote_signin_*`), and its security version is required when `web_signin_require_version` is
+true; the API refuses to start with an empty issuer or an unusable key file while web sessions are
+on. The broker key process checks the site's broker grants against the same issuer. The grant
+is spent once and floors first like POST /session; the route adds a device `web-<8 hex>` bound to the account, client and security version, and
 answers `200 {"device", "idle_seconds", "expires_in"}` with a `__Host-` cookie (Secure, HttpOnly,
 SameSite=Strict, Path=/) holding the session secret; the device list keeps only its SHA-256. The
 value is never rotated within a session and the session ends `web_absolute_seconds` after sign-in
