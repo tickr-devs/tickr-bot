@@ -45,7 +45,7 @@ later version by priority.
 | **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done |
 | **v2** (next) | The model trades the Sandbox alone, in every session | R33 (R43), R26, R28 and R27 merged and released |
 | **v3** | The owner sets the bot up from the apps | S6 merged in both apps; R30 turned on if R29 passes |
-| **v4** | Real money at small size | R23 passed, M2 and M4 to M6 done, T11 and X2 turned on; enabling Production stays an owner decision |
+| **v4** | Real money | R23 passed, M2 and M4 to M6 done; enabling Production, and the limits in force (T11, X2), are the owner's |
 | **v5** | The product: one cloud bot per user, accounts on tickr.bot | W1 agreed with the owner, W3-W7, W15-W17 and the kept P items built |
 | **v6** | Selling it: legal and business | only if the owner still wants it after v5; O3 (Webull's answer) gates it |
 
@@ -371,11 +371,13 @@ whose history is the change history. Order: design first, then macOS, then iOS.
 
 Exit: S6 merged and shown in both apps; nothing the owner sets needs an edit of a file.
 
-## v4: Real money at small size
+## v4: Real money
 
-Goal: the bot is ready to trade the real Webull account at small size. Enabling Production stays an
+Goal: the bot is ready to trade the real Webull account. Enabling Production stays an
 owner decision plus the authorization file (rule 5), never a code change. M1 (the readiness view)
-and the switch in the apps (M7, M8) are built in v1.
+and the switch in the apps (M7, M8) are built in v1. The one gate for a model version is R23. No staged rule
+(days in the Sandbox, a small size first, then full size) stands before real money: the owner turns live trading on
+in the app, for the limits set there.
 
 - **R23** Step 0 gate (needs R33 first), applied before real money (v4), not before the Sandbox start:
   plus after costs on the sealed period, plus in 2 of 3 months, plus without the best 1% of trades,
@@ -396,7 +398,7 @@ and the switch in the apps (M7, M8) are built in v1.
 - **M6** Before Production: site alerts (about 1.20 USD a month), CloudTrail
   (cents) and GuardDuty (about 3 USD a month) are switched on, each with the owner's yes on its sum;
   probe H2d (one open-orders page holds 4N + 6 orders) is repeated on Production. Status: decided.
-Exit: R23 passed, M2 and M4 to M6 done, and T11 and X2 turned on with the owner's numbers. Which model version goes live, and when, is the owner's decision.
+Exit: R23 passed, M2 and M4 to M6 done. Which model version goes live, when, and with which limits (T11, X2) is the owner's decision.
 
 ## Model research track (beside every version)
 
@@ -408,11 +410,10 @@ The plan of record (since 2026-12-23) is the money test, R44. The
 staged plan R15 to R20 (training spec https://claude.ai/artifact/RLasCBhBcU9JiwF6QZ8BkR) is frozen
 as written in November.
 
-- **R1** Promotion ladder of MODEL versions with written criteria: exam on sealed data (R20), then the
-  Sandbox, then the real account at small size, then full size. The model plan adds binding
-  promotion criteria for the exam, written before any exam result is read (proposed). Answers Q3 ("what counts as Sandbox
-  proved the model version"). Written in `docs/promotion.md` (rungs, evidence, who decides, report
-  format); numbers the owner has not set are listed there. Status: criteria written.
+- **R1** What a MODEL version shows before it is used: the exam on sealed data (R20), then the Sandbox, with one report
+  format. Written in `docs/promotion.md`. The staged climb to real money (a number of Sandbox days, a
+  small size, then full size) is dropped: the owner turns live trading on in the app. Binding
+  criteria for the exam are written before any exam result is read. Status: written; the exam's criteria are open.
 - **R44** Money test: a buy-only test on tick history, in dollars: intraday, stocks already
   rising, walk-forward by year, rules fixed in advance. Status: in progress: the test code is written
   and reviewed, no full run has started; it waits for a safe launcher and the owner's decision on scope and
@@ -554,8 +555,9 @@ Answered (recorded in `docs/decisions.md`):
 - **Q2** A halt, or a position that cannot close: keep the resting stop, alert, send no order into the
   halted book, close at the first chance once trading resumes, the next morning if forced
   (2026-11-16).
-- **Q3** What counts as "Sandbox proved the strategy": R1's promotion ladder, written in
-  `docs/promotion.md`.
+- **Q3** What counts as "Sandbox proved the strategy": no rule. No number of Sandbox days and no Sandbox
+  result opens or bars real money. The one gate is R23, passed before live trading is turned on; the owner
+  decides from the report (`docs/promotion.md`) and turns it on in the app.
 - **Q4** Captured quotes, bars and decisions are kept forever (archived as gzip, never deleted);
   low disk is caught by preflight's `[runtime] min_free_disk_mb` check (2026-11-16).
 - **Q5** A new listing without relative-volume history is refused with a typed cause (2026-11-16).
