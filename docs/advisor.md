@@ -15,6 +15,9 @@ export ANTHROPIC_API_KEY=...         # set in your shell; never in the repo
 python -m tickr.advisor --days 2026-11-16 2026-11-17 2026-11-18 2026-11-19 2026-11-20
 ```
 
+A day of the sealed exam window (`docs/research.md`: today every day from 2026-11-20) refuses the
+run, so live mode takes earlier days only until the exam is over.
+
 Options: `--notes <file>` (text the model also reads, sent as written, for example ideas
 already tested and rejected from docs/strategy-ledger.md; give only fitting-period results so no
 hold-out number reaches it), `--strategy-folder` (default: the active strategy from `bot.toml`), `--out`
@@ -46,6 +49,9 @@ never sent). Then judge the proposal on the hold-out it never saw:
 python -m tickr.backtest run ... --results out/backtest-v2 --values <run>/strategies/price-action-v1-v2/strategy.toml
 python -m tickr.advisor.judge --run <run folder> --results out/backtest-v2
 ```
+
+Both refuse results that touch the sealed exam window (`docs/research.md`), so the Lab's results
+cannot be used here.
 
 `judge` refuses a candidate on other data (the report's pool counts differ), another window
 or hold-out split, or equal to the base. Run base and candidate on the same fetch. It

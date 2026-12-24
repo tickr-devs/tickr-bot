@@ -26,7 +26,9 @@ gate_tail_percents = [1, 5, 10]
 ranges = [[2026-07-01, 2026-08-14]]
 # The sealed exam data (backlog R20): this date and every later one is sealed (R20 "every day from 2026-11-20"), exchange-time-zone date; read by research/sealed.py.
 every_day_from = 2026-11-20
-# Commands that read sealed data (market data, feature tables, labels, model scores, decision records with their outcomes, any P&L or return of a decision): every input of a sealed day is refused; command names; read by research/sealed.py for research/__main__.py, which refuses a command in neither list.
-sealed_commands = ["calibration", "decide", "diff", "gate", "observers", "outcomes", "sizing", "whatif"]
+# Commands that read sealed data (market data, feature tables, labels, model scores, decision records with their outcomes, any P&L or return of a decision): every input of a sealed day is refused; command names; read by research/sealed.py for research/__main__.py, replay/__main__.py and backtest/__main__.py (their names carry the tool), which refuse a command in no list.
+sealed_commands = ["calibration", "decide", "diff", "gate", "observers", "outcomes", "sizing", "whatif", "replay run", "backtest run", "backtest select"]
 # Platform execution reports: they may read the bot's OWN order, fill and timing records of sealed days, but never a market-data file of one (a sealed captured quote or bar is still refused); they print no per-decision or per-symbol return (P&L of a sealed day is withheld), no model score, nothing grouped by model output; their numbers are operational evidence only, never used to choose a model, label, threshold or feature; command names; read by research/sealed.py.
 execution_commands = ["fill-quality", "latency", "refusals", "slippage"]
+# Commands of the running system, on any day: downloads that store market data and choose the pool the Lab replays, reporting no result, and `backtest lab`, the replay the API starts for the app's Lab (hand-written strategies, shown to the operator only); their files are refused by date as an input of every sealed command; command names; read by research/sealed.py for backtest/__main__.py.
+live_commands = ["backtest fetch-universe", "backtest fetch-daily", "backtest fetch-minutes", "backtest fetch-all", "backtest nightly", "backtest lab"]

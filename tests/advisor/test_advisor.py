@@ -419,3 +419,11 @@ def test_client_checks_only_the_key_name():
     with pytest.raises(AdvisorError, match="must be ANTHROPIC_API_KEY"):
         AnthropicClient(replace(_settings(), api_key_variable="MY_KEY"),
                         environ={"MY_KEY": "x"}, sdk=FakeSdk(_message()))
+
+
+def test_a_sealed_day_is_refused_before_its_files_are_opened(tmp_path, capsys):
+    code = main(["--days", "2026-11-19", "2026-11-20", "--config",
+                 str(ROOT / "config" / "bot.toml"), "--out", str(tmp_path / "out")],
+                client_factory=lambda _: object())
+    assert code == 2 and not (tmp_path / "out").exists()
+    assert "advisor refused: sealed_window: --days" in capsys.readouterr().err

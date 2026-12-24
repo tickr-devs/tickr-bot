@@ -13,11 +13,13 @@ from decimal import Decimal as D
 import pytest
 from research_helpers import HERE, NY, bar_json, flat, record, series, write_jsonl
 
+from tickr.backtest import __main__ as backtest_cli
 from tickr.data.capture import CaptureWriter
+from tickr.replay import __main__ as replay_cli
 from tickr.replay.errors import MeasuredSlippageError
 from tickr.replay.measured import FORMAT as MEASURED_FORMAT
 from tickr.replay.measured import OPERATIONS_FORMAT, load_measured_slippage
-from tickr.research import sealed
+from tickr.research import report, sealed
 from tickr.research.__main__ import COMMANDS, _parser, main
 from tickr.research.errors import ResearchSettingsError
 from tickr.research.gate import TRADE_COLUMNS
@@ -129,7 +131,8 @@ def _capture(tmp_path, days):
     return paths
 
 
-def _database(tmp_path, days):
+def _database(tmp_path, days, opened=None):
+    """One stopped trade closed on each of `days`, opened that day or on `opened`."""
     path = tmp_path / "tickr.sqlite3"
     first = datetime.combine(days[0], time(11), NY)
     store = Store.open(path, busy_timeout_seconds=1, now=lambda: first)
@@ -137,12 +140,14 @@ def _database(tmp_path, days):
                           strategy_version="1", code_version="c")
     for n, day in enumerate(days):
         closed = datetime.combine(day, time(11), NY).astimezone(UTC).isoformat()
+        start = closed if opened is None else datetime.combine(
+            opened, time(11), NY).astimezone(UTC).isoformat()
         with store.transaction():
             store.execute(
                 "INSERT INTO trades(trade_id, run_id, symbol, state, entry_quantity, "
                 "entry_limit_price, stop_price, planned_loss_usd, opened_at, closed_at, "
                 "close_cause) VALUES (?, ?, 'ABC', 'closed', '10', '10.00', '9.80', '2.00', ?, "
-                "?, 'stopped-out')", (f"t{n}", run, closed, closed))
+                "?, 'stopped-out')", (f"t{n}", run, start, closed))
             for leg, side, limit, price in (("entry", "BUY", "10.00", "10.01"),
                                             ("stop", "SELL", None, "9.70")):
                 store.execute(
@@ -372,8 +377,15 @@ def test_every_command_is_in_exactly_one_list():
     window, _ = sealed.load()
     parser_commands = set(_parser()._subparsers._group_actions[0].choices)  # noqa: SLF001
     assert parser_commands == COMMANDS
-    assert window.sealed_commands | window.execution_commands == COMMANDS
-    assert not window.sealed_commands & window.execution_commands
+    steps = set(backtest_cli.build_parser()._subparsers._group_actions[0].choices)  # noqa: SLF001
+    assert backtest_cli.COMMANDS == {f"backtest {step}" for step in steps}
+    lists = (window.sealed_commands, window.execution_commands, window.live_commands)
+    assert frozenset().union(*lists) == COMMANDS | backtest_cli.COMMANDS | {replay_cli.COMMAND}
+    assert sum(map(len, lists)) == len(frozenset().union(*lists))
+    # Only downloads and the Lab may meet a sealed day outside the bot's own records.
+    assert window.live_commands == {"backtest fetch-universe", "backtest fetch-daily",
+                                    "backtest fetch-minutes", "backtest fetch-all",
+                                    "backtest nightly", "backtest lab"}
     assert window.execution_commands == {"fill-quality", "latency", "refusals", "slippage"}
     check_command("gate", COMMANDS)
     with pytest.raises(ResearchSettingsError, match="not in"):
@@ -382,6 +394,13 @@ def test_every_command_is_in_exactly_one_list():
         check_command("gate", COMMANDS - {"diff"})
     with pytest.raises(ResearchSettingsError, match="both lists"):
         window_from_mapping(_table(sealed_commands=["gate", "latency"]))
+    with pytest.raises(ResearchSettingsError, match="both lists"):
+        window_from_mapping(_table(live_commands=["gate"]))
+    check_command("backtest run", backtest_cli.COMMANDS)
+    with pytest.raises(ResearchSettingsError, match="not in"):
+        check_command("backtest score", backtest_cli.COMMANDS | {"backtest score"})
+    with pytest.raises(ResearchSettingsError, match="do not exist"):
+        check_command("backtest run", backtest_cli.COMMANDS - {"backtest lab"})
 
 
 def test_own_records_of_a_sealed_command_are_refused():
@@ -404,3 +423,110 @@ def test_gate_refuses_a_covered_day_in_the_window(tmp_path, capsys):
     argv = [*_gate_covered(tmp_path, [OPEN, date(2026, 7, 1)]), "--out", str(tmp_path / "o")]
     assert main(argv) == 2
     assert "sealed_window: --covered-days" in capsys.readouterr().err
+
+
+# Every contributing record: each time of a record, records that span days, cached summaries, and
+# the replay and backtest commands. All records here are made up.
+
+
+def test_a_quote_counts_on_both_its_times(tmp_path, capsys):
+    late = datetime(2026, 6, 30, 23, 59, 59, tzinfo=NY).astimezone(UTC)
+    early = late + timedelta(seconds=2)  # 2026-07-01, sealed
+    for n, (provider, receipt) in enumerate(((early, late), (late, early))):
+        path = write_jsonl(tmp_path / f"q{n}.jsonl", [{
+            "symbol": "ABC", "bid": "10.00", "ask": "10.02", "bid_size": "1", "ask_size": "1",
+            "provider_time": provider.isoformat(), "receipt_time": receipt.isoformat(),
+            "provider": "massive", "source": "stream"}])
+        assert main(["latency", "--quotes", str(path), *SETTINGS, *PLACES,
+                     "--out", str(tmp_path / "o")]) == 2
+        assert "sealed_window: --quotes" in capsys.readouterr().err
+
+
+def test_gate_refuses_a_trade_that_exits_in_the_window(tmp_path, capsys):
+    argv = _gate(tmp_path, [OPEN])
+    values = {"trade_id": "t", "symbol": "ABC", "session": "regular",
+              "entry_time": "2026-06-30T10:00:00-04:00", "exit_time": "2026-07-01T10:00:00-04:00",
+              "notional_usd": "1000", "return_units": "pct_of_notional", "result": "1", "fees": "0",
+              "slippage": "0", "spread": "0", "spread_in_result": "true",
+              "cost_provenance": "broker_fills", "cost_version": "v"}
+    with open(tmp_path / "trades.csv", "w", newline="") as handle:
+        writer = csv.DictWriter(handle, TRADE_COLUMNS)
+        writer.writeheader()
+        writer.writerow({c: values.get(c, "") for c in TRADE_COLUMNS})
+    assert main([*argv, "--out", str(tmp_path / "o")]) == 2
+    assert "sealed_window: --trades" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("opened", "closed"), [
+    (date(2026, 8, 14), date(2026, 8, 17)),  # opened in the window
+    (OPEN, date(2026, 8, 17)),  # open and closed outside it, held through it
+])
+def test_a_trade_held_through_a_sealed_day_is_withheld(tmp_path, opened, closed):
+    database = _database(tmp_path, [closed], opened=opened)
+    for command in ("slippage", "fill-quality"):
+        assert main([command, "--database", database, *SETTINGS, *PLACES,
+                     "--out", str(tmp_path / command)]) == 0
+    row = _csv(tmp_path / "slippage" / "slippage_trades.csv")[closed.isoformat()]
+    assert row["entry_price"] == row["realized_loss_usd"] == "" != row["slippage_usd"]
+    day = _csv(tmp_path / "slippage" / "slippage_days.csv")[closed.isoformat()]
+    assert day["realized_loss_usd"] == ""
+    summary = json.loads((tmp_path / "slippage" / "slippage_summary.json").read_text())
+    assert summary["days"] == [] and summary["measured_trades"] == 0
+    assert summary["sealed_days_excluded"] == [closed.isoformat()]
+    fill = _csv(tmp_path / "fill-quality" / "records" / "fill_quality_trades.csv")
+    assert fill[closed.isoformat()]["entry_fill"] == ""
+
+
+def test_an_unclassified_output_column_is_refused_only_on_a_sealed_day(tmp_path, monkeypatch,
+                                                                       capsys):
+    monkeypatch.setattr(report, "SLIPPAGE_SHOWN_COLUMNS",
+                        report.SLIPPAGE_SHOWN_COLUMNS - {"planned_loss_usd"})
+    for name, day, code in (("open", OPEN, 0), ("sealed", date(2026, 7, 1), 2)):
+        (tmp_path / name).mkdir()
+        out = tmp_path / name / "o"
+        assert main([*_slippage(tmp_path / name, [day]), "--out", str(out)]) == code
+        assert (out / "slippage_trades.csv").exists() is (code == 0)
+    assert "not classified for a sealed day: ['planned_loss_usd']" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("days", "cause"), [
+    ([OPEN.isoformat()], None),
+    ([OPEN.isoformat(), "2026-07-01"], "sealed_window"),
+    ([], "days is not"),
+    (None, "days is not"),
+    (["June"], "days is not"),
+    ([20260630], "days is not"),
+])
+def test_a_cached_slippage_summary_is_refused_by_the_days_it_was_summed_over(tmp_path, days,
+                                                                             cause):
+    path = tmp_path / "slippage_summary.json"
+    path.write_text(json.dumps({"format": MEASURED_FORMAT, "measured_trades": 5,
+                                "stop_slippage_percent": "0.2",
+                                **({} if days is None else {"days": days})}))
+    if cause is None:
+        assert load_measured_slippage(path, 1) == D("0.2")
+        return
+    with pytest.raises(MeasuredSlippageError, match=cause):
+        load_measured_slippage(path, 1)
+
+
+def test_the_replay_refuses_a_sealed_bar(tmp_path, capsys):
+    argv = ["--strategy", "research_helpers", "--values", _strategy_values(tmp_path),
+            "--settings", str(HERE / "replay_settings.toml"),
+            "--config", str(ROOT / "config" / "bot.toml")]
+    assert replay_cli.main(["--bars", _bars(tmp_path, [OPEN]), *argv,
+                            "--out", str(tmp_path / "a")]) == 0
+    assert replay_cli.main(["--bars", _bars(tmp_path, [OPEN, date(2026, 7, 1)]), *argv,
+                            "--out", str(tmp_path / "b")]) == 2
+    assert "replay refused: sealed_window: --bars" in capsys.readouterr().err
+    assert not (tmp_path / "b").exists()
+
+
+@pytest.mark.parametrize(("first", "last"), [
+    ("2026-06-29", "2026-07-02"),
+    ("2026-08-17", "2026-08-18"),  # the session before the first one is sealed
+])
+def test_a_pool_selection_over_a_sealed_day_is_refused(tmp_path, capsys, first, last):
+    assert backtest_cli.main(["--config", str(ROOT / "config" / "bot.toml"), "select", "--out",
+                              str(tmp_path), "--first", first, "--last", last]) == 2
+    assert "backtest refused: sealed_window: --first..--last" in capsys.readouterr().err

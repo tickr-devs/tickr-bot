@@ -71,6 +71,14 @@ a rerun resumes. The first response of each kind and every failed one are kept i
    and how many of its sessions had no replayed day (no gainer, or incomplete data). With few
    sessions, the interval and the hold-out are wide by construction, and report.md says so.
 
+## Sealed exam window
+
+`run` and `select` refuse the whole step when a day they read is sealed
+(`docs/research.md`, "Sealed exam window"): `run` checks its window, the pool and every bar of the
+minute files it reads, so a folder holding sealed days (the nightly one) cannot be used, whatever
+`--end-day` says. `lab` takes the same arguments as `run` and is what the API starts for the app's
+Lab: it replays any fetched day. The fetch steps, `fetch-all` included, store any day.
+
 ## Nightly
 
 `python -m tickr.backtest nightly --out data/nightly --seed data/backtest` keeps a rolling folder
