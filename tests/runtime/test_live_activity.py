@@ -950,7 +950,7 @@ def test_enabled_is_refused_without_apns_for_its_app(tmp_path, extra, match):
         config_module.load(_copy(tmp_path, text))
 
 
-def test_only_the_watchdog_and_the_test_command_import_the_publisher():
+def test_only_the_watchdog_and_the_test_commands_import_the_publisher():
     importers = []
     for path in (ROOT / "src" / "tickr").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text("utf-8"))):
@@ -967,7 +967,8 @@ def test_only_the_watchdog_and_the_test_command_import_the_publisher():
                  if any(isinstance(i, ast.ImportFrom) and any("live_activity" in a.name
                                                               for a in i.names)
                         for i in ast.walk(node))}
-    assert importing == {"_push_threads", "_live_activity_test"}  # imported inside these only
+    assert importing == {"_push_threads", "_live_activity_test",
+                         "_live_activity_channel_probe"}  # imported inside these only
 
 
 def test_the_bot_never_loads_the_publisher():
@@ -1582,3 +1583,56 @@ def test_a_malformed_retired_list_makes_the_state_file_unreadable(world, retired
     path.write_text(json.dumps(state))
     world.publisher = world.new_publisher()
     assert {"state_file": "unreadable (ValueError)"} in world.journal
+
+
+class Throttling(Wire):
+    """APNs answering every broadcast after the first `taken` on a channel with 429."""
+
+    def __init__(self, taken: int) -> None:
+        super().__init__()
+        self.taken = taken
+        self.seen: dict[str, int] = {}
+
+    def __call__(self, host, path, headers, body, timeout):
+        answer = super().__call__(host, path, headers, body, timeout)
+        if path != BROADCAST_PATH:
+            return answer
+        channel = dict(headers)["apns-channel-id"]
+        self.seen[channel] = self.seen.get(channel, 0) + 1
+        if self.seen[channel] > self.taken:
+            return 429, b'{"reason":"TooManyRequests"}'
+        return 200, b""
+
+
+def test_the_channel_probe_counts_what_apns_takes_on_one_channel(cfg, store, environ):  # noqa: F811
+    live = replace(cfg.live_activity, probe_intervals_seconds=(30, 10), probe_pushes=4)
+    cfg = replace(cfg, live_activity=live)
+    made = [f"Y2hhbm5lbC{n}=" for n in range(4)]
+    manage = Manage(made=made)
+    wire = Throttling(taken=2)
+    world = World(cfg, store, environ, wire)
+    _register(world, PushTokenKind.ACTIVITY_START, START_TOKEN, world.now.at)
+    client = ApnsClient(cfg.alerts, store, environ, wire, Clock(), request=manage)
+    waited: list[float] = []
+    lines: list[dict] = []
+    ok = live_activity.probe_channels(cfg, client, world.now, waited.append,
+                                      lambda record, body: lines.append(body))
+    assert ok and waited == [30.0] * 3 + [10.0] * 3 + [30.0] * 3 + [10.0] * 3
+    assert [(line["priority"], line["interval_seconds"]) for line in lines] == [
+        ("10", 30), ("10", 10), ("5", 30), ("5", 10)]
+    assert all((line["taken"], line["throttled"], line["first_throttled"], line["other"])
+               == (2, 2, 3, []) for line in lines)
+    deleted = [h["apns-channel-id"] for m, _, _, h, _ in manage.calls if m == "DELETE"]
+    assert deleted == made
+    assert {c[2]["apns-priority"] for c in wire.calls} == {"10", "5"}
+    assert not any(channel in json.dumps(lines) for channel in made)
+
+
+def test_the_channel_probe_needs_a_start_token(world):
+    lines: list[dict] = []
+    world.store.remove_token(START_TOKEN)
+    client = ApnsClient(world.cfg.alerts, world.store, world.environ, world.wire, Clock(),
+                        request=Manage())
+    assert not live_activity.probe_channels(world.cfg, client, world.now, lambda _s: None,
+                                            lambda record, body: lines.append(body))
+    assert lines == [{"failures": [live_activity.NO_START_TOKEN]}]

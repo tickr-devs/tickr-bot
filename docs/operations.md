@@ -353,6 +353,16 @@ which sizes `keepalive_seconds` and `stale_after_seconds`. It refuses while a re
 never touches the publisher's state file. On the server, like the test alert:
 `$C run --rm preflight python -m tickr.runtime --config /app/config/bot.toml live-activity-test`.
 
+`python -m tickr.runtime live-activity-channel-probe` measures how often APNs takes Live Activity
+broadcasts on one channel (Apple publishes no limit). For each APNs environment of the app's
+push-to-start tokens, priority 10 and then 5, and each `[live_activity] probe_intervals_seconds`,
+it makes a channel that no card listens on, sends `probe_pushes` flat updates that far apart,
+deletes the channel and prints one JSON line: `taken`, `throttled` (answered 429),
+`first_throttled` (the push number of the first 429) and `other` answers (channel ids by hash
+only). It never touches the publisher's state file or a card on the phone. On the server:
+`$C run --rm preflight python -m tickr.runtime --config /app/config/bot.toml
+live-activity-channel-probe`.
+
 `python -m tickr.runtime alert <kind> <text>` shows one alert. Kinds (spec section 11):
 `unprotected-position`, `stop-rejected`, `unknown-order-status`, `foreign-exposure`,
 `broker-reads-failing`, `stream-lost-with-position`, `daily-ceiling-reached`, `bot-crashed`,
