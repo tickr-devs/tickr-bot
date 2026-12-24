@@ -367,6 +367,94 @@ def test_a_stop_before_the_marker_work_is_done_keeps_an_unreported_unclean_end(
     assert marker.exists()  # the next start still reports the crash before this run
 
 
+def test_a_second_stop_signal_does_not_break_the_stop_off(config_path, monkeypatch, capsys):
+    cfg = config_module.load(config_path)
+    monkeypatch.setattr(runtime_main, "default_notifier", lambda cfg, **kwargs: Recorder())
+    write = watchdog.Journal.write
+
+    def stopped_again(journal, record, body):
+        if record == watchdog.STOPPED:
+            os.kill(os.getpid(), signal.SIGTERM)
+            os.kill(os.getpid(), signal.SIGINT)
+        write(journal, record, body)
+
+    monkeypatch.setattr(watchdog.Journal, "write", stopped_again)
+    code, lines = run_weekend_watchdog(config_path, monkeypatch, capsys,
+                                       on_sleep=lambda now: os.kill(os.getpid(), signal.SIGTERM))
+    assert code == 0
+    assert [x["signal"] for x in lines if x["record"] == watchdog.STOPPED] == ["SIGTERM"]
+    assert not run_marker(cfg).exists()
+
+
+def test_a_stop_while_the_watchdog_ends_for_a_moved_key_is_a_clean_stop(config_path, monkeypatch,
+                                                                         capsys):
+    cfg = config_module.load(config_path)
+    completed = watchdog.Sentinel.completed
+    stops = iter([True])
+
+    def moved(guard, now):
+        raise watchdog.Moved(watchdog.KEY_MOVED)
+
+    def stopped_once(guard, flush=False):
+        if flush and next(stops, False):
+            os.kill(os.getpid(), signal.SIGTERM)
+        return completed(guard, flush)
+
+    monkeypatch.setattr(watchdog.Sentinel, "check", moved)
+    monkeypatch.setattr(watchdog.Sentinel, "completed", stopped_once)
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert [x["signal"] for x in lines if x["record"] == watchdog.STOPPED] == ["SIGTERM"]
+    assert not run_marker(cfg).exists()
+
+
+def test_a_stop_waits_for_the_alerts_being_sent(config_path, monkeypatch, capsys):
+    cfg = config_module.load(config_path)
+    marker = run_marker(cfg)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"started": "2026-11-14T08:00:00+00:00"}), "utf-8")
+    flushed = []
+    completed = watchdog.Sentinel.completed
+
+    def seen(guard, flush=False):
+        if flush:
+            flushed.append(marker.exists())
+        return completed(guard, flush)
+
+    monkeypatch.setattr(watchdog.Sentinel, "completed", seen)
+    run_weekend_watchdog(config_path, monkeypatch, capsys,
+                         on_sleep=lambda now: os.kill(os.getpid(), signal.SIGTERM))
+    assert flushed == [False]  # waited for once, with the marker already gone
+
+
+@pytest.mark.parametrize("finding", ["once", "disk", "relay"])
+def test_a_finding_cut_off_before_its_alert_is_alerted_at_the_next_start(cfg, tmp_path,
+                                                                        monkeypatch, finding):
+    def check(guard):
+        if finding == "once":
+            guard.alert_once("field", "today", AlertKind.WATCHDOG_CANNOT_CHECK, "ended")
+        elif finding == "disk":
+            guard.disk(SATURDAY_NIGHT)
+        else:
+            guard.relay()
+
+    guard, _ = sentinel(cfg, Clock(SATURDAY_NIGHT), tmp_path, free_mb=0)
+    if finding == "relay":
+        feed_line(feed(cfg), "device-session", "before the first run")
+        guard.relay()  # a first run only notes where the feed ends
+        feed_line(feed(cfg), "device-session", "a new phone")
+
+    def stopped(*args):
+        raise runtime_main.WatchdogStopped("SIGTERM")
+
+    monkeypatch.setattr(guard, "alert", stopped)
+    with pytest.raises(runtime_main.WatchdogStopped):
+        check(guard)
+    again, recorder = sentinel(cfg, Clock(SATURDAY_NIGHT), tmp_path, free_mb=0)
+    check(again)
+    check(again)
+    assert len(recorder.shown) == 1
+
+
 def test_a_crashed_watchdog_leaves_its_marker(config_path, monkeypatch, capsys):
     cfg = config_module.load(config_path)
 

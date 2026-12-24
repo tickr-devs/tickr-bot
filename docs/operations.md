@@ -740,7 +740,7 @@ is a separate process that covers this:
   the bot's start), `tickr-watchdog.service` starts it at boot, and a deploy recreates a running
   one. Docker restarts it when it ends any way but `docker stop` (a crash, an out-of-memory
   kill). It writes a run marker (`[runtime] watchdog_running_file`) when it starts and removes it
-  on a stop signal; a start that finds the marker journals `watchdog-unclean-end` and alerts
+  on a stop signal, then waits for the alerts still being sent; a start that finds the marker journals `watchdog-unclean-end` and alerts
   `watchdog-cannot-check` (once a New York day), since nothing checked between the end and the
   restart. Each New York day it takes the day's checks from the calendar; weekends and
   market closures have no broker checks and no alert for that. Half days: it checks (a position

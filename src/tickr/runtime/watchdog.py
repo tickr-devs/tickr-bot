@@ -539,11 +539,12 @@ class Sentinel:
 
     def alert_once(self, field: str, key: str, kind: AlertKind, text: str) -> None:
         """Alert unless this finding (`key`) was already alerted, by this process or by an
-        earlier one."""
+        earlier one. Recorded only after it was handed to the channels: a watchdog that ends in
+        between alerts it once more instead of never."""
         if self._state.get(field) == key:
             return
-        self._remember(field, key)
         self.alert(kind, text)
+        self._remember(field, key)
 
     def completed(self, flush: bool = False) -> list[AlertOutcome]:
         """Finished background sends (Telegram); with `flush`, after waiting for them."""
@@ -612,7 +613,6 @@ class Sentinel:
             self.journal.write(STATE_FAILED, {"feed": type(exc).__name__})
             return
         complete = chunk.rfind(b"\n") + 1  # a line still being written waits for the next check
-        self._remember(RELAY_OFFSET, offset + complete)
         blocked: list[str] = []
         for raw in chunk[:complete].splitlines():
             for kind in RELAYED_KINDS:
@@ -629,6 +629,7 @@ class Sentinel:
         if blocked:
             more = f"; {len(blocked) - 1} more since the last check" if len(blocked) > 1 else ""
             self.alert(AlertKind.REMOTE_AUTH_BLOCKED, f"{RELAYED} {blocked[0]}{more}")
+        self._remember(RELAY_OFFSET, offset + complete)  # after its alerts, as in `alert_once`
 
     # --- the bot ---------------------------------------------------------------------------
 
@@ -766,11 +767,11 @@ class Sentinel:
         if isinstance(alerted, int) and alerted <= level:
             return  # already alerted at this level or a lower one
         self.journal.write(DISK, {"at": now.isoformat(), "free_mb": free_mb, "below_mb": level})
-        self._remember("disk_level", level)
         self.alert(AlertKind.DISK_LOW,
                    f"{free_mb} MB free on the bot's data disk, below {level} MB. Below "
                    f"{runtime.min_free_disk_mb} MB the bot does not start, and a full disk stops "
                    "it: free space now (research data, caches)")
+        self._remember("disk_level", level)  # after its alert, as in `alert_once`
 
 
 def watch_until(sentinel: Sentinel, until: datetime, *, clock: Callable[[], datetime],
