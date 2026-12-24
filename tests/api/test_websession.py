@@ -328,6 +328,43 @@ def test_the_config_keeps_the_cookie_to_read_routes_and_apart_from_the_apps(tmp_
             _web(replace(on, api=replace(on.api, **change)), RULES)
 
 
+def test_the_sites_rules_come_from_its_own_keys_and_leave_the_apps_alone(tmp_path, monkeypatch):
+    import tickr.version as running_code
+    from tickr import config
+    from tickr.api.server import _web
+    from tickr.config import ConfigError
+
+    from .test_server import ROOT
+    monkeypatch.setattr(running_code, "CODE_ROOT", tmp_path)
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    (tmp_path / "site.pem").write_bytes(other.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    (tmp_path / "broken.pem").write_text("-----BEGIN PUBLIC KEY-----\nnot a key\n", "ascii")
+    cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+    app = replace(RULES, require_version=False)
+    on = replace(cfg, api=replace(cfg.api, web_session_enabled=True, web_signin_issuer=AUTH_ISSUER,
+                                  web_signin_key_file="site.pem", web_signin_require_version=True))
+    web = _web(on, app)
+    assert (web.signin.issuer, web.signin.require_version) == (AUTH_ISSUER, True)
+    assert web.key == signin.load_key((tmp_path / "site.pem").read_text("ascii"))
+    assert (app.issuer, app.require_version) == (RULES.issuer, False)  # the apps' rules untouched
+    with pytest.raises(ConfigError, match="web_signin_key_file"):
+        _web(replace(on, api=replace(on.api, web_signin_key_file="broken.pem")), app)
+
+
+def test_the_site_may_require_the_security_version_while_the_apps_do_not(settings, serve,  # noqa: F811
+                                                                         provider):
+    web_rules = replace(settings.web, signin=replace(settings.web.signin, require_version=True))
+    apps = replace(settings.signin_rules, require_version=False)
+    server = serve(replace(settings, web=web_rules, signin_rules=apps))
+    unversioned = grant(provider, aud=WEB_AUDIENCE, client_id="tickr-web")
+    assert web(server, "POST", websession.SESSION_ROUTE,
+               body={"grant": unversioned})[0].status == 401
+    assert web(server, "POST", websession.SESSION_ROUTE,
+               body={"grant": web_grant(provider)})[0].status == 200
+    assert sign_in(server, grant(provider))[0].status == 200  # an app's grant needs no version
+
+
 def test_a_signed_out_tab_never_spends_the_shared_address_budget(settings, serve, provider):  # noqa: F811
     server = serve(settings)
     for _ in range(settings.auth_failures + 2):  # opening with no cookie
