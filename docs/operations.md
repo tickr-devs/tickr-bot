@@ -359,7 +359,9 @@ push-to-start tokens, priority 10 and then 5, and each `[live_activity] probe_in
 it makes a channel that no card listens on, sends `probe_pushes` flat updates that far apart,
 deletes the channel and prints one JSON line: `taken`, `throttled` (answered 429),
 `first_throttled` (the push number of the first 429) and `other` answers (channel ids by hash
-only). It never touches the publisher's state file or a card on the phone. On the server:
+only); a channel is deleted also when the run is stopped midway. It refuses while the state
+file says a card is live (so their pushes never share a window) and never writes that file. On
+the server:
 `$C run --rm preflight python -m tickr.runtime --config /app/config/bot.toml
 live-activity-channel-probe`.
 

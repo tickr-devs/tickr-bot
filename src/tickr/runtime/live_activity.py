@@ -894,6 +894,8 @@ def test_activity(config: Config, client: ApnsClient, clock: Callable[[], dateti
 PROBE_RECORD = "live-activity-channel-probe"  # the printed line's record name
 PROBE_PRIORITIES = (PRIORITY_NOW, PRIORITY_BUDGETED)  # each probe interval at both priorities
 THROTTLED = "HTTP 429"  # how ApnsClient.broadcast names APNs's TooManyRequests answer
+PROBE_ACTIVE_REFUSED = ("refused: a real Live Activity is live (the state file says so); "
+                        "probe after it ends")
 
 
 def probe_channels(config: Config, client: ApnsClient, clock: Callable[[], datetime],
@@ -901,12 +903,18 @@ def probe_channels(config: Config, client: ApnsClient, clock: Callable[[], datet
     """The channel probe (`python -m tickr.runtime live-activity-channel-probe`): for each APNs
     environment of the app's push-to-start tokens, each priority of `PROBE_PRIORITIES` and each
     `[live_activity] probe_intervals_seconds`, a channel of its own that no card listens on gets
-    `probe_pushes` flat updates that far apart and is deleted. One line per step: how many APNs
-    took, how many it answered 429, at which push the first 429 came, and any other answers
-    (channel ids by hash only). Measures the broadcast rate APNs takes on one channel, which
-    Apple does not publish. True when every channel was made and deleted."""
+    `probe_pushes` flat updates that far apart and is deleted, also when the run is stopped
+    midway. One line per step: how many APNs took, how many it answered 429, at which push the
+    first 429 came, and any other answers (channel ids by hash only). Measures the broadcast
+    rate APNs takes on one channel, which Apple does not publish. Refuses while the state file
+    says a card is live, so neither its pushes nor the probe's share a window. True when every
+    channel was made and deleted."""
     live = config.live_activity
-    devices, failures = Publisher(config, client, out, clock).recipients(Event.START)
+    publisher = Publisher(config, client, out, clock)
+    if publisher.live:
+        out(PROBE_RECORD, {"failures": [PROBE_ACTIVE_REFUSED]})
+        return False
+    devices, failures = publisher.recipients(Event.START)
     environments = sorted({device.environment for device in devices})
     if not environments:
         out(PROBE_RECORD, {"failures": failures or [NO_START_TOKEN]})
@@ -926,27 +934,38 @@ def probe_channels(config: Config, client: ApnsClient, clock: Callable[[], datet
                     out(PROBE_RECORD, {**body, "other": [str(exc)]})
                     clean = False
                     continue
-                for number in range(1, live.probe_pushes + 1):
-                    if number > 1:
-                        wait(float(interval))
-                    content = ContentState(ActivityState.FLAT, number, (), None, None, None)
-                    data = payload(Event.UPDATE, content.jsonable(), _unix(clock()), live)
-                    error = client.broadcast(environment, live.app_bundle_id, channel, data,
-                                             push_type=PUSH_TYPE, priority=priority)
-                    if error is None:
-                        body["taken"] += 1
-                    elif error.startswith(THROTTLED):
-                        body["throttled"] += 1
-                        body["first_throttled"] = body["first_throttled"] or number
-                    else:
-                        body["other"].append(f"push {number}: {error}")
                 try:
-                    client.delete_channel(environment, live.app_bundle_id, channel)
-                except NotifyError as exc:
-                    body["other"].append(f"channel {short_hash(channel)} not deleted: {exc}")
-                    clean = False
-                out(PROBE_RECORD, body)
+                    _probe_step(client, live, environment, channel, priority, interval, body,
+                                clock, wait)
+                finally:
+                    # Also when stopped midway: no channel is left at APNs, the counts are printed.
+                    try:
+                        client.delete_channel(environment, live.app_bundle_id, channel)
+                    except NotifyError as exc:
+                        body["other"].append(f"channel {short_hash(channel)} not deleted: {exc}")
+                        clean = False
+                    out(PROBE_RECORD, body)
     return clean
+
+
+def _probe_step(client: ApnsClient, live: LiveActivityConfig, environment: str, channel: str,
+                priority: str, interval: int, body: dict[str, Any],
+                clock: Callable[[], datetime], wait: Callable[[float], None]) -> None:
+    """One probe step's broadcasts on `channel`, counted into `body`."""
+    for number in range(1, live.probe_pushes + 1):
+        if number > 1:
+            wait(float(interval))
+        content = ContentState(ActivityState.FLAT, number, (), None, None, None)
+        data = payload(Event.UPDATE, content.jsonable(), _unix(clock()), live)
+        error = client.broadcast(environment, live.app_bundle_id, channel, data,
+                                 push_type=PUSH_TYPE, priority=priority)
+        if error is None:
+            body["taken"] += 1
+        elif error.startswith(THROTTLED):
+            body["throttled"] += 1
+            body["first_throttled"] = body["first_throttled"] or number
+        else:
+            body["other"].append(f"push {number}: {error}")
 
 
 def _restartable(tokens: list[PushToken], started_at: int, unix: int,

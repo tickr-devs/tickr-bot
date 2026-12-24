@@ -177,12 +177,14 @@ def _live_activity_channel_probe(config_path: Path) -> int:
     line per step; 0 when every probe channel was made and deleted."""
     cfg = config_module.load(config_path)
     from tickr.runtime import live_activity
-    from tickr.runtime.alerts import ApnsClient
+    from tickr.runtime.alerts import ApnsClient, ended_to_feed
     from tickr.runtime.push_tokens import PushTokenStore
     store = PushTokenStore(cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file,
                            cfg.root / cfg.run.data_dir / cfg.api.remote_devices_file,
                            cfg.root / cfg.run.data_dir / cfg.api.remote_revocation_file)
-    client = ApnsClient(cfg.alerts, store)
+    # As the watchdog: a sign-in that expired is told to the feed when its tokens are dropped.
+    client = ApnsClient(cfg.alerts, store,
+                        ended=ended_to_feed(feed_path(cfg.root, cfg.run.data_dir, cfg.alerts)))
     ok = live_activity.probe_channels(cfg, client, WATCHDOG_NOW, time.sleep, _emit)
     return int(ExitCode.READY) if ok else int(ExitCode.FAILED)
 

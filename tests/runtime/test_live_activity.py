@@ -1636,3 +1636,83 @@ def test_the_channel_probe_needs_a_start_token(world):
     assert not live_activity.probe_channels(world.cfg, client, world.now, lambda _s: None,
                                             lambda record, body: lines.append(body))
     assert lines == [{"failures": [live_activity.NO_START_TOKEN]}]
+
+
+def _probe(world, manage, wire=None, wait=lambda _s: None):
+    live = replace(world.cfg.live_activity, probe_intervals_seconds=(10,), probe_pushes=2)
+    cfg = replace(world.cfg, live_activity=live)
+    client = ApnsClient(cfg.alerts, world.store, world.environ, wire or world.wire, Clock(),
+                        request=manage)
+    lines: list[dict] = []
+    ok = live_activity.probe_channels(cfg, client, world.now, wait,
+                                      lambda record, body: lines.append(body))
+    return ok, lines
+
+
+def test_the_channel_probe_refuses_while_a_card_is_live(world):
+    _started(world, POSITION)
+    manage = Manage()
+    ok, lines = _probe(world, manage)
+    assert not ok and lines == [{"failures": [live_activity.PROBE_ACTIVE_REFUSED]}]
+    assert manage.calls == []
+
+
+def test_a_probe_channel_not_made_is_named_and_the_next_step_runs(world):
+    ok, lines = _probe(world, Manage(refuse=(403, {}, b'{"reason":"Forbidden"}')))
+    assert not ok and len(lines) == 2  # both priorities
+    assert all(line["other"] == ["channel not made: HTTP 403 Forbidden"] for line in lines)
+
+
+def test_a_probe_channel_not_deleted_is_named_by_hash(world):
+    class Undeletable(Manage):
+        def __call__(self, method, host, path, headers, body, timeout):
+            if method == "DELETE":
+                self.calls.append((method, host, path, dict(headers), body))
+                return 500, {}, b'{"reason":"InternalServerError"}'
+            return super().__call__(method, host, path, headers, body, timeout)
+
+    ok, lines = _probe(world, Undeletable())
+    assert not ok
+    assert lines[0]["other"] == [f"channel {short_hash(CHANNEL)} not deleted: channel not "
+                                 "deleted: HTTP 500 InternalServerError"]
+    assert CHANNEL not in json.dumps(lines)
+
+
+def test_a_probe_answer_other_than_429_is_named_and_not_counted_throttled(world):
+    world.wire.answers[BROADCAST_PATH] = (400, b'{"reason":"BadChannelId"}')
+    ok, lines = _probe(world, Manage())
+    assert ok and (lines[0]["taken"], lines[0]["throttled"]) == (0, 0)
+    assert lines[0]["other"] == ["push 1: HTTP 400 BadChannelId", "push 2: HTTP 400 BadChannelId"]
+
+
+def test_a_probe_stopped_midway_still_deletes_its_channel_and_prints_its_counts(world):
+    manage = Manage()
+
+    def stop(_seconds):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _probe(world, manage, wait=stop)
+    assert [h["apns-channel-id"] for m, _, _, h, _ in manage.calls if m == "DELETE"] == [CHANNEL]
+
+
+def test_a_negative_or_empty_probe_setting_is_refused(tmp_path):
+    for old, new, cause in (
+            (r"(?m)^probe_intervals_seconds = .*$", "probe_intervals_seconds = []",
+             "probe_intervals_seconds must list"),
+            (r"(?m)^probe_intervals_seconds = .*$", "probe_intervals_seconds = [10, 0]",
+             "probe_intervals_seconds must list"),
+            (r"(?m)^probe_pushes = \d+$", "probe_pushes = 0", "probe_pushes must be above 0")):
+        text = re.sub(old, new, BOT.read_text("utf-8"), count=1)
+        with pytest.raises(config_module.ConfigError, match=cause):
+            config_module.load(_copy(tmp_path, text))
+
+
+def test_the_probe_command_tells_the_feed_of_an_expired_sign_in(monkeypatch):
+    from tickr.runtime import __main__ as main
+    from tickr.runtime import alerts
+    seen = {}
+    monkeypatch.setattr(live_activity, "probe_channels",
+                        lambda cfg, client, *rest: seen.setdefault("client", client) is None)
+    main._live_activity_channel_probe(BOT)
+    assert seen["client"]._ended is not alerts._ignore_ended
