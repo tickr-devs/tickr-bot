@@ -103,6 +103,10 @@ without that folder, by itself: today's universe and the newest `nightly_start_s
 sessions, added in the same steps. The folder then grows to the window night by night.
 A folder further behind than the window skips the sessions the window would drop again.
 
+One night at a time: the job holds `nightly.lock` for its whole run. A second start (the unit started
+again while its first container went on, e.g. when an update restarts containerd) is refused
+before it reads or writes anything, and `nightly.json` stays the first run's.
+
 Refused, with the cause in `nightly.json`: during the bot's trading day (pre-market open to
 extended close), and when `nightly_start_sessions` or `nightly_min_free_disk_mb` does not fit
 `[api] lab_replay_sessions` or `[runtime] min_free_disk_mb` of `bot.toml`. Checked before every read: the free disk (`nightly_min_free_disk_mb`; the

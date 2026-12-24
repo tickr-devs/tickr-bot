@@ -34,6 +34,7 @@ from tickr.backtest.universe import (
 from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.config import Config, ConfigError
 from tickr.data.base import MarketDataError
+from tickr.lock import NIGHTLY_LOCK_FILE, AlreadyRunning, SingleInstanceLock
 from tickr.replay.errors import ReplayError, SettingsError
 from tickr.replay.settings import load_settings as load_replay_settings
 
@@ -167,11 +168,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             from tickr.backtest.nightly import RAW, refuse_unfit_settings, run_nightly
 
-            refuse_unfit_settings(cfg, settings, out, lambda: datetime.now(UTC))
-            history = _history(cfg, settings, out / RAW)
-            outcome = run_nightly(history, _calendar(cfg), cfg, settings,
-                                  replay_settings.history_sessions, out, args.seed,
-                                  lambda: datetime.now(UTC))
+            # A second start (the unit restarted while its container went on) would clear the
+            # folder the first one is building: it is refused before it reads or writes anything.
+            with SingleInstanceLock(out / NIGHTLY_LOCK_FILE):
+                refuse_unfit_settings(cfg, settings, out, lambda: datetime.now(UTC))
+                history = _history(cfg, settings, out / RAW)
+                outcome = run_nightly(history, _calendar(cfg), cfg, settings,
+                                      replay_settings.history_sessions, out, args.seed,
+                                      lambda: datetime.now(UTC))
             print(f"nightly: done, data ends {outcome.last_day}, {outcome.requests} requests")
             return 0
         source = fetch.Steady(_history(cfg, settings, out / "raw"), settings)
@@ -188,6 +192,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             runs = runs_from_pool(cfg, out, replay_settings.history_sessions)
             fetch.fetch_minutes(source, cfg, settings, runs, out)
         print(f"{args.step}: done, {source.requests} requests")
+    except AlreadyRunning as exc:
+        print(f"backtest refused: another nightly fetch holds {exc}; it goes on", file=sys.stderr)
+        return 2
     except (BacktestError, MarketDataError, ConfigError, CalendarRefused,
             ReplayError, SettingsError, OSError, tomllib.TOMLDecodeError) as exc:
         print(f"backtest refused: {exc}", file=sys.stderr)
