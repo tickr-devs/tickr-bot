@@ -391,12 +391,14 @@ def test_a_stop_while_the_watchdog_ends_for_a_moved_key_is_a_clean_stop(config_p
     cfg = config_module.load(config_path)
     completed = watchdog.Sentinel.completed
     stops = iter([True])
+    left = []
 
     def moved(guard, now):
         raise watchdog.Moved(watchdog.KEY_MOVED)
 
     def stopped_once(guard, flush=False):
         if flush and next(stops, False):
+            left.append(run_marker(cfg).exists())
             os.kill(os.getpid(), signal.SIGTERM)
         return completed(guard, flush)
 
@@ -404,7 +406,22 @@ def test_a_stop_while_the_watchdog_ends_for_a_moved_key_is_a_clean_stop(config_p
     monkeypatch.setattr(watchdog.Sentinel, "completed", stopped_once)
     _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
     assert [x["signal"] for x in lines if x["record"] == watchdog.STOPPED] == ["SIGTERM"]
-    assert not run_marker(cfg).exists()
+    assert left == [False]  # the marker is gone before the sends are waited for
+
+
+def test_a_stop_after_the_last_check_is_ignored(config_path, monkeypatch, capsys):
+    cfg = config_module.load(config_path)
+    restore = runtime_main.restore_handlers
+    left = []
+
+    def stopped_first(previous):
+        left.append(run_marker(cfg).exists())
+        os.kill(os.getpid(), signal.SIGTERM)
+        restore(previous)
+
+    monkeypatch.setattr(runtime_main, "restore_handlers", stopped_first)
+    code, _ = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert code == 3 and left == [False]
 
 
 def test_a_stop_waits_for_the_alerts_being_sent(config_path, monkeypatch, capsys):

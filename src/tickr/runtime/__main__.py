@@ -340,9 +340,13 @@ def _watchdog_stopping(signum: int, frame: FrameType | None) -> None:
     """A stop signal while the watchdog already stops: nothing more to do."""
 
 
-def _watchdog_stop(signum: int, frame: FrameType | None) -> None:
-    for sig in STOP_SIGNALS:  # a second one must not break the stop off half-way
+def _ignore_stops() -> None:
+    for sig in STOP_SIGNALS:
         signal.signal(sig, _watchdog_stopping)
+
+
+def _watchdog_stop(signum: int, frame: FrameType | None) -> None:
+    _ignore_stops()  # a second one must not break the stop off half-way
     raise WatchdogStopped(signal.Signals(signum).name)
 
 
@@ -423,9 +427,12 @@ def _watchdog(config_path: Path) -> int:
                 code = _watchdog_day(cfg, sentinel, alerter, journal, database, lock_path,
                                      status_path, token_pending)
         except watchdog.Moved as moved:
+            running.unlink(missing_ok=True)  # first, as on a stop signal
             finish_sends()
             journal.write(moved.kind, {})
             code = int(ExitCode.READY)
+        running.unlink(missing_ok=True)
+        _ignore_stops()  # it ends by itself: a stop signal has nothing left to do
     except WatchdogStopped as stop:
         # The marker goes first and the sends last: Docker kills a container that is still
         # running after its stop grace.
@@ -436,8 +443,6 @@ def _watchdog(config_path: Path) -> int:
         code = int(ExitCode.READY)
     finally:
         restore_handlers(previous)
-    if marked:
-        running.unlink(missing_ok=True)
     if notifier is None and code == ExitCode.READY:
         return int(ExitCode.FAILED)
     return code

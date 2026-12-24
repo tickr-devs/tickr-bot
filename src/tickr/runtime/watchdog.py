@@ -486,9 +486,10 @@ class Sentinel:
     """The checks that run at every hour, also on days without a session: did the bot stop
     without a clean stop (or hang), is the data disk running low. Each finding alerts once
     while it lasts. What was alerted is kept in `<data_dir>/<watchdog_state_file>`, so a
-    relaunched watchdog never alerts the same finding again; when that file cannot be written
-    the finding is still alerted and the process keeps running, so only a relaunch could repeat
-    it."""
+    relaunched watchdog does not alert the same finding again, except once when it was stopped
+    between an alert and its record (for the relayed feed, the lines of that one check). When
+    that file cannot be written the finding is still alerted and the process keeps running, so a
+    relaunch could repeat it then too."""
 
     def __init__(self, config: Config, *, alerter: Alerter, journal: Journal,
                  lock_path: Path, status_path: Path, data_dir: Path,

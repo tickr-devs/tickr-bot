@@ -786,7 +786,8 @@ process (token wait, startup reconcile), counts as starting for
 never touches a running container.
 
 What was alerted is kept in `data/watchdog-state.json` (`[runtime] watchdog_state_file`), so a
-watchdog started again does not alert the same crash or disk level again. With an invalid config
+watchdog started again does not alert the same crash or disk level again; only one stopped between
+an alert and its record repeats that alert once (for the API's relayed alerts, those of that one check). With an invalid config
 it alerts `watchdog-cannot-check` and then waits instead of ending, repeating the alert every 24
 hours from the first one (the hour the config was deployed, never midnight) until the config is
 fixed and the job restarted.
