@@ -3195,6 +3195,7 @@ _SKIPPED = (Admission.REFUSED, Admission.NOT_EVALUATED)
 _COOLDOWN = re.compile(r"(?P<symbol>\S+) closed at a loss at (?P<since>\S+); "
                        r"no entry before (?P<until>\S+)")
 _AFTER_LAST_ENTRY = re.compile(r"last entry was (?P<since>\S+)")
+_BEFORE_FIRST_ENTRY = re.compile(r"(?P<window>\S+): first entry is (?P<until>\S+)")
 _OUTSIDE_SESSION = re.compile(r"(?P<now>\S+) is outside (?P<open>[0-9]{2}:[0-9]{2}:[0-9]{2})-"
                               r"(?P<close>[0-9]{2}:[0-9]{2}:[0-9]{2}) New York")
 _ISO_TIME_IN_TEXT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}")
@@ -3235,6 +3236,11 @@ def refusal_of(cause: str | None) -> RefusalV1 | None:
         if match is None or (since := _recorded_time(match["since"])) is None:
             return unknown
         message = "the session's last entry time had passed"
+    elif code_text == AdmissionCause.BEFORE_FIRST_ENTRY:
+        match = _BEFORE_FIRST_ENTRY.fullmatch(detail)
+        if match is None or (until := _recorded_time(match["until"])) is None:
+            return unknown
+        message = f"the {match['window']} session's first entry time had not come"
     elif code_text == AdmissionCause.OUTSIDE_REGULAR_SESSION:
         match = _OUTSIDE_SESSION.fullmatch(detail)
         if match is None or _recorded_time(match["now"]) is None:

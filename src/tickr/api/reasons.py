@@ -5,8 +5,8 @@ Every function here reads a text the bot itself wrote (the trading gate, an engi
 recorded admission refusal) against the exact shapes that code writes. A text that matches no
 shape gets the code UNRECOGNIZED and no parameters, and clients show the text: a new shape is
 added here on purpose, never guessed. Parameter values are plain text: numbers as written
-(an age in seconds to a tenth), times as HH:MM New York (a close cutoff as HH:MM:SS), days
-as YYYY-MM-DD."""
+(an age in seconds to a tenth, a spread in percent), times as HH:MM New York (a close cutoff
+as HH:MM:SS), days as YYYY-MM-DD."""
 
 from __future__ import annotations
 
@@ -16,11 +16,14 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from tickr.calendar import NEW_YORK
+from tickr.risk.timers import WindowKind
 
 UNRECOGNIZED = "unrecognized"
 
 _NUM = r"-?[0-9][0-9.E+-]*"
 _DAY = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+# The trading window an admission detail names (risk/timers.py WindowKind).
+_WINDOW = r"(?:" + "|".join(WindowKind) + r")"
 # How the watchdog-started fence ends, as the bot words it; the second as earlier versions did.
 _WATCHDOG_TAIL = (r"no new entry until (?:the broker shows no working entry and every position "
                   r"protected|the operator clears this \(tickr clear-fence watchdog-started\))")
@@ -268,6 +271,8 @@ _REFUSAL = {
     "DECISION_NOT_ENTER": _shapes(("", r"verdict is (?P<verdict>\S+)")),
     "DECISION_NOT_ACTIVE": _shapes(
         ("", r"decision from (?P<strategy>\S+) (?P<version>\S+), active is (?P<active>\S+)")),
+    "STRATEGY_NOT_EXTENDED": _shapes(
+        ("", r"(?P<strategy>\S+) is not allowed to enter in the " + _WINDOW)),
     "DECISION_INCOMPLETE": _shapes(("", r"ENTER without (?P<fields>.+)")),
     "DECISION_INVALID": _shapes(
         ("", r"need 0 < stop (?P<stop>" + _NUM + r") < entry_low (?P<entry_low>" + _NUM
@@ -283,13 +288,16 @@ _REFUSAL = {
     "QUOTE_TIME_INVALID": _shapes(
         ("", r"provider time (?P<seconds>" + _NUM + r") s ahead of our clock > (?P<limit>" + _NUM
          + r") s")),
-    # The trading window ("(regular)", risk/admission.py) follows since extended hours.
     "QUOTE_STALE": _shapes(
         ("", r"quote (?P<age>" + _NUM + r") s old > (?P<limit>" + _NUM + r") s"
-             r"(?: \([a-z]+\))?")),
+             r"(?: \(" + _WINDOW + r"\))?")),
+    "SPREAD_TOO_WIDE": _shapes(
+        ("", r"spread (?P<spread>" + _NUM + r") > (?P<limit>" + _NUM + r") "
+             r"\(" + _WINDOW + r"\)")),
     "PRICE_OUTSIDE_WINDOW": _shapes(
         ("", r"ask (?P<ask>" + _NUM + r") outside (?P<entry_low>" + _NUM + r")\.\.limit "
-         r"(?P<limit>" + _NUM + r")")),
+         r"(?P<limit>" + _NUM + r")"),
+        ("", r"ask (?P<ask>" + _NUM + r") below the window (?P<entry_low>" + _NUM + r")")),
     "QUANTITY_NOT_WHOLE": _shapes(
         ("", r"quantity (?P<quantity>" + _NUM + r") is not a whole number of shares")),
     "QUANTITY_BELOW_ONE": _shapes(
@@ -343,9 +351,21 @@ def refusal_params(code: str, detail: str, since: datetime | None,
         params = {"time": _ny_time(since)}
     if code == "SYMBOL_COOLDOWN" and params and until is not None:
         params = {**params, "until": _ny_time(until)}
+    if code == "BEFORE_FIRST_ENTRY" and until is not None:
+        params = {"time": _ny_time(until)}
+    if code == "SPREAD_TOO_WIDE" and params:
+        params = {name: _percent(value) for name, value in params.items()}
     if "age" in params:
         params = {**params, "age": _tenths(params["age"])}
     return params
+
+
+def _percent(ratio: str) -> str:
+    """A ratio the bot measured ("0.0312") in percent ("3.12"), without trailing zeros."""
+    try:
+        return f"{(Decimal(ratio) * 100).normalize():f}"
+    except InvalidOperation:
+        return ratio
 
 
 def _tenths(seconds: str) -> str:
