@@ -1712,7 +1712,8 @@ class Handler(BaseHTTPRequestHandler):
                 paired, device = self._match_device(header)
                 if device is not None and device.session is not None:
                     ended = revocation.refused(
-                        device.session, revocation.load(settings.revocation_path))
+                        device.session, revocation.load(settings.revocation_path),
+                        revocation.is_web(device))
             except revocation.FloorFileError as exc:
                 paired = exc
             finally:  # every answer below for a readable list without a match is a 401
@@ -1837,7 +1838,8 @@ class Handler(BaseHTTPRequestHandler):
                     device = None  # an app's token is never a cookie
                 if device is not None and device.session is not None:
                     ended = revocation.refused(
-                        device.session, revocation.load(settings.revocation_path))
+                        device.session, revocation.load(settings.revocation_path),
+                        revocation.is_web(device))
             except revocation.FloorFileError as exc:
                 paired = exc
             finally:
@@ -2384,7 +2386,8 @@ class Handler(BaseHTTPRequestHandler):
                 yield False
                 return
             yield holder.session is None or revocation.refused(
-                holder.session, revocation.load(settings.revocation_path)) is None
+                holder.session, revocation.load(settings.revocation_path),
+                revocation.is_web(holder)) is None
 
     def _register_push_token(self) -> None:
         """POST /push-token with {"token", "environment", "bundle_id", "platform"} and an
@@ -2709,7 +2712,9 @@ class Handler(BaseHTTPRequestHandler):
             self._error("unauthorized", "this grant was used already; sign in again")
             return None
         version = checked.security_version or 0
-        if version < floors.accounts.get(checked.account, 0):
+        # Both keys while the site and the apps sign in through one issuer (`sign_in_keys`).
+        keys = sign_in_keys(settings, checked.account, web is not None)
+        if version < revocation.highest(floors, keys):
             self._error("unauthorized", "the grant was signed before a security change on the "
                         "account; sign in again")
             return None
@@ -2723,7 +2728,8 @@ class Handler(BaseHTTPRequestHandler):
             {d: contract.format_time(t) for d, t in sorted(used.items())}) + "\n")
         # The account's floor is written before the device that relies on it: a bound sign-in
         # never exists without its floor (api/revocation.py refuses one that does).
-        floors = revocation.raised(floors, checked.account, version)
+        for floor in keys:
+            floors = revocation.raised(floors, floor, version)
         _write_private(settings.revocation_path, revocation.render(floors))
         issued: Any
         if web is None:
@@ -3231,7 +3237,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "(signed out, revoked or renewed)")
         session = device.session
         if session is not None:
-            ended = revocation.refused(session, floors)
+            ended = revocation.refused(session, floors, revocation.is_web(device))
             if ended is not None:
                 return live.Closing(live.REVOKED, ended)
             if sessions.access_expired(device, self.server.clock()):
@@ -3902,6 +3908,34 @@ def make_remote_server(local: ApiServer) -> ApiServer:
                      start_lock=local.start_lock, lab=local.lab, shared=local)
 
 
+def apps_follow(settings: ApiSettings) -> bool:
+    """Whether a revoke ends the apps' sign-ins too. With the site's browser sessions on, the
+    revokes carry the versions of the site's issuer, so they reach the apps only when the apps
+    sign in through that same issuer; with them off, every revoke is the apps' (as before the
+    site had sessions of its own)."""
+    rules, web = settings.signin_rules, settings.web
+    return web is None or rules is None or rules.issuer == web.signin.issuer
+
+
+def revoked_keys(settings: ApiSettings, account: str, floors: revocation.Floors
+                 ) -> tuple[str, ...]:
+    """The floor keys of `account` that hold the versions of tickr-auth, the issuer that sends
+    revokes: the apps' while they follow (`apps_follow`), and the site's while its sessions are
+    on or one is recorded in `floors` (a browser session listed while they are switched off
+    must not outlive a revoke and come back with the switch)."""
+    apps = (revocation.floor_key(account, False),) if apps_follow(settings) else ()
+    site = revocation.floor_key(account, True)
+    web = (site,) if settings.web is not None or site in floors.accounts else ()
+    return apps + web
+
+
+def sign_in_keys(settings: ApiSettings, account: str, web: bool) -> tuple[str, ...]:
+    """The floor keys a sign-in (a browser session's when `web`) is checked against and raises.
+    While web sessions are off, the site's issuer is not configured, so an app's sign-in raises
+    only the apps' floor; a revoke still reaches a recorded site floor (`revoked_keys`)."""
+    return revocation.floor_keys(account, web, settings.web is not None, apps_follow(settings))
+
+
 def _signin(cfg: Config) -> tuple[signin.Rules | None, signin.PublicKey | None]:
     """The sign-in rules and the pinned provider key, or (None, None) while sign-in is off."""
     api = cfg.api
@@ -3914,6 +3948,10 @@ def _signin(cfg: Config) -> tuple[signin.Rules | None, signin.PublicKey | None]:
     if not api.remote_signin_clients or not all(api.remote_signin_accounts):
         raise ConfigError("[api] remote_signin_clients and remote_signin_accounts must name "
                           "at least one client and no empty account")
+    if any(a.startswith(devices.WEB_PREFIX) for a in api.remote_signin_accounts):
+        # The site's floors are kept under that prefix (api/revocation.py `floor_key`).
+        raise ConfigError(f"[api] remote_signin_accounts may not begin with "
+                          f"{devices.WEB_PREFIX!r}")
     try:
         # The pinned key belongs to the code, not to the data root: the checkout the running code
         # is loaded from (`running_code.CODE_ROOT`, /app in the release image).

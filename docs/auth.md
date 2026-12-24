@@ -1,8 +1,8 @@
 # tickr-auth: accounts and sign-in behind api.tickr.bot
 
 tickr-auth (`src/tickr/auth`, `python -m tickr.auth`, settings `config/auth.toml`) is the one
-place people sign in: the Mac and iPhone apps and, later, the tickr.bot site. It replaces the
-site's sign-in for the apps, so a new sign-in no longer needs tickr.bot to be up.
+place people sign in: the tickr.bot site now (passkey), the Mac and iPhone apps later. It replaces
+the site's own sign-in, so a new sign-in no longer needs tickr.bot to be up.
 
 ## Shape
 
@@ -472,5 +472,5 @@ running `recover`.
 ## Not yet here
 
 Mail activation (SES egress, IAM principal, the worker started by the service), and the recovery handoff (codes and approvals stay off with it); the service's image,
-OS user, secret delivery and proxy path (tickr-infra); the apps and the site calling it; the
-cutover (bot issuer and key switch to tickr-auth, allauth retired).
+OS user, secret delivery and proxy path (tickr-infra); the apps calling it (the bot's
+`remote_signin_issuer` and key still tickr.bot's) and allauth retired. The site's sign-in is on.

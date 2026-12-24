@@ -34,7 +34,7 @@ WORKER = rsa.generate_private_key(public_exponent=65537, key_size=3072)
 OPENER = Opener(WORKER.private_bytes(serialization.Encoding.PEM,
                                      serialization.PrivateFormat.PKCS8,
                                      serialization.NoEncryption()))
-RULES = Rules(issuer="https://tickr.bot", audience="https://api.tickr.bot/broker",
+RULES = Rules(issuer="https://api.tickr.bot/auth", audience="https://api.tickr.bot/broker",
               owners=frozenset({"1"}), environments=frozenset({"paper"}),
               max_lifetime_seconds=60, max_read_lifetime_seconds=720, clock_skew_seconds=5)
 

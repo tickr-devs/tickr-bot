@@ -194,11 +194,22 @@ ever rises. A sign-in below its floor gets `401` on every route and on refresh a
 any cleanup, and a grant below the floor is refused at `POST /session`. A bound sign-in whose
 account has no floor recorded is refused, and an unreadable floor file answers `503` to every
 signed-in device and sign-in (fail closed). Sign-ins made before devices were bound have no
-account; they keep working until the first revoke, which ends all of them. A paired device
-(`pair`, the Simulator) is never ended by a floor.
+account; they keep working until the first revoke that reaches the apps' floor (see below),
+which ends all of them. A paired device
+(`pair`, the Simulator) is never ended by a floor. The site's browser sessions keep their own floor
+per account (key `web-<account>`): while they sign in through another issuer than the apps
+(`web_signin_issuer` against `remote_signin_issuer`), the two version counts are not comparable,
+so a revoke or a site sign-in at a higher version ends only the site's sessions and never refuses
+an app's grant that carries no version, nor winds down the Live trading an app turned on. While
+both sign in through one issuer, the versions are one count again: every sign-in checks and
+raises both floors, and a revoke raises both, ends the unbound sign-ins and winds down Live
+turned on by an older sign-in. While web sessions are off, a revoke is the apps' (their floor,
+the unbound sign-ins, Live) and also raises a site floor already recorded, so a browser session
+left on the list never comes back with the switch; an app's sign-in then raises only the apps'
+floor. No `remote_signin_accounts` id may begin with `web-`.
 
-`POST /internal/revoke` on the third loopback port `[api] revoke_port` (0, the default, keeps it
-closed; never behind a proxy) is tickr-auth's only route here. Bearer: the token whose SHA-256 is
+`POST /internal/revoke` on the third loopback port `[api] revoke_port` (0 keeps it closed; shipped
+8771, tickr-auth's `[revoke] url`; never behind a proxy) is tickr-auth's only route here. Bearer: the token whose SHA-256 is
 in `[api] revoke_token_hash_file` (missing = every revoke refused). That file holds only the hex
 digest. It is written on the server by root from tickr-auth's own env file (the token is read
 from that file inside one pipeline, never passed as an argument, typed, printed or logged), then
@@ -214,8 +225,12 @@ a `400`, and after the floor the event is applied to the authority checkpoint (d
 `503 unavailable` when that file cannot be written. Deploy the bot before tickr-auth: an
 older bot refuses the new body, and tickr-auth keeps the account without grants until it is
 accepted. Under the
-pairing locks the account's floor rises to the version (written first), every sign-in below it and
-every unbound one is removed from the device list in one write, their open challenges are voided,
+pairing locks the account's floors that hold tickr-auth's versions rise to the version (written
+first; `revoked_keys`): the site's floor while web sessions are on or one is recorded, and the
+apps' floor only while the apps sign in through the same issuer or web sessions are off. Every
+sign-in below a raised floor is removed from the device list in one write (while the apps
+follow, every unbound sign-in too, and Live turned on by an older sign-in winds down); their
+open challenges are voided,
 their push tokens dropped and push tokens of any device no longer listed, or bound to an earlier
 holder of a reused name, are swept; then `204` and a `device-session` alert naming the ended
 devices. The floor file and its directory entry are synced to disk before any answer. When the
@@ -298,6 +313,12 @@ release image, which carries `config/`), never from the data root, so it ships w
 the same release. Before that, measure the
 clock offset of both servers (`chronyc tracking` on the bot's and on tickr.bot's) and write it,
 with the margin, into the comment of `remote_signin_clock_skew_seconds`.
+
+The site's sign-in key: `web_signin_key_file` (`config/signin/tickr-auth.pem`) is the public half
+of tickr-auth's grant key, printed on the server by `python -m tickr.auth public-key` (not a
+secret); `tests/api/test_signin.py` pins its size and RFC 7638 thumbprint (the `kid` of
+tickr-auth's grants). A new grant key in tickr-auth means a new file here, its thumbprint in that
+test, and a release of both together.
 
 ### Failed authentication limit
 

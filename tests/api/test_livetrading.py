@@ -101,6 +101,22 @@ def server(repo, serve):  # noqa: F811
 
 
 @pytest.fixture
+def one_issuer(repo, serve):  # noqa: F811
+    """The API with the site and the apps signing in through one issuer: a revoke is the apps'."""
+    authorize.write(authorize.draft(repo, repo.environment_name, NOW))
+    cfg = with_remote_hosts(repo, REMOTE)
+    settings = replace(settings_from_config(cfg, repo.root / "config" / "bot.toml"), port=0,
+                       remote_port=0, signin_rules=RULES, signin_key=_key())
+    if settings.web is not None:
+        settings = replace(settings, web=replace(settings.web, signin=replace(
+            settings.web.signin, issuer=RULES.issuer)))
+    contract.write_broker(settings.broker_path, contract.BrokerV1(tuple(
+        contract.BrokerEnvironmentV1(name, env.requires_owner_authorization, None, None, None,
+                                     None) for name, env in repo.environments.items())))
+    return serve(settings)
+
+
+@pytest.fixture
 def apple(server, monkeypatch):
     made = FakeApple(server.clock())
     monkeypatch.setattr(attest, "APPLE_ROOT", made.root)
@@ -317,21 +333,36 @@ def test_apples_word_belongs_to_the_sign_in_and_survives_a_refresh(server, apple
     assert response.status == 200 and doc(payload)["step_up_attested"] is True
 
 
-def test_a_security_change_of_the_account_ends_live(server, repo, apple):  # noqa: F811
+def test_a_security_change_of_the_account_ends_live(one_issuer, repo, monkeypatch):  # noqa: F811
+    made = FakeApple(one_issuer.clock())
+    monkeypatch.setattr(attest, "APPLE_ROOT", made.root)
+    phone, name = Phone(one_issuer, apple=made), repo.environment_name
+    phone.turn_on(name)
+    version = one_issuer.live_trading._store.switch(name).security_version
+    revoke.apply(one_issuer, "1", version + 1)
+    assert one_issuer.live_trading._store.switch(name).state is State.WINDING_DOWN
+
+
+def test_a_revoke_of_the_sites_issuer_leaves_live_of_the_apps_alone(server, repo, apple):  # noqa: F811
+    """The site signs in through another issuer than the apps (as shipped): its versions are
+    not the apps', so a revoke neither winds Live down nor refuses the app's next intent."""
+    assert server.settings.web is not None
+    assert server.settings.web.signin.issuer != server.settings.signin_rules.issuer
     phone, name = Phone(server, apple=apple), repo.environment_name
     phone.turn_on(name)
-    version = server.live_trading._store.switch(name).security_version
-    revoke.apply(server, "1", version + 1)
-    assert server.live_trading._store.switch(name).state is State.WINDING_DOWN
+    revoke.apply(server, "1", 9)
+    assert server.live_trading._store.switch(name).state is not State.WINDING_DOWN
+    status, refused = phone.intent(name)  # asked again: still on, not too old
+    assert (status, _code(refused)) == (409, "live_already_on")
 
 
 @pytest.mark.parametrize("failure", [sqlite3.OperationalError, StoreUnusable])
-def test_a_revoke_that_could_not_end_live_is_tried_again(server, monkeypatch, failure):
+def test_a_revoke_that_could_not_end_live_is_tried_again(one_issuer, monkeypatch, failure):
     def locked(*_):
         raise failure("locked")
     monkeypatch.setattr(Store, "raise_floor", locked)
     with pytest.raises(revoke.CleanupPending, match="live trading not ended"):
-        revoke.apply(server, "1", 9)
+        revoke.apply(one_issuer, "1", 9)
 
 
 def test_a_wrong_body_or_an_unreadable_switch_changes_nothing(server, repo, apple, monkeypatch):  # noqa: F811

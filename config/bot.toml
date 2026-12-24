@@ -673,7 +673,7 @@ remote_signin_require_version = false
 remote_revocation_file = "remote-revocation.json"
 # Third loopback port, for tickr-auth only: answers POST /internal/revoke and nothing else, never behind a proxy;
 # 0 = off (the listener is not opened); read by the api server at start.
-revoke_port = 0
+revoke_port = 8771
 # File holding the SHA-256 (hex) of the bearer token tickr-auth presents on revoke_port, relative to data_dir; the
 # token itself is only in tickr-auth's secret; missing = every revoke refused; read by the api server (revoke_port).
 revoke_token_hash_file = "revoke-token-sha256.txt"
@@ -719,7 +719,7 @@ auth_sync_recipient = "api"
 auth_sync_host_dir = "/srv/tickr/auth/sync"
 # Whether the tickr.bot site may sign a browser in on the remote port (POST /web/session, a cookie session,
 # api/websession.py); needs remote_signin_accounts; read by the api server at start.
-web_session_enabled = false
+web_session_enabled = true
 # The site's exact origin: web requests must carry it as Origin, and CORS answers only it; read by the api server.
 web_origin = "https://tickr.bot"
 # `aud` of the site's grants (tickr-auth [grant] web_audience): only POST /web/session accepts it, never POST /session;
@@ -728,15 +728,15 @@ web_signin_audience = "https://api.tickr.bot/web"
 # The site's client ids (tickr-auth [grant] web_clients); never one of remote_signin_clients; read by the api server.
 web_signin_clients = ["tickr-web"]
 # The site grants' issuer (`iss`), exactly, for POST /web/session and the broker key process ([broker_keys]); apart from
-# remote_signin_issuer so the site can sign in through tickr-auth while the apps still use tickr.bot. Today the same
-# provider as the apps; read by the api server and the key process.
-web_signin_issuer = "https://tickr.bot"
+# remote_signin_issuer so the site signs in through tickr-auth while the apps still use tickr.bot; read by the api
+# server and the key process.
+web_signin_issuer = "https://api.tickr.bot/auth"
 # The pinned public key of that issuer (PEM, like remote_signin_key_file), relative to the checkout the running code is
 # loaded from; read by the api server at start while web_session_enabled is true.
-web_signin_key_file = "config/signin/tickr-bot-provider.pem"
+web_signin_key_file = "config/signin/tickr-auth.pem"
 # Whether a site grant without the account's security version (claim `sv`) is refused; true once the issuer is
 # tickr-auth, which always signs it; read by the api server (POST /web/session).
-web_signin_require_version = false
+web_signin_require_version = true
 # Name of the browser session cookie; the __Host- prefix makes the browser require Secure, Path=/ and no Domain;
 # read by the api server.
 web_cookie_name = "__Host-tickr_session"

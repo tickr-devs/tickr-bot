@@ -61,6 +61,10 @@ from tickr.api import contract
 from tickr.api.contract import PushPlatform as Platform
 from tickr.api.contract import PushTokenKind as Kind
 
+# The name prefix of the site's browser sessions and of their floor key (api/devices.py
+# WEB_PREFIX, api/revocation.py `floor_key`), kept here so the alert sender needs no API parser.
+WEB_PREFIX = "web-"
+
 SCHEMA_VERSION = 4
 # A sign-in id as api/devices.FAMILY writes it (16 random bytes, hex); not imported from there,
 # which needs the crypto libraries the alert sender runs without.
@@ -284,7 +288,8 @@ class PushTokenStore:
     def holders(self) -> dict[str, str | None]:
         """Each listed device name and the sign-in (family) holding it, None for a device
         without one, ENDED for a sign-in the floors already end (its removal from the list
-        may still be pending: api/revocation.py `refused`, the same rule). Empty when the list
+        may still be pending: api/revocation.py `refused`, the same rule, with a browser
+        session judged by the site's floor key). Empty when the list
         is missing (nothing paired or signed in). StoreError when the list or the floors
         cannot be read. Read here without the API's parser, which needs libraries the alert
         sender runs without; only the fields used are checked."""
@@ -313,7 +318,8 @@ class PushTokenStore:
                 if account is None:
                     ended = unbound_revoked
                 else:
-                    floor = floors.get(account)
+                    web = row["name"].startswith(WEB_PREFIX)
+                    floor = floors.get(f"{WEB_PREFIX}{account}" if web else account)
                     ended = floor is None or not isinstance(version, int) or version < floor
                 if ended:
                     family = ENDED
