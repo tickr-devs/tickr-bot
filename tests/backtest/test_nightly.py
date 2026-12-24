@@ -17,6 +17,7 @@ from tickr.backtest.errors import BacktestError
 from tickr.backtest.massive import HistoryReadFailed, InstrumentPage
 from tickr.backtest.settings import load_settings, settings_from_mapping
 from tickr.backtest.universe import PoolEntry, read_caps, read_pool, write_caps, write_pool
+from tickr.lock import NIGHTLY_LOCK_FILE, AlreadyRunning, SingleInstanceLock
 
 from .helpers import NY, ROOT, FakeHistory, calendar, cfg, daily_bar, flat_bars, row
 
@@ -438,3 +439,29 @@ def test_a_start_longer_than_the_window_is_refused():
     table["backtest"]["nightly_start_sessions"] = table["backtest"]["nightly_window_sessions"] + 1
     with pytest.raises(BacktestError, match="nightly_start_sessions"):
         settings_from_mapping(table)
+
+
+def test_a_second_nightly_start_is_refused_and_leaves_the_folder_alone(
+        tmp_path, monkeypatch, capsys):
+    from tickr.backtest import __main__ as cli
+
+    runs = []
+
+    def night(*args, **kwargs):
+        with pytest.raises(AlreadyRunning):  # held while the night runs
+            SingleInstanceLock(tmp_path / NIGHTLY_LOCK_FILE).acquire()
+        runs.append(args)
+        return nightly.Outcome("", "2026-11-16", "2026-11-16", 1, 7, None)
+
+    monkeypatch.setattr(nightly, "refuse_unfit_settings", lambda *args: None)
+    monkeypatch.setattr(nightly, "run_nightly", night)
+    command = ["--config", str(ROOT / "config" / "bot.toml"), "nightly", "--out", str(tmp_path)]
+    kept = tmp_path / "nightly.json"
+    kept.write_text("the first run's")
+    with SingleInstanceLock(tmp_path / NIGHTLY_LOCK_FILE):
+        assert cli.main(command) == 2
+    assert not runs
+    assert "another nightly fetch" in capsys.readouterr().err
+    assert kept.read_text() == "the first run's"
+    assert cli.main(command) == 0  # the lock ends with its holder
+    assert len(runs) == 1

@@ -14,6 +14,7 @@ minute bars those pool days need that the folder does not hold yet. Layout under
   that ends early leaves it, and the next one reads only the rest;
 - `start/`: only while there is no `current` and no seed: the universe and an empty pool, the
   base of the first step;
+- `nightly.lock`: held by the running night (`tickr.lock`); a second start is refused;
 - `raw/`: first and failed responses, outside the swap;
 - `nightly.json`: the last night's outcome (finished_at, first_day, last_day, new_sessions,
   requests, or cause).
