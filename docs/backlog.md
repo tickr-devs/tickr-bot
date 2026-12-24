@@ -45,7 +45,7 @@ later version by priority.
 | **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done |
 | **v2** (next) | The model trades the Sandbox alone, in every session | R33 (R43), R26, R28 and R27 merged and released |
 | **v3** | The owner sets the bot up from the apps | S6 merged in both apps; R30 turned on if R29 passes |
-| **v4** | Real money | R23 passed, M2 and M4 to M6 done; enabling Production, and the limits in force (T11, X2), are the owner's |
+| **v4** | Real money | R23 passed, M2 and M4 to M6 done, T11 and X2 turned on; enabling Production stays an owner decision |
 | **v5** | The product: one cloud bot per user, accounts on tickr.bot | W1 agreed with the owner, W3-W7, W15-W17 and the kept P items built |
 | **v6** | Selling it: legal and business | only if the owner still wants it after v5; O3 (Webull's answer) gates it |
 
@@ -396,7 +396,7 @@ in the app, for the limits set there.
 - **M6** Before Production: site alerts (about 1.20 USD a month), CloudTrail
   (cents) and GuardDuty (about 3 USD a month) are switched on, each with the owner's yes on its sum;
   probe H2d (one open-orders page holds 4N + 6 orders) is repeated on Production. Status: decided.
-Exit: R23 passed, M2 and M4 to M6 done. Which model version goes live, when, and with which limits (T11, X2) is the owner's decision.
+Exit: R23 passed, M2 and M4 to M6 done, and T11 and X2 turned on with the owner's numbers. Which model version goes live, and when, is the owner's decision.
 
 ## Model research track (beside every version)
 
