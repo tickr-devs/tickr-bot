@@ -32,7 +32,7 @@ site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/
                "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish",
                "/live/proof", "/broker/grant", "/email/request", "/email/sign-in",
                "/recovery/register/start", "/recovery/register/finish",
-               "/recovery/codes", "/recovery/request"]
+               "/recovery/codes", "/recovery/request", "/methods"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
 site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes",
                  "broker-key"]

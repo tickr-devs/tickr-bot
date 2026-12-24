@@ -144,3 +144,13 @@ def test_a_site_list_names_only_known_entries_once(tmp_path, key, value):
     raw["server"][key] = value
     with pytest.raises(config.ConfigError, match=key):
         config.parse(raw, tmp_path)
+
+
+def test_methods_names_what_is_served_now(serve, cfg):
+    port = serve(cfg)
+    assert _call(port, "POST", "/methods", {}) == (
+        200, {"methods": ["passkey", "password", "email_code"]})
+    assert _call(port, "POST", "/methods", {"client": "tickr-ios"})[0] == 400
+    passkey_only = replace(cfg, password=replace(cfg.password, enabled=False),
+                           totp=replace(cfg.totp, enabled=False))
+    assert _call(serve(passkey_only), "POST", "/methods", {}) == (200, {"methods": ["passkey"]})

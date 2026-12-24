@@ -246,7 +246,18 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/recovery/register/finish": (recovery_on, self._recovery_finish),
                 "/recovery/codes": (codes_on, self._recovery_codes),
                 "/recovery/request": (codes_on and cfg.password.enabled, self._recovery_request),
+                "/methods": (True, self._methods),
             }
+
+        def _methods(self, body: dict[str, Any], address: str) -> Answer:
+            """The sign-in methods this service serves now, by name, so an app shows the others
+            as not available instead of offering a route that answers 404."""
+            self._shape(body, set())
+            served = self._routes()
+            named = (("passkey", "/passkey/sign-in"), ("password", "/password/sign-in"),
+                     ("email_code", "/email/sign-in"))
+            return Answer(HTTPStatus.OK, {"methods": [name for name, route in named
+                                                      if served[route][0]]})
 
         def _body(self) -> dict[str, Any]:
             if self.headers.get_content_type() != JSON:
