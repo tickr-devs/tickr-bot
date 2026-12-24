@@ -194,7 +194,8 @@ ever rises. A sign-in below its floor gets `401` on every route and on refresh a
 any cleanup, and a grant below the floor is refused at `POST /session`. A bound sign-in whose
 account has no floor recorded is refused, and an unreadable floor file answers `503` to every
 signed-in device and sign-in (fail closed). Sign-ins made before devices were bound have no
-account; they keep working until the first revoke, which ends all of them. A paired device
+account; they keep working until the first revoke that reaches the apps' floor (see below),
+which ends all of them. A paired device
 (`pair`, the Simulator) is never ended by a floor. The site's browser sessions keep their own floor
 per account (key `web-<account>`): while they sign in through another issuer than the apps
 (`web_signin_issuer` against `remote_signin_issuer`), the two version counts are not comparable,
@@ -224,8 +225,12 @@ a `400`, and after the floor the event is applied to the authority checkpoint (d
 `503 unavailable` when that file cannot be written. Deploy the bot before tickr-auth: an
 older bot refuses the new body, and tickr-auth keeps the account without grants until it is
 accepted. Under the
-pairing locks the account's floor rises to the version (written first), every sign-in below it and
-every unbound one is removed from the device list in one write, their open challenges are voided,
+pairing locks the account's floors that hold tickr-auth's versions rise to the version (written
+first; `revoked_keys`): the site's floor while web sessions are on or one is recorded, and the
+apps' floor only while the apps sign in through the same issuer or web sessions are off. Every
+sign-in below a raised floor is removed from the device list in one write (while the apps
+follow, every unbound sign-in too, and Live turned on by an older sign-in winds down); their
+open challenges are voided,
 their push tokens dropped and push tokens of any device no longer listed, or bound to an earlier
 holder of a reused name, are swept; then `204` and a `device-session` alert naming the ended
 devices. The floor file and its directory entry are synced to disk before any answer. When the
