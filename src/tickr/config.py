@@ -698,6 +698,8 @@ class LiveActivityConfig:
     state_file: str
     test_seconds: int
     test_updates: int
+    probe_intervals_seconds: tuple[int, ...]
+    probe_pushes: int
     start_alert_title: str
     start_alert_body: str
 
@@ -1660,6 +1662,10 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
         raise ConfigError("[live_activity] test_seconds must be above 0")
     if live.test_updates < 0:
         raise ConfigError("[live_activity] test_updates must be 0 (none) or above")
+    if not live.probe_intervals_seconds or min(live.probe_intervals_seconds) <= 0:
+        raise ConfigError("[live_activity] probe_intervals_seconds must list seconds above 0")
+    if live.probe_pushes <= 0:
+        raise ConfigError("[live_activity] probe_pushes must be above 0")
     if live.keepalive_seconds < 0:
         raise ConfigError("[live_activity] keepalive_seconds must be 0 (off) or above")
     if live.routine_priority not in APNS_PRIORITIES:

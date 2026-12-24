@@ -760,6 +760,18 @@ class History:
             return None
         return self._bars_file(day)
 
+    def index_bars(self, day: date, today: date) -> None:
+        """Index past `day`'s captured bars with the present code, where there are any."""
+        path = self._indexed(day, today)
+        if path is None or self.bars_index is None:
+            return
+        try:
+            self.bars_index.refresh(day, path, lambda: self._index_build(day, today))
+        except PastDayBuildFailed as exc:
+            raise HistoryUnavailable(safe_cause(exc)) from exc
+        except (OSError, ValueError) as exc:
+            raise HistoryUnavailable(f"bars index unreadable ({type(exc).__name__})") from exc
+
     def _symbols_on(self, day: date, today: date) -> tuple[str, ...]:
         """The symbols with captured bars that start on `day`, sorted."""
         path = self._indexed(day, today)
@@ -834,7 +846,7 @@ class History:
                 if d < today and self._bars_file(d) is not None]
 
     def bars_indexed(self, day: date, today: date) -> bool:
-        """Whether past `day`'s bars answer from their index on disk."""
+        """Whether past `day`'s bars are indexed on disk by the present code."""
         path = self._indexed(day, today)
         return path is not None and self.bars_index is not None and (
             self.bars_index.kept(day, path))

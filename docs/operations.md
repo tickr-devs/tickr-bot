@@ -353,6 +353,20 @@ which sizes `keepalive_seconds` and `stale_after_seconds`. It refuses while a re
 never touches the publisher's state file. On the server, like the test alert:
 `$C run --rm preflight python -m tickr.runtime --config /app/config/bot.toml live-activity-test`.
 
+`python -m tickr.runtime live-activity-channel-probe` measures how often APNs takes Live Activity
+broadcasts on one channel (Apple publishes no limit). For each APNs environment of the app's
+push-to-start tokens, priority 10 and then 5, and each `[live_activity] probe_intervals_seconds`,
+it makes a channel that no card listens on, sends `probe_pushes` flat updates that far apart,
+deletes the channel and prints one JSON line: `taken`, `throttled` (answered 429),
+`first_throttled` (the push number of the first 429) and `other` answers (channel ids by hash
+only); a channel is deleted also when the run is stopped midway (Ctrl-C or a stop signal). It
+refuses while the state file says a card is live, reads it again before each push and stops
+(deleting that step's channel) once a card goes live, so their pushes never share a window; it
+never writes that file. On
+the server:
+`$C run --rm preflight python -m tickr.runtime --config /app/config/bot.toml
+live-activity-channel-probe`.
+
 `python -m tickr.runtime alert <kind> <text>` shows one alert. Kinds (spec section 11):
 `unprotected-position`, `stop-rejected`, `unknown-order-status`, `foreign-exposure`,
 `broker-reads-failing`, `stream-lost-with-position`, `daily-ceiling-reached`, `bot-crashed`,
@@ -740,7 +754,7 @@ is a separate process that covers this:
   the bot's start), `tickr-watchdog.service` starts it at boot, and a deploy recreates a running
   one. Docker restarts it when it ends any way but `docker stop` (a crash, an out-of-memory
   kill). It writes a run marker (`[runtime] watchdog_running_file`) when it starts and removes it
-  on a stop signal; a start that finds the marker journals `watchdog-unclean-end` and alerts
+  on a stop signal, then waits for the alerts still being sent; a start that finds the marker journals `watchdog-unclean-end` and alerts
   `watchdog-cannot-check` (once a New York day), since nothing checked between the end and the
   restart. Each New York day it takes the day's checks from the calendar; weekends and
   market closures have no broker checks and no alert for that. Half days: it checks (a position
@@ -786,7 +800,8 @@ process (token wait, startup reconcile), counts as starting for
 never touches a running container.
 
 What was alerted is kept in `data/watchdog-state.json` (`[runtime] watchdog_state_file`), so a
-watchdog started again does not alert the same crash or disk level again. With an invalid config
+watchdog started again does not alert the same crash or disk level again; only one stopped between
+an alert and its record repeats that alert once (for the API's relayed alerts, those of that one check). With an invalid config
 it alerts `watchdog-cannot-check` and then waits instead of ending, repeating the alert every 24
 hours from the first one (the hour the config was deployed, never midnight) until the config is
 fixed and the job restarted.

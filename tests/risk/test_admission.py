@@ -372,6 +372,25 @@ def test_extended_window_times(lim):
         "outside the regular session 04:00:00-20:00:00 New York")
 
 
+def test_the_api_reads_the_values_of_the_windows_own_refusals(lim):
+    """The apps say the rule's value beside its limit, so the recorded text of each refusal only
+    the extended windows give is read into its values, and never as UNKNOWN."""
+    on = _extended(lim, "price-action-v3")
+    later = replace(on, session=replace(on.session, postmarket_first_entry_minutes_after_open=5))
+    early = refusal_of(_recorded(admit(_moved(_at(16, 4)), later)))
+    assert (early.code, early.params, early.until) == (
+        RefusalCode.BEFORE_FIRST_ENTRY, {"time": "16:05"}, _at(16, 5))
+    assert not ISO_TIME.search(early.message)
+    barred = refusal_of(_recorded(admit(_moved(_at(17, 0)), _extended(lim))))
+    assert barred.params == {"strategy": "price-action-v3"}
+    at = _at(17, 0)
+    wide = quote(bid=D("10.00"), ask=D("10.50"), provider_time=at, receipt_time=at)
+    spread = refusal_of(_recorded(admit(_moved(at, quote=wide), on)))
+    assert spread.params == {"spread": "4.88", "limit": "2"}
+    old = quote(provider_time=at - timedelta(seconds=90), receipt_time=at)
+    assert refusal_of(_recorded(admit(_moved(at, quote=old), on))).params["age"] == "90.0"
+
+
 def test_extended_window_quote_age_and_spread(lim):
     on = _extended(lim, "price-action-v3")
     on = replace(on, session=replace(on.session, postmarket_max_quote_age_seconds=D(60),

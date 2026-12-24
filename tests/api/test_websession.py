@@ -107,6 +107,19 @@ def test_a_web_grant_opens_a_cookie_session_whose_page_watches_the_open_routes(s
     assert (session.account, session.client) == (ACCOUNT, "tickr-web")
 
 
+def test_the_page_watches_the_days_signals_not_taken(settings, serve, provider):  # noqa: F811
+    """The site's Bot page lists the signals the bot did not take (GET /skipped) on its socket."""
+    on = replace(settings, web=replace(settings.web, read_routes=frozenset({"/skipped"})))
+    server = serve(on)
+    cookie, _name, _raw = opened(server, provider)
+    with page(server, cookie) as ws:
+        frames(ws, "hello")
+        send(ws, type="watch", id="w1", watches=[{"watch": "k", "path": "/skipped",
+                                                  "have": None}])
+        (pushed,) = frames(ws, "doc")
+    assert pushed["status"] == 200 and pushed["body"]["signals"] == []
+
+
 def test_the_page_reaches_nothing_else_and_its_cookie_is_no_bearer_token(settings, serve,
                                                                          provider):  # noqa: F811
     server = serve(settings)
