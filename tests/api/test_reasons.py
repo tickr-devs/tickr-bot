@@ -473,7 +473,8 @@ FIELD_SAMPLES = {
         "missing query parameters: interval, range",
     ),
     "movers rules_cause": (
-        "the active strategy defines no fast movers ([spike] in its strategy.toml)",),
+        "the active strategy defines no fast movers ([spike] in its strategy.toml)",
+        "the fast mover thresholds of that day were not recorded"),
     "jobs session_cause": (
         "WEEKEND: 2026-11-21 is a weekend",
         "HOLIDAY: 2026-11-26 is a market closure (https://www.nyse.com/markets/hours-calendars)",
@@ -654,7 +655,7 @@ def test_a_quoted_refusal_in_no_known_shape_reads_as_the_fields_fallback():
 # Where each field's causes are written: (file under src/tickr, function or constant, the calls,
 # statements or assignment the texts are in; empty = the whole function).
 CAUSE_WRITERS = (
-    ("api/symbols.py", "NO_RULES", ()),
+    ("api/symbols.py", "NO_RULES", ()), ("api/symbols.py", "RULES_NOT_RECORDED", ()),
     ("api/jobs.py", "NO_DATABASE", ()), ("api/jobs.py", "NO_BACKUP", ()),
     ("api/jobs.py", "NIGHTLY_NEVER_RAN", ()),
     ("api/jobs.py", "_session", ()), ("api/jobs.py", "_nightly", ("NightlyFetchJobV1",)),

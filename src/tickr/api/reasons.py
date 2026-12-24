@@ -558,6 +558,8 @@ _PROSE = _shapes(
     # fast movers (api/symbols.py)
     ("no_fast_mover_rules",
      r"the active strategy defines no fast movers \(\[spike\] in its strategy\.toml\)"),
+    ("fast_mover_rules_not_recorded",
+     r"the fast mover thresholds of that day were not recorded"),
     # the session calendar's own refusals (calendar.CalendarRefused) and the day's session
     # (api/jobs.py)
     ("calendar_weekend", r"WEEKEND: (?P<day>" + _DAY + r") is a weekend"),

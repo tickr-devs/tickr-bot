@@ -993,6 +993,9 @@
   "every_step_ran": [
    []
   ],
+  "fast_mover_rules_not_recorded": [
+   []
+  ],
   "fence_still_set": [
    [
     "fence"

@@ -41,6 +41,7 @@ ORDER = tuple(S)  # pipeline order
 _PLACE = {stage: place for place, stage in enumerate(ORDER)}
 NO_PASS = "no discovery pass recorded for this day"
 NO_RULES = "the active strategy defines no fast movers ([spike] in its strategy.toml)"
+RULES_NOT_RECORDED = "the fast mover thresholds of that day were not recorded"
 SIGNALS = ("volume_ratio", "move_atr", "dollar_volume_ratio")
 # Where a refusal of each discovery stage leaves the symbol (data.discovery.Stage values).
 _DROPPED_AT = {"screener": S.UNIVERSE, "snapshot": S.QUOTE, "bars": S.BARS}
@@ -445,8 +446,9 @@ def symbols_document(day: date, folded: DiscoveryFolded, chips: Sequence[api.Flo
 
 
 def movers_document(day: date, folded: DiscoveryFolded, rules: api.FastMoverRulesV1 | None,
-                    records: Sequence[DecisionRecord]) -> api.MoversV1:
-    """Every fast mover of the day, newest bar first, then by symbol."""
+                    records: Sequence[DecisionRecord], no_rules: str = NO_RULES) -> api.MoversV1:
+    """Every fast mover of the day, newest bar first, then by symbol. `no_rules`: why, when
+    `rules` is None."""
     latest = {r.symbol: r for r in sorted(records, key=lambda r: r.time)}
     movers = []
     for symbol, m in folded.movers.items():
@@ -457,7 +459,7 @@ def movers_document(day: date, folded: DiscoveryFolded, rules: api.FastMoverRule
             dollar_volume_ratio=m.dollar_volume_ratio, fired=m.fired, spike_up=m.spike_up,
             watching=record is not None and record.decision.verdict is Verdict.WATCH))
     movers.sort(key=lambda m: (-m.at.timestamp(), m.symbol))
-    return api.MoversV1(day, rules, None if rules else NO_RULES, tuple(movers))
+    return api.MoversV1(day, rules, None if rules else no_rules, tuple(movers))
 
 
 def mover_rules(strategy_toml: dict[str, Any]) -> api.FastMoverRulesV1 | None:

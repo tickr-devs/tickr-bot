@@ -566,7 +566,7 @@ def documents() -> dict[str, object]:
                                       "the bars end at 2026-11-16T15:49:00.000Z")),
                      None, None, None,
                      "the bars end at 2026-11-16T15:49:00.000Z, before 2026-11-16T16:48:00.000Z")),
-            Decimal("2.50"), ("ABCD", "WXYZ")),
+            Decimal("2.50"), ("ABCD", "WXYZ"), max_daily_loss_usd=Decimal("500")),
         # Settings > Configuration: the file as on disk, loads, same as the running processes.
         "config-v1": ConfigV1("config/bot.toml", "9" * 64, False, True, None, (
             ConfigSectionV1("run", (

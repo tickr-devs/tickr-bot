@@ -1477,6 +1477,10 @@ class DayV1:
     bar_symbols: tuple[str, ...]
     # Added after version 1 shipped (2026-11-16): as `DaySummary.result_net_usd`.
     result_net_usd: Decimal | None = _added_later(None)
+    # Added after version 1 shipped (2026-12-24): the daily loss limit of the settings version
+    # the day's latest closed trade that names one was opened under, never today's; null when none
+    # names one, it was not recorded, or it also set a percent of equity (the smaller was in force).
+    max_daily_loss_usd: Decimal | None = _added_later(None)
     api_version: int = _const(API_VERSION)
 
 
@@ -3883,7 +3887,9 @@ class FastMoverV1:
 class MoversV1:
     """GET /movers?date=: every symbol that was a fast mover that day, its latest such bar
     newest first. `rules`: the active strategy's thresholds, null with `rules_cause` when it
-    defines none (then nothing is measured and `movers` is empty)."""
+    defines none (then nothing is measured and `movers` is empty). A past day's are those of the
+    settings version it recorded, null with `rules_cause` when it recorded none; its `movers` are
+    listed either way."""
 
     day: date
     rules: FastMoverRulesV1 | None
