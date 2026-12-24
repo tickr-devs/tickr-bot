@@ -740,7 +740,8 @@ web_cors_max_age_seconds = 600
 # change) is reachable with the cookie, but DELETE /devices (sign the account's other devices out) on that socket when
 # "/devices" is listed, and POST /account/onboarding/tour-seen (mark the account's tour seen) when "/account/onboarding"
 # is; read by the api server.
-web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/account/onboarding", "/broker"]
+web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/skipped", "/account/onboarding",
+                   "/broker"]
 # Whether the site's page may enter, choose and remove a broker key (POST /broker/key on its live socket, handed to the
 # credentials worker; needs an environment with a credential_state_file); off answers 404; read by the api server.
 web_broker_keys_enabled = false
@@ -765,9 +766,10 @@ device_sign_out_window_seconds = 600
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
 # then (a token that expires and refreshes); read by the api server (POST /session, /session/refresh).
 remote_access_token_seconds = 900
-# How long a refresh token lives from its issue, seconds: 30 days, so a device used at least once a month stays signed
-# in and one left unused for longer signs in again; each refresh issues a new one and retires the old; read by the api
-# server (POST /session, /session/refresh).
+# How long a refresh token lives from the sign-in or the last refresh, seconds: 30 days, so a device used at least once
+# a month stays signed in and one left unused for longer signs in again; a refresh replaces the token and retires the
+# old, while a sign-in bound to its device's key (bound_sessions_enabled) keeps its token and only the end moves; read
+# by the api server (POST /session, /session/refresh).
 remote_refresh_token_seconds = 2592000
 # How long one sign-in lasts at most, however often it refreshes, seconds: 90 days, so every device proves the owner's
 # passkey or second factor at tickr.bot again at least once a quarter; read by the api server (POST /session).
@@ -777,7 +779,7 @@ remote_session_max_seconds = 7776000
 # off ignores the header and every refresh replaces the token. Sign-ins already bound stay bound either way. A bot
 # version without this key cannot read a device list that holds one, so turn it on only once the version to roll back
 # to has it too; read by the api server at start.
-bound_sessions_enabled = false
+bound_sessions_enabled = true
 # The remote port's public origin, scheme and host exactly as the apps call it: a proof signs this and the route, so
 # one made for another server is refused; read by the api server (POST /session, /session/refresh).
 bound_session_origin = "https://api.tickr.bot"
@@ -1615,7 +1617,8 @@ watchdog_status_stale_seconds = 60
 # Watchdog journal (JSON lines: checks and alerts), relative to data_dir; never the bot's database; read by runtime.watchdog.
 watchdog_journal_file = "watchdog.jsonl"
 # Watchdog alert state (which crash, disk level and calendar refusal it already alerted, and the broker key it last
-# ended for), relative to data_dir, so a relaunched watchdog never alerts the same finding twice; read by runtime.watchdog.
+# ended for), relative to data_dir, so a relaunched watchdog does not alert the same finding twice, except
+# once when it was stopped between an alert and its record; read by runtime.watchdog.
 watchdog_state_file = "watchdog-state.json"
 # Watchdog run marker, relative to data_dir: written when the watchdog starts, removed when a stop signal (SIGTERM,
 # SIGINT) ends it. Found at a start, the previous run ended any other way (a crash, an out-of-memory kill), its checks
@@ -1844,6 +1847,13 @@ test_seconds = 60
 # so the iPhone log's receive times give the priority 5 delivery delay that sizes keepalive_seconds and
 # stale_after_seconds; 0 = start and end only; read by runtime.live_activity.
 test_updates = 10
+# Seconds between two broadcasts in each step of the channel probe (`python -m tickr.runtime
+# live-activity-channel-probe`): one step per value and per priority (10, then 5), each on a channel of its own that
+# no card listens on, so the printed 429 counts measure how often APNs takes broadcasts on one channel; read by
+# runtime.live_activity.
+probe_intervals_seconds = [60, 30, 15, 10]
+# Broadcasts each step of the channel probe sends, probe_intervals_seconds apart; read by runtime.live_activity.
+probe_pushes = 20
 # Title of the alert a start push carries (iOS starts an activity by push only with an alert that has a title and a
 # body); the product name, the same in every language; sent as the app's String Catalog key (loc-key), so a change
 # here needs the same key in tickr-ios, and it holds no % (iOS reads it as a format string); read by

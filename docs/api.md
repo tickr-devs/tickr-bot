@@ -156,7 +156,7 @@ app sends a refresh and never sees the answer (a dropped connection), its refres
 the app does not resend it, and asks the owner to sign in again (no grace period for a lost answer,
 so a stolen token gets no second use either). A sign-in bound to its device (next) has no such case.
 
-Bound sign-ins (`api/dpop.py`, off while `[api] bound_sessions_enabled` is false). A public client's
+Bound sign-ins (`api/dpop.py`, on while `[api] bound_sessions_enabled` is true). A public client's
 refresh token must be rotated or bound to the client (RFC 9700, 4.14.2); a sign-in made with a key is
 bound. The app makes a P-256 key in the Secure Enclave for this sign-in and sends a DPoP proof
 (RFC 9449) with `POST /session`; `session-v1` then says `refresh_bound: true`. The refresh token stays
