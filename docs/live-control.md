@@ -149,5 +149,5 @@ the authority.
 
 ## Not yet done
 
-- The apps do not send Apple's proof of their step-up key yet, so with `[api]
-  step_up_attested_only` no device can turn Live on (`docs/backlog.md` M8).
+- The apps send Apple's proof of their step-up key, but no real iPhone, iPad or Mac has been signed
+  in with it against the server yet (`docs/backlog.md` O8).

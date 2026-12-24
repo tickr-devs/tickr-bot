@@ -4,6 +4,7 @@ Newest first. Only decisions that are in force. Each line: date, decision, where
 
 | Date | Decision | Applies to |
 |---|---|---|
+| 2026-12-24 | No staged rule stands before real money: no number of Sandbox days, no small size to start with, no rule that moves a model version up or down. The owner turns live trading on and off in the app, for the money limits set there; the reports inform. | docs/promotion.md, docs/backlog.md (R1, Q3) |
 | 2026-12-23 | A wind-down whose account no key reads any more is ended by the operator (`tickr give-up-live`), never by the bot or an app: with the bot stopped and the key in place known to read another account or none; an unknown key state refuses. What the bot's records still hold of that account is ended with it, without a read and with its money unknown, because nothing can read it. | live.control, cli, docs/operations.md |
 | 2026-12-23 | Only a device whose step-up key Apple's App Attest confirmed at sign-in turns live trading on or confirms its limits (`[api] step_up_attested_only`); any signed-in device turns it off. A proof that does not hold never stops the sign-in. | api.attest, docs/api.md |
 | 2026-12-23 | Live trading is turned on and its changed money limits are confirmed from a signed-in app by a signature of the shown limits with the device's step-up key; a limit of the next trading day can be confirmed ahead. Turning it off needs no signature. | api.livetrading, docs/api.md "Broker keys and live trading" |
