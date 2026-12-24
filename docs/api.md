@@ -2737,7 +2737,7 @@ preconditions to every command.
   with a cause listing every step, or `refused` with the cause of each refused step. Cancel own
   orders never cancels a broker stop: the flatten's exit path cancels a trade's stop only right
   before it sends the closing sale for the shares no live stop still covers, and restores
-  protection whenever that sale cannot be sent. Cancelling the stops in step 2 would leave the
+  protection whenever that sale cannot be sent. Cancelling the stops in step 1 would leave the
   position unprotected until the sale fills, so it is not done. After a crash in the middle the
   bot reads the command again and runs only the steps not yet journaled; if by then it is
   older than `[api] command_max_age_seconds`, nothing more is run and the command is recorded
