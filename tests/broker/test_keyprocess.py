@@ -109,7 +109,7 @@ def _sealed(config) -> list[str]:
 
 def test_the_grant_rules_of_these_tests_are_the_shipped_ones(config):
     keys, api = config.broker_keys, config.api
-    assert (api.remote_signin_issuer, keys.grant_audience, keys.grant_max_lifetime_seconds,
+    assert (api.web_signin_issuer, keys.grant_audience, keys.grant_max_lifetime_seconds,
             keys.read_grant_max_lifetime_seconds, api.remote_signin_clock_skew_seconds) == (
         RULES.issuer, RULES.audience, RULES.max_lifetime_seconds,
         RULES.max_read_lifetime_seconds, RULES.clock_skew_seconds)

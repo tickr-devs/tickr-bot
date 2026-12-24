@@ -8,10 +8,12 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
-from tickr.api import authpoll, authsocket, authsync, contract, live, revocation, websession
+from tickr.api import authpoll, authsocket, authsync, contract, live, revocation, signin, websession
 from tickr.api.revoke import apply
 
 from .samples import status
@@ -40,7 +42,7 @@ def settings(revocation_settings):  # noqa: F811
         origin=SITE, signin=replace(RULES, audience=WEB_AUDIENCE, clients=frozenset({"tickr-web"})),
         cookie_name="__Host-tickr_session", idle_seconds=3600, absolute_seconds=7200,
         activity_write_seconds=60, cors_max_age_seconds=600,
-        read_routes=frozenset({"/status"}))
+        read_routes=frozenset({"/status"}), key=revocation_settings.signin_key)
     return replace(revocation_settings, web=rules,
                    live=replace(revocation_settings.live, **FAST))
 
@@ -181,6 +183,28 @@ def test_app_and_web_grants_are_each_refused_at_the_other_route(settings, serve,
     assert sign_in(server, web_grant(provider))[0].status == 401
 
 
+AUTH_ISSUER = "https://api.tickr.bot/auth"
+
+
+def test_the_site_signs_in_with_its_own_issuer_while_the_apps_keep_theirs(settings, serve,  # noqa: F811
+                                                                         provider):
+    """The site may move to tickr-auth before the apps: its own issuer and pinned key."""
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = other.public_key().public_bytes(serialization.Encoding.PEM,
+                                          serialization.PublicFormat.SubjectPublicKeyInfo)
+    web_rules = replace(settings.web, key=signin.load_key(pem.decode("ascii")),
+                        signin=replace(settings.web.signin, issuer=AUTH_ISSUER))
+    server = serve(replace(settings, web=web_rules))
+    resp, _ = web(server, "POST", websession.SESSION_ROUTE,
+                  body={"grant": web_grant(other, iss=AUTH_ISSUER)})
+    assert resp.status == 200
+    assert sign_in(server, grant(provider, sv=0))[0].status == 200  # the apps keep theirs
+    # (Two refusals only: a third failure from one address turns into the address limit.)
+    assert web(server, "POST", websession.SESSION_ROUTE,
+               body={"grant": web_grant(provider)})[0].status == 401
+    assert sign_in(server, grant(other, sv=0, iss=AUTH_ISSUER))[0].status == 401
+
+
 def test_sign_out_ends_the_session_and_clears_the_cookie(settings, serve, provider, alerts):  # noqa: F811
     server = serve(settings)
     cookie, name, _ = opened(server, provider)
@@ -297,7 +321,9 @@ def test_the_config_keeps_the_cookie_to_read_routes_and_apart_from_the_apps(tmp_
                    {"web_signin_clients": ("tickr-ios",)},
                    {"web_signin_audience": cfg.api.remote_signin_audience},
                    {"web_cookie_name": "tickr_session"},
-                   {"web_origin": "http://tickr.bot"}):
+                   {"web_origin": "http://tickr.bot"},
+                   {"web_signin_issuer": ""},
+                   {"web_signin_key_file": "config/signin/missing.pem"}):
         with pytest.raises(ConfigError):
             _web(replace(on, api=replace(on.api, **change)), RULES)
 

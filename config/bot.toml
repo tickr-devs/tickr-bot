@@ -723,6 +723,16 @@ web_origin = "https://tickr.bot"
 web_signin_audience = "https://api.tickr.bot/web"
 # The site's client ids (tickr-auth [grant] web_clients); never one of remote_signin_clients; read by the api server.
 web_signin_clients = ["tickr-web"]
+# The site grants' issuer (`iss`), exactly, for POST /web/session and the broker key process ([broker_keys]); apart from
+# remote_signin_issuer so the site can sign in through tickr-auth while the apps still use tickr.bot. Today the same
+# provider as the apps; read by the api server and the key process.
+web_signin_issuer = "https://tickr.bot"
+# The pinned public key of that issuer (PEM, like remote_signin_key_file), relative to the checkout the running code is
+# loaded from; read by the api server at start while web_session_enabled is true.
+web_signin_key_file = "config/signin/tickr-bot-provider.pem"
+# Whether a site grant without the account's security version (claim `sv`) is refused; true once the issuer is
+# tickr-auth, which always signs it; read by the api server (POST /web/session).
+web_signin_require_version = false
 # Name of the browser session cookie; the __Host- prefix makes the browser require Secure, Path=/ and no Domain;
 # read by the api server.
 web_cookie_name = "__Host-tickr_session"

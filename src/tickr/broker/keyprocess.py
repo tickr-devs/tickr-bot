@@ -170,7 +170,7 @@ def _desk(config: Config, name: str, opener: Opener, data_key: bytes, digest_key
         lambda _owner, _environment: state.read().generation or None,
         pending_seconds=keys.approve_seconds, choose_seconds=keys.choose_seconds,
         handle_bytes=keys.handle_bytes, shown_digits=keys.shown_digits, digest_key=digest_key)
-    rules = Rules(config.api.remote_signin_issuer, keys.grant_audience,
+    rules = Rules(config.api.web_signin_issuer, keys.grant_audience,
                   frozenset(config.api.remote_signin_accounts), frozenset({name}),
                   keys.grant_max_lifetime_seconds, keys.read_grant_max_lifetime_seconds,
                   config.api.remote_signin_clock_skew_seconds)
