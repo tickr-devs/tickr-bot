@@ -319,6 +319,9 @@ class ApiConfig:
     web_origin: str
     web_signin_audience: str
     web_signin_clients: tuple[str, ...]
+    web_signin_issuer: str
+    web_signin_key_file: str
+    web_signin_require_version: bool
     web_cookie_name: str
     web_idle_seconds: int
     web_absolute_seconds: int
@@ -695,6 +698,8 @@ class LiveActivityConfig:
     state_file: str
     test_seconds: int
     test_updates: int
+    probe_intervals_seconds: tuple[int, ...]
+    probe_pushes: int
     start_alert_title: str
     start_alert_body: str
 
@@ -1631,6 +1636,10 @@ def check_sizing(sizing: SizingConfig) -> None:
                           "not size by the model's probability yet")
 
 
+# The format sign of iOS's localized alert strings, refused in texts sent as catalog keys.
+FORMAT_SIGN = "%"
+
+
 def check_offsite_alarm(offsite: OffsiteAlarmConfig) -> None:
     """[offsite_alarm]: a file and every text named, since the AWS function sends them as they
     are and has no text of its own."""
@@ -1638,6 +1647,9 @@ def check_offsite_alarm(offsite: OffsiteAlarmConfig) -> None:
     if not all(text.strip() for text in texts):
         raise ConfigError("[offsite_alarm] file, push_title, push_body and telegram_text must "
                           "not be empty")
+    if FORMAT_SIGN in offsite.push_title + offsite.push_body:
+        # Sent as String Catalog keys: iOS reads the found text as a format string.
+        raise ConfigError("[offsite_alarm] push_title and push_body must not hold %")
     if offsite.refresh_seconds <= 0:
         raise ConfigError("[offsite_alarm] refresh_seconds must be above 0")
 
@@ -1657,6 +1669,10 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
         raise ConfigError("[live_activity] test_seconds must be above 0")
     if live.test_updates < 0:
         raise ConfigError("[live_activity] test_updates must be 0 (none) or above")
+    if not live.probe_intervals_seconds or min(live.probe_intervals_seconds) <= 0:
+        raise ConfigError("[live_activity] probe_intervals_seconds must list seconds above 0")
+    if live.probe_pushes <= 0:
+        raise ConfigError("[live_activity] probe_pushes must be above 0")
     if live.keepalive_seconds < 0:
         raise ConfigError("[live_activity] keepalive_seconds must be 0 (off) or above")
     if live.routine_priority not in APNS_PRIORITIES:
@@ -1667,6 +1683,9 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
     if not live.start_alert_title.strip() or not live.start_alert_body.strip():
         raise ConfigError("[live_activity] start_alert_title and start_alert_body must not be "
                           "empty")
+    if FORMAT_SIGN in live.start_alert_title + live.start_alert_body:
+        # Sent as String Catalog keys: iOS reads the found text as a format string.
+        raise ConfigError("[live_activity] start_alert_title and start_alert_body must not hold %")
     if not all(_dialable(host) for host in alerts.apns_channel_hosts.values()):
         raise ConfigError("[alerts] apns_channel_hosts: each value must be host or host:port")
     if not live.enabled:

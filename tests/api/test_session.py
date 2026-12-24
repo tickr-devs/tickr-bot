@@ -35,6 +35,8 @@ NAME = "Dana iPhone"
 @pytest.fixture
 def settings(tmp_path):
     cfg = with_remote_hosts(config.load(ROOT / "config" / "bot.toml", root=tmp_path), REMOTE)
+    # The site and revoke switches as these tests need them, apart from the shipped values.
+    cfg = replace(cfg, api=replace(cfg.api, web_session_enabled=False, revoke_port=0))
     return replace(settings_from_config(cfg), port=0, remote_port=0, signin_rules=RULES,
                    signin_key=_key())
 
@@ -350,7 +352,8 @@ def test_config_with_accounts_pins_the_key_file(tmp_path, monkeypatch):
     # The key is read from the code's checkout (CODE_ROOT); here a checkout without it, then with.
     monkeypatch.setattr(running_code, "CODE_ROOT", tmp_path)
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    cfg = replace(cfg, api=replace(cfg.api, remote_signin_accounts=("1",)))
+    cfg = replace(cfg, api=replace(cfg.api, remote_signin_accounts=("1",),
+                                   web_session_enabled=False))
     with pytest.raises(ConfigError, match="remote_signin_key_file"):
         settings_from_config(cfg)
     target = tmp_path / cfg.api.remote_signin_key_file
@@ -397,6 +400,14 @@ def test_a_push_registration_survives_a_refresh_and_delete_still_finds_it(settin
     resp, payload = remote(server, "DELETE", PUSH, token=second["access_token"])
     assert resp.status == 200 and doc(payload)["registered"] is False
     assert push_tokens(settings) == {}
+
+
+def test_an_account_id_may_not_take_the_sites_floor_prefix():
+    """The site's floors are kept under `web-<account>`: an account named so would share them."""
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    cfg = replace(cfg, api=replace(cfg.api, remote_signin_accounts=("1", "web-1")))
+    with pytest.raises(ConfigError, match="may not begin with 'web-'"):
+        settings_from_config(cfg)
 
 
 def test_signing_out_drops_that_devices_push_tokens_only(settings, serve, alerts):

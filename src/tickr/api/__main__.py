@@ -33,6 +33,7 @@ deploy the release's compose.yaml again (docs/deploy-server.md).
 from __future__ import annotations
 
 import argparse
+import gc
 import os
 import signal
 import sys
@@ -178,6 +179,10 @@ def build_day(settings: ApiSettings, day: date, today: date) -> int:
     # Its own limit too: the serving API stops it at the same time, but a child whose API
     # stopped first ends here (SIGALRM's default action) instead of running on.
     signal.alarm(settings.past_day_build_timeout_seconds)
+    # A parse makes millions of objects and no reference cycles worth finding: the collector
+    # would only walk all of them again and again (a fifth of a large day's build). This process
+    # ends with the build, and its memory with it.
+    gc.disable()
     server = ApiServer(settings, listen=False)
     started = time.monotonic()
     try:

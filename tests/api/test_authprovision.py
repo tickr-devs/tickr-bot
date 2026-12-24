@@ -11,13 +11,22 @@ from dataclasses import replace
 
 import pytest
 
-from tickr.api import authpoll, authprovision, authsocket, authsync, contract, revocation
+from tickr.api import (
+    authpoll,
+    authprovision,
+    authsocket,
+    authsync,
+    contract,
+    revocation,
+    websession,
+)
 
 from .test_authgate import GEN, snapshot
 from .test_authsync import FRESH
 from .test_authsync import Clock as MonoClock
 from .test_revocation import ACCOUNT
 from .test_session import settings as settings  # noqa: F401 - fixture
+from .test_signin import RULES
 
 
 @pytest.fixture
@@ -209,3 +218,23 @@ def test_a_failure_after_the_link_says_the_file_is_published(synced, monkeypatch
         authprovision.install(synced, snapshot(5))
     assert refused.value.cause == authprovision.NOT_DURABLE
     assert authsync.load(synced.auth_sync.checkpoint).revision == 5
+
+
+@pytest.mark.parametrize("issuer", ["https://api.tickr.bot/auth", RULES.issuer])
+def test_the_sites_floor_counts_while_its_sessions_are_on(synced, issuer):
+    """tickr-auth's versions are under the site's floor key while its browser sessions are on
+    (and under the apps' too while they share the issuer): a snapshot below it is refused."""
+    web = websession.WebRules(
+        origin="https://tickr.bot", signin=replace(RULES, issuer=issuer,
+                                                   audience="https://tickr.bot/web"),
+        cookie_name="__Host-tickr_session", idle_seconds=3600, absolute_seconds=7200,
+        activity_write_seconds=60, cors_max_age_seconds=600,
+        read_routes=frozenset({"/status"}), key=synced.signin_key)
+    on = replace(synced, web=web, signin_rules=RULES)
+    floors = revocation.raised(revocation.Floors(), revocation.floor_key(ACCOUNT, True), 4)
+    on.revocation_path.parent.mkdir(parents=True, exist_ok=True)
+    on.revocation_path.write_text(revocation.render(floors), "ascii")
+    with pytest.raises(authprovision.ProvisionRefused) as ahead:
+        authprovision.install(on, snapshot(5, version=3))
+    assert ahead.value.cause == authprovision.FLOOR_AHEAD
+    authprovision.install(on, snapshot(5, version=4))

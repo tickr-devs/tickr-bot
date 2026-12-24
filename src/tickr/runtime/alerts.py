@@ -477,10 +477,16 @@ def h2_request(method: str, authority: str, path: str, headers: list[tuple[str, 
         sock.close()
 
 
-def apns_payload(kind: str | None, title: str, text: str, critical: bool) -> bytes:
+def apns_payload(kind: str | None, title: str, text: str, critical: bool,
+                 localized: bool = False) -> bytes:
     """The notification: alert title and body with the default sound, grouped by kind
-    (`thread-id`, and `kind` for the app); a critical kind is time-sensitive."""
-    aps: dict[str, Any] = {"alert": {"title": title, "body": text}, "sound": APNS_SOUND}
+    (`thread-id`, and `kind` for the app); a critical kind is time-sensitive. `localized`: a
+    fixed text the apps translate, so the title and body are also their String Catalog keys
+    (`title-loc-key`, `loc-key`; an app without the key shows the English text)."""
+    alert: dict[str, str] = {"title": title, "body": text}
+    if localized:
+        alert |= {"title-loc-key": title, "loc-key": text}
+    aps: dict[str, Any] = {"alert": alert, "sound": APNS_SOUND}
     body: dict[str, Any] = {"aps": aps}
     if kind is not None:
         aps["thread-id"] = kind

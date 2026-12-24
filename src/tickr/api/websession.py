@@ -58,6 +58,7 @@ class WebRules:
 
     origin: str  # the site's exact origin, https://tickr.bot
     signin: signin.Rules  # the grant checks, with the web audience and web clients
+    key: signin.PublicKey  # the site issuer's pinned key ([api] web_signin_key_file)
     cookie_name: str
     idle_seconds: int
     absolute_seconds: int

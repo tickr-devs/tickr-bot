@@ -204,7 +204,7 @@ def _bars(paths: Sequence[Path]) -> dict[str, tuple[Bar, ...]]:
 
 
 def _captured(what: str, paths: Sequence[Path], keys: frozenset[str]) -> None:
-    """Refuse capture files (quotes, bars) holding a receipt in the sealed exam window."""
+    """Refuse capture files (quotes) with a receipt or provider time in the sealed exam window."""
     refuse_sealed(what, days=capture_times(paths, keys))
 
 
@@ -228,7 +228,8 @@ def _fill_quality(args: argparse.Namespace) -> dict:
         fills = fill_quality.trade_fills(database, zone, quotes, environment)
         stopped = slippage.stopped_trades(database, zone, environment)
         refuse_sealed_own_records(args.command, f"trades of {label}",
-                                  days=[t.day for t in (*fills, *stopped)])
+                                  days=[d for t in (*fills, *stopped)
+                                        for d in (t.first_day, t.day)])
         sets.append((label, fills, stopped))
     return report.write_fill_quality(sets, {"slippage_percent": replay.slippage_percent},
                                      args.out, replay.output_decimal_places, sealed_day)
@@ -254,7 +255,7 @@ def _gate(args: argparse.Namespace) -> dict:
               "calendar_files_sha256": gate_report.calendar_fingerprint(directory),
               "calendar_coverage": [[a.isoformat(), b.isoformat()] for a, b in calendar.coverage]}
     trades = gate_report.load_trades(args.trades)
-    refuse_sealed("--trades", days=[t.day for t in trades])
+    refuse_sealed("--trades", days=[at for t in trades for at in (t.entry_time, t.exit_time)])
     covered = gate_report.load_covered_days(args.covered_days)
     refuse_sealed("--covered-days", days=covered)
     result = gate_report.gate(trades, covered, start, end,
@@ -348,7 +349,7 @@ def _run(args: argparse.Namespace) -> dict:
         trades = slippage.stopped_trades(args.database, settings.session_timezone,
                                          args.environment)
         refuse_sealed_own_records(args.command, "--database trades",
-                                  days=[t.day for t in trades])
+                                  days=[d for t in trades for d in (t.first_day, t.day)])
         return report.write_slippage(trades, args.environment, args.out,
                                      places, sealed_day)
     if args.command == "sizing":

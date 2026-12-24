@@ -18,7 +18,11 @@ from tickr.replay.engine import replay
 from tickr.replay.errors import ReplayError, SettingsError
 from tickr.replay.report import render_summary, write_all
 from tickr.replay.settings import load_settings
+from tickr.research.errors import ResearchError
+from tickr.research.sealed import check_command, refuse_sealed
 from tickr.strategy.base import SizingLimits, Strategy
+
+COMMAND = "replay run"  # its name in the [sealed] lists of config/research.toml
 
 
 def strategy_factory(module_name: str, values_path: Path) -> Callable[[], Strategy]:
@@ -81,6 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        check_command(COMMAND, [COMMAND])
         settings = load_settings(
             config.beside(args.config, args.settings, "replay.toml"),
             config.load(args.config).market_data.history_sessions,
@@ -88,11 +93,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         clock_for = session_clock(args.config)
         factory = strategy_factory(args.strategy, args.values)
         bars = load_bars(args.bars)
+        refuse_sealed("--bars", days=[b.start for series in bars.values() for b in series])
         result = replay(factory, bars, settings, clock_for, platform_sizing(args.config))
         summary = write_all(result, args.out, settings.output_decimal_places)
     except (
         ReplayError,
         SettingsError,
+        ResearchError,
         ConfigError,
         CalendarRefused,
         OSError,

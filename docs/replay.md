@@ -53,7 +53,10 @@ us. `measured_slippage_file` (empty: none) replaces `slippage_percent` with the 
 measured from the bot's own stopped trades (`python -m tickr.research slippage`,
 `docs/research.md`); a missing file or one with fewer than `measured_slippage_min_trades`
 measured trades is refused. That `slippage_summary.json` leaves out the sealed exam window's
-days; the command's `slippage_operations.json` (every live day) is refused as an input.
+days; the command's `slippage_operations.json` (every live day) is refused as an input, and so is a
+summary whose `days` are missing or hold a sealed day.
+
+A bar of the sealed exam window refuses the whole replay (`docs/research.md`, "Sealed exam window").
 
 **History.** The strategy gets the same shape of input as live: `bars` = the last
 `[market_data] history_sessions` (config/bot.toml, the only place of that number) sessions of

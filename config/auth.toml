@@ -32,7 +32,7 @@ site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/
                "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish",
                "/live/proof", "/broker/grant", "/email/request", "/email/sign-in",
                "/recovery/register/start", "/recovery/register/finish",
-               "/recovery/codes", "/recovery/request"]
+               "/recovery/codes", "/recovery/request", "/methods"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
 site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes",
                  "broker-key"]
@@ -48,8 +48,8 @@ busy_timeout_seconds = 5
 journal_days = 90
 
 [passkey]
-# Whether POST <prefix>/passkey/* answers (challenge, sign-in, register/start, register/finish); false = 404 for all four (off until the native checks pass); when true, serve also needs the data key variable ([secrets]) even with password and TOTP off; read by the server.
-enabled = false
+# Whether POST <prefix>/passkey/* answers (challenge, sign-in, register/start, register/finish); false = 404 for all four; on for the site's sign-in; serve also needs the data key variable ([secrets]) even with password and TOTP off; read by the server.
+enabled = true
 # WebAuthn relying party id: the domain the owner's passkeys are registered for (apps: webcredentials:tickr.bot); read by passkey.
 rp_id = "tickr.bot"
 # The exact origin signed into clientDataJSON: Apple's native API signs https://<rp_id>, the site's pages sign the same; read by passkey.
@@ -117,7 +117,7 @@ max_waiting = 64
 max_per_account = 3
 
 [grant]
-# `iss` of the grants this service signs; the bot's [api] remote_signin_issuer must equal it; read by grant.
+# `iss` of the grants this service signs; the bot's [api] web_signin_issuer (site and broker grants) and, once the apps sign in here, remote_signin_issuer must equal it; read by grant.
 issuer = "https://api.tickr.bot/auth"
 # `aud` of the grants: the bot API; equals the bot's [api] remote_signin_audience; read by grant.
 audience = "https://api.tickr.bot"
@@ -126,7 +126,7 @@ scope = "bot"
 # Apps that may ask for a grant (`client_id`); equals the bot's [api] remote_signin_clients; read by the server.
 clients = ["tickr-ios", "tickr-mac"]
 # Whether the tickr.bot site may start a sign-in (its grants open a browser session at the bot's web route); read by the server.
-web_enabled = false
+web_enabled = true
 # The site's client ids; never one of `clients`; a ceremony started for one gets a grant with `web_audience`; read by the server and grant.
 web_clients = ["tickr-web"]
 # `aud` of the site's grants: only the bot's web session route accepts it, never POST /session; must differ from `audience`; read by grant.
@@ -154,7 +154,7 @@ ipv6_prefix_length = 64
 
 [revoke]
 # Whether serve delivers revoke events to the trading API; false while the bot's [api] revoke_port is 0; read by revoker.
-enabled = false
+enabled = true
 # The trading API's revoke route on its own loopback port (the bot's [api] revoke_port), never through a proxy; read by revoker.
 url = "http://127.0.0.1:8771/internal/revoke"
 # Environment variable holding the bearer token for that route (its SHA-256 is the bot's [api] revoke_token_hash_file); never printed; read by revoker at start.
@@ -273,8 +273,8 @@ answer_timeout_seconds = 2
 # Connections the kernel may hold waiting while one is answered (listen backlog); read by syncsocket.
 backlog = 4
 # Whether the one-time enrollment of the trading API is answered on its own socket (syncsocket.EnrollServer); false =
-# no enrollment socket is made. Refused at start while true until the operator record outside both backup sets exists;
-# read by the service at start.
+# no enrollment socket is made. On only for the switch that binds the API (then off again in the next deploy); needs a
+# deployment id; read by the service at start.
 enrollment_enabled = false
 # File name of the enrollment socket in socket_dir, never socket_file: an ordinary snapshot read never enrolls; read by
 # syncsocket.
@@ -283,7 +283,8 @@ enroll_socket_file = "enroll.sock"
 # carries it; "none" = no deployment installed, every enrollment refused; read by syncsocket.
 deployment = "none"
 # The logical recipient of the authority (the trading API; Paper and Live share it): an enrollment request must name it
-# and it is enrolled once; read by syncsocket.
+# and it is enrolled once; a new name (equal to the bot's [api] auth_sync_recipient) binds the API again after a restore
+# (docs/auth.md); read by syncsocket.
 recipient = "api"
 # Bytes of an enrollment request the socket reads at most (a small JSON object); a longer one is refused with
 # bad_request and nothing is claimed; read by syncsocket.

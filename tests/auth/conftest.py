@@ -28,7 +28,9 @@ def cfg(tmp_path: Path):
     loaded = config.load(CONFIG, root=tmp_path)
     return replace(loaded, passkey=replace(loaded.passkey, enabled=True),
                    password=replace(loaded.password, enabled=True),
-                   totp=replace(loaded.totp, enabled=True))
+                   totp=replace(loaded.totp, enabled=True),
+                   # The site's grants off here, whatever is shipped; tests turn them on themselves.
+                   grant=replace(loaded.grant, web_enabled=False))
 
 
 @pytest.fixture

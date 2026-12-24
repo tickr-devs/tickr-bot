@@ -48,17 +48,20 @@ def watchdog_runs_one_day(monkeypatch):
 TEST_CODE_VERSION = "0123456789abcdef0123456789abcdef01234567"
 
 
-# The pinned sign-in provider key, a file of the checkout ([api] remote_signin_key_file).
+# The pinned sign-in provider keys, files of the checkout ([api] remote_signin_key_file for the
+# apps, web_signin_key_file for the site).
 SIGNIN_KEY = Path("config") / "signin" / "tickr-bot-provider.pem"
+WEB_SIGNIN_KEY = Path("config") / "signin" / "tickr-auth.pem"
 
 
 @pytest.fixture(scope="session")
 def _no_git_code_root(tmp_path_factory):
     """A checkout with no `.git`, as in the Docker image, that carries the files the API reads
-    from the code's checkout: the pinned sign-in key."""
+    from the code's checkout: the pinned sign-in keys."""
     root = tmp_path_factory.mktemp("code-root")
     (root / SIGNIN_KEY).parent.mkdir(parents=True)
-    shutil.copyfile(Path(__file__).resolve().parents[1] / SIGNIN_KEY, root / SIGNIN_KEY)
+    for key in (SIGNIN_KEY, WEB_SIGNIN_KEY):
+        shutil.copyfile(Path(__file__).resolve().parents[1] / key, root / key)
     return root
 
 

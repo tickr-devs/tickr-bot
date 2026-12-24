@@ -8,10 +8,12 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
-from tickr.api import authpoll, authsocket, authsync, contract, live, revocation, websession
+from tickr.api import authpoll, authsocket, authsync, contract, live, revocation, signin, websession
 from tickr.api.revoke import apply
 
 from .samples import status
@@ -40,7 +42,7 @@ def settings(revocation_settings):  # noqa: F811
         origin=SITE, signin=replace(RULES, audience=WEB_AUDIENCE, clients=frozenset({"tickr-web"})),
         cookie_name="__Host-tickr_session", idle_seconds=3600, absolute_seconds=7200,
         activity_write_seconds=60, cors_max_age_seconds=600,
-        read_routes=frozenset({"/status"}))
+        read_routes=frozenset({"/status"}), key=revocation_settings.signin_key)
     return replace(revocation_settings, web=rules,
                    live=replace(revocation_settings.live, **FAST))
 
@@ -103,6 +105,19 @@ def test_a_web_grant_opens_a_cookie_session_whose_page_watches_the_open_routes(s
     assert pushed["status"] == 200 and pushed["body"]["status"]["bot_state"] == "running"
     session = stored(settings)[name].session
     assert (session.account, session.client) == (ACCOUNT, "tickr-web")
+
+
+def test_the_page_watches_the_days_signals_not_taken(settings, serve, provider):  # noqa: F811
+    """The site's Bot page lists the signals the bot did not take (GET /skipped) on its socket."""
+    on = replace(settings, web=replace(settings.web, read_routes=frozenset({"/skipped"})))
+    server = serve(on)
+    cookie, _name, _raw = opened(server, provider)
+    with page(server, cookie) as ws:
+        frames(ws, "hello")
+        send(ws, type="watch", id="w1", watches=[{"watch": "k", "path": "/skipped",
+                                                  "have": None}])
+        (pushed,) = frames(ws, "doc")
+    assert pushed["status"] == 200 and pushed["body"]["signals"] == []
 
 
 def test_the_page_reaches_nothing_else_and_its_cookie_is_no_bearer_token(settings, serve,
@@ -181,6 +196,28 @@ def test_app_and_web_grants_are_each_refused_at_the_other_route(settings, serve,
     assert sign_in(server, web_grant(provider))[0].status == 401
 
 
+AUTH_ISSUER = "https://api.tickr.bot/auth"
+
+
+def test_the_site_signs_in_with_its_own_issuer_while_the_apps_keep_theirs(settings, serve,  # noqa: F811
+                                                                         provider):
+    """The site may move to tickr-auth before the apps: its own issuer and pinned key."""
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = other.public_key().public_bytes(serialization.Encoding.PEM,
+                                          serialization.PublicFormat.SubjectPublicKeyInfo)
+    web_rules = replace(settings.web, key=signin.load_key(pem.decode("ascii")),
+                        signin=replace(settings.web.signin, issuer=AUTH_ISSUER))
+    server = serve(replace(settings, web=web_rules))
+    resp, _ = web(server, "POST", websession.SESSION_ROUTE,
+                  body={"grant": web_grant(other, iss=AUTH_ISSUER)})
+    assert resp.status == 200
+    assert sign_in(server, grant(provider, sv=0))[0].status == 200  # the apps keep theirs
+    # (Two refusals only: a third failure from one address turns into the address limit.)
+    assert web(server, "POST", websession.SESSION_ROUTE,
+               body={"grant": web_grant(provider)})[0].status == 401
+    assert sign_in(server, grant(other, sv=0, iss=AUTH_ISSUER))[0].status == 401
+
+
 def test_sign_out_ends_the_session_and_clears_the_cookie(settings, serve, provider, alerts):  # noqa: F811
     server = serve(settings)
     cookie, name, _ = opened(server, provider)
@@ -204,7 +241,72 @@ def test_a_revoke_ends_the_browser_session(settings, serve, provider):  # noqa: 
         assert name in apply(server, ACCOUNT, 1)
         assert closed_with(ws)[0] == live.REVOKED
     assert turned_away(server, cookie) == live.ACCESS_EXPIRED
-    assert revocation.load(settings.revocation_path).accounts == {ACCOUNT: 1}
+    # One issuer for both here, so the revoke raises the apps' floor and the site's.
+    assert revocation.load(settings.revocation_path).accounts == {
+        ACCOUNT: 1, revocation.floor_key(ACCOUNT, True): 1}
+
+
+def test_the_sites_versions_never_lock_out_an_app_of_another_issuer(settings, serve,  # noqa: F811
+                                                                    provider):
+    """The site signs in through its own issuer (versioned) and the apps through theirs (no
+    version): a site sign-in or a revoke at a higher version ends the site's sessions only, and
+    an app still signs in."""
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = other.public_key().public_bytes(serialization.Encoding.PEM,
+                                          serialization.PublicFormat.SubjectPublicKeyInfo)
+    web_rules = replace(settings.web, key=signin.load_key(pem.decode("ascii")),
+                        signin=replace(settings.web.signin, issuer=AUTH_ISSUER,
+                                       require_version=True))
+    apps = replace(settings.signin_rules, require_version=False)
+    server = serve(replace(settings, web=web_rules, signin_rules=apps))
+    resp, payload = sign_in(server, grant(provider))  # an app, no version
+    assert resp.status == 200
+    app_token = doc(payload)["access_token"]
+    resp, _ = web(server, "POST", websession.SESSION_ROUTE,
+                  body={"grant": grant(other, sv=3, aud=WEB_AUDIENCE, client_id="tickr-web",
+                                     iss=AUTH_ISSUER)})
+    assert resp.status == 200
+    assert remote(server, "GET", "/status", token=app_token)[0].status != 401
+    ended = apply(server, ACCOUNT, 5)
+    assert all(websession.NAME_PREFIX in n for n in ended) and ended
+    assert remote(server, "GET", "/status", token=app_token)[0].status != 401
+    assert sign_in(server, grant(provider), "Dana iPad")[0].status == 200
+    assert revocation.load(settings.revocation_path).accounts == {
+        ACCOUNT: 0, revocation.floor_key(ACCOUNT, True): 5}
+
+
+def test_through_one_issuer_a_newer_version_on_either_side_ends_both(settings, serve,  # noqa: F811
+                                                                     provider):
+    """While the site and the apps sign in through one issuer, their versions are one sequence:
+    a site sign-in at a higher version ends the apps' older sign-ins and refuses their older
+    grants, and both floors rise together."""
+    server = serve(settings)
+    resp, payload = sign_in(server, grant(provider, sv=1))
+    assert resp.status == 200, payload
+    app_token = doc(payload)["access_token"]
+    resp, _ = web(server, "POST", websession.SESSION_ROUTE,
+                  body={"grant": grant(provider, sv=2, aud=WEB_AUDIENCE, client_id="tickr-web")})
+    assert resp.status == 200
+    assert remote(server, "GET", "/status", token=app_token)[0].status == 401
+    assert sign_in(server, grant(provider, sv=1), "Dana iPad")[0].status == 401
+    assert revocation.load(settings.revocation_path).accounts == {
+        ACCOUNT: 2, revocation.floor_key(ACCOUNT, True): 2}
+
+
+def test_a_revoke_while_web_sessions_are_off_still_ends_a_listed_one(settings, serve,  # noqa: F811
+                                                                     provider):
+    """A browser session stays on the list while web sessions are switched off; a revoke then
+    raises its recorded floor too, so its cookie never works again when the switch is back."""
+    on = serve(settings)
+    cookie, _, _ = opened(on, provider)
+    floors = revocation.load(settings.revocation_path).accounts
+    assert floors.get(revocation.floor_key(ACCOUNT, True)) == 0
+    off = serve(replace(settings, web=None))
+    apply(off, ACCOUNT, 3)
+    assert revocation.load(settings.revocation_path).accounts == {
+        ACCOUNT: 3, revocation.floor_key(ACCOUNT, True): 3}
+    again = serve(settings)
+    assert turned_away(again, cookie) == live.ACCESS_EXPIRED
 
 
 def test_idle_moves_only_with_owner_activity_and_never_past_the_end(settings, serve, provider):  # noqa: F811
@@ -288,18 +390,60 @@ def test_the_config_keeps_the_cookie_to_read_routes_and_apart_from_the_apps(tmp_
 
     from .test_server import ROOT
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    assert _web(cfg, RULES) is None  # off as shipped
-    on = replace(cfg, api=replace(cfg.api, web_session_enabled=True))
+    on = cfg  # on as shipped, with tickr-auth's issuer and pinned key
     assert _web(on, RULES).read_routes == frozenset(cfg.api.web_read_routes)
+    web = _web(on, RULES)
+    assert web.signin.issuer == cfg.api.web_signin_issuer != cfg.api.remote_signin_issuer
+    assert _web(on, RULES).signin.require_version
+    assert _web(replace(cfg, api=replace(cfg.api, web_session_enabled=False)), RULES) is None
     with pytest.raises(ConfigError, match="remote_signin_accounts"):
         _web(on, None)
     for change in ({"web_read_routes": ("/status", "/commands/stop")},
                    {"web_signin_clients": ("tickr-ios",)},
                    {"web_signin_audience": cfg.api.remote_signin_audience},
                    {"web_cookie_name": "tickr_session"},
-                   {"web_origin": "http://tickr.bot"}):
+                   {"web_origin": "http://tickr.bot"},
+                   {"web_signin_issuer": ""},
+                   {"web_signin_key_file": "config/signin/missing.pem"}):
         with pytest.raises(ConfigError):
             _web(replace(on, api=replace(on.api, **change)), RULES)
+
+
+def test_the_sites_rules_come_from_its_own_keys_and_leave_the_apps_alone(tmp_path, monkeypatch):
+    import tickr.version as running_code
+    from tickr import config
+    from tickr.api.server import _web
+    from tickr.config import ConfigError
+
+    from .test_server import ROOT
+    monkeypatch.setattr(running_code, "CODE_ROOT", tmp_path)
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    (tmp_path / "site.pem").write_bytes(other.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    (tmp_path / "broken.pem").write_text("-----BEGIN PUBLIC KEY-----\nnot a key\n", "ascii")
+    cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+    app = replace(RULES, require_version=False)
+    on = replace(cfg, api=replace(cfg.api, web_session_enabled=True, web_signin_issuer=AUTH_ISSUER,
+                                  web_signin_key_file="site.pem", web_signin_require_version=True))
+    web = _web(on, app)
+    assert (web.signin.issuer, web.signin.require_version) == (AUTH_ISSUER, True)
+    assert web.key == signin.load_key((tmp_path / "site.pem").read_text("ascii"))
+    assert (app.issuer, app.require_version) == (RULES.issuer, False)  # the apps' rules untouched
+    with pytest.raises(ConfigError, match="web_signin_key_file"):
+        _web(replace(on, api=replace(on.api, web_signin_key_file="broken.pem")), app)
+
+
+def test_the_site_may_require_the_security_version_while_the_apps_do_not(settings, serve,  # noqa: F811
+                                                                         provider):
+    web_rules = replace(settings.web, signin=replace(settings.web.signin, require_version=True))
+    apps = replace(settings.signin_rules, require_version=False)
+    server = serve(replace(settings, web=web_rules, signin_rules=apps))
+    unversioned = grant(provider, aud=WEB_AUDIENCE, client_id="tickr-web")
+    assert web(server, "POST", websession.SESSION_ROUTE,
+               body={"grant": unversioned})[0].status == 401
+    assert web(server, "POST", websession.SESSION_ROUTE,
+               body={"grant": web_grant(provider)})[0].status == 200
+    assert sign_in(server, grant(provider))[0].status == 200  # an app's grant needs no version
 
 
 def test_a_signed_out_tab_never_spends_the_shared_address_budget(settings, serve, provider):  # noqa: F811

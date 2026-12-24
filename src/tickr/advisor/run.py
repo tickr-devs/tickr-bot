@@ -54,6 +54,7 @@ from tickr.observers.loader import (
 from tickr.replay.clock import ClockFor, calendar_clock
 from tickr.replay.settings import ReplaySettings
 from tickr.research.records import load_records
+from tickr.research.sealed import refuse_sealed
 from tickr.research.settings import ResearchSettings
 from tickr.types import Bar
 
@@ -143,9 +144,11 @@ def run_advisor(
     out_dir: Path | None = None,
     notes: str = "",
 ) -> RunResult:
-    """Live mode: evidence from recorded trading days."""
+    """Live mode: evidence from recorded trading days, refused when one of them, or a record in
+    their files, lies in the sealed exam window (research/sealed.py)."""
     settings = config.advisor
     days = sorted(set(days))
+    refuse_sealed("--days", days=days)
     if len(days) < settings.min_days:
         raise AdvisorError(f"{len(days)} days given, [advisor] min_days is {settings.min_days}")
     decision_files, bar_files = [], []
@@ -158,10 +161,13 @@ def run_advisor(
         bar_files.append(bars)
     base = read_base(config, folder)
     calendar = SessionCalendar.load((config.root / config.session.calendar_file).parent)
+    records, bars_by_symbol = load_records(decision_files), captured_bars(bar_files)
+    refuse_sealed("decisions", days=[t for r in records for t in (r.bar_start, r.time)])
+    refuse_sealed("bars", days=[b.start for series in bars_by_symbol.values() for b in series])
     evidence = build_evidence(
         days=days,
-        records=load_records(decision_files),
-        bars_by_symbol=captured_bars(bar_files),
+        records=records,
+        bars_by_symbol=bars_by_symbol,
         strategy=base.name,
         version=base.version,
         research=research,

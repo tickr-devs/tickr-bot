@@ -1,7 +1,11 @@
 """Command line: `python -m tickr.backtest <step> ...`. See docs/backtest.md.
 
 Fetch steps read Massive's market data (read-only) and need its API key (`[massive]
-api_key_variable`); `select` and `run` are offline."""
+api_key_variable`); `select`, `run` and `lab` are offline.
+
+`run` and `select` refuse the sealed exam window (research/sealed.py). `lab` is `run` as the API
+starts it for the app's Lab, over the recent days of the nightly folder; the fetch steps store any
+day (`fetch-all` seeds the nightly folder), and `run` refuses a folder that holds a sealed one."""
 
 from __future__ import annotations
 
@@ -31,12 +35,16 @@ from tickr.backtest.universe import (
     write_pool,
     write_refused,
 )
-from tickr.calendar import CalendarRefused, SessionCalendar
+from tickr.calendar import CalendarRefused, MarketDay, SessionCalendar
 from tickr.config import Config, ConfigError
 from tickr.data.base import MarketDataError
 from tickr.lock import NIGHTLY_LOCK_FILE, AlreadyRunning, SingleInstanceLock
 from tickr.replay.errors import ReplayError, SettingsError
 from tickr.replay.settings import load_settings as load_replay_settings
+from tickr.research.errors import ResearchError
+from tickr.research.sealed import check_command, refuse_sealed
+
+TOOL = "backtest"  # the steps are named `backtest <step>` in the [sealed] lists
 
 
 def _calendar(cfg: Config) -> SessionCalendar:
@@ -52,10 +60,15 @@ RULE_LIQUID = "liquid"
 RULE_ALL = "all"
 
 
+def _daily_window(cfg: Config, first: date, last: date) -> list[MarketDay]:
+    """The sessions `select` reads: first..last and the earlier one it compares with."""
+    return fetch.daily_window(_calendar(cfg), first, last,
+                              cfg.market_data.history_max_lookback_days)
+
+
 def step_select(cfg: Config, settings: BacktestSettings, out: Path, first: date,
                 last: date, rule: str = RULE_GAINERS, daily: Path | None = None) -> Path:
-    window = fetch.daily_window(_calendar(cfg), first, last,
-                                cfg.market_data.history_max_lookback_days)
+    window = _daily_window(cfg, first, last)
     rows, refused = drop_unpriced(fetch.load_daily((daily or out) / fetch.DAILY_DIR))
     sessions = [d.ny_date for d in window]
     if rule == RULE_ALL:
@@ -131,36 +144,49 @@ def build_parser() -> argparse.ArgumentParser:
                          help="rolling folder (current/, staging/, raw/, nightly.json)")
     nightly.add_argument("--seed", type=Path, default=None,
                          help="a fetch-all folder to start from when current/ does not exist")
-    run = sub.add_parser("run")
-    run.add_argument("--out", type=Path, required=True, help="data directory (fetched)")
-    run.add_argument("--results", type=Path, required=True, help="output directory")
-    run.add_argument("--strategy", required=True, help="strategy module exposing create()")
-    run.add_argument("--values", type=Path, required=True, help="strategy.toml for create()")
-    run.add_argument("--last-sessions", type=int, default=None,
-                     help="replay only the pool days of the latest N sessions (ending at the "
-                          "pool's last day)")
-    run.add_argument("--end-day", type=date.fromisoformat, default=None,
-                     help="with --last-sessions: the window ends at this pool day instead of "
-                          "the pool's last day (--last-sessions 1 --end-day D replays day D)")
+    for name, text in (("run", "replay the fetched pool; refuses the sealed exam window"),
+                       ("lab", "the same replay for the app's Lab (started by the API)")):
+        run = sub.add_parser(name, help=text)
+        run.add_argument("--out", type=Path, required=True, help="data directory (fetched)")
+        run.add_argument("--results", type=Path, required=True, help="output directory")
+        run.add_argument("--strategy", required=True, help="strategy module exposing create()")
+        run.add_argument("--values", type=Path, required=True, help="strategy.toml for create()")
+        run.add_argument("--last-sessions", type=int, default=None,
+                         help="replay only the pool days of the latest N sessions (ending at "
+                              "the pool's last day)")
+        run.add_argument("--end-day", type=date.fromisoformat, default=None,
+                         help="with --last-sessions: the window ends at this pool day instead "
+                              "of the pool's last day (--last-sessions 1 --end-day D replays "
+                              "day D)")
     return parser
+
+
+# Every step of the parser; each is named in one [sealed] list of config/research.toml.
+COMMANDS = frozenset(f"{TOOL} {step}" for step in (
+    "fetch-universe", "fetch-daily", "select", "fetch-minutes", "fetch-all", "nightly", "run",
+    "lab"))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        check_command(f"{TOOL} {args.step}", COMMANDS)
         cfg = config.load(args.config)
         settings = load_settings(config.beside(args.config, args.settings, "backtest.toml"))
         replay_settings = load_replay_settings(
             config.beside(args.config, args.replay_settings, "replay.toml"),
             cfg.market_data.history_sessions)
         out: Path = args.out
-        if args.step == "run":
+        if args.step in ("run", "lab"):
             from tickr.backtest.run import run_backtest
 
             run_backtest(cfg, settings, replay_settings, out, args.results, args.strategy,
-                         args.values, args.last_sessions, args.end_day)
+                         args.values, args.last_sessions, args.end_day,
+                         live=args.step == "lab")
             return 0
         if args.step == "select":
+            window = _daily_window(cfg, args.first, args.last)
+            refuse_sealed("--first..--last", first=window[0].ny_date, last=args.last)
             step_select(cfg, settings, out, args.first, args.last, args.rule, args.daily)
             return 0
         if args.step == "nightly":
@@ -196,7 +222,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"backtest refused: another nightly fetch holds {exc}; it goes on", file=sys.stderr)
         return 2
     except (BacktestError, MarketDataError, ConfigError, CalendarRefused,
-            ReplayError, SettingsError, OSError, tomllib.TOMLDecodeError) as exc:
+            ReplayError, SettingsError, ResearchError, OSError, tomllib.TOMLDecodeError) as exc:
         print(f"backtest refused: {exc}", file=sys.stderr)
         return 2
     return 0

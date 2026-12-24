@@ -17,7 +17,7 @@ ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/
           "/password/set", "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start",
           "/passkey/register/finish", "/live/proof", "/broker/grant", "/email/request",
           "/email/sign-in", "/recovery/register/start", "/recovery/register/finish",
-          "/recovery/codes", "/recovery/request")
+          "/recovery/codes", "/recovery/request", "/methods")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
 CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on",
                       "recovery-codes", "broker-key")
@@ -425,8 +425,7 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError(f'[sync] deployment: "{NO_DEPLOYMENT}" or 32 lowercase hex digits')
     if not RECIPIENT.fullmatch(cfg.sync.recipient):
         raise ConfigError("[sync] recipient: lowercase letters, 1 to 32")
-    if cfg.sync.enrollment_enabled:
-        # Enrollment needs the operator's record outside both backup sets first.
-        raise ConfigError("[sync] enrollment_enabled: the operator record is not built yet")
+    if cfg.sync.enrollment_enabled and cfg.sync.deployment == NO_DEPLOYMENT:
+        raise ConfigError("[sync] enrollment_enabled needs a deployment id")
     if not cfg.server.path_prefix.startswith("/") or cfg.server.path_prefix.endswith("/"):
         raise ConfigError("[server] path_prefix: starts with / and does not end with /")

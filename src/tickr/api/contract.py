@@ -37,6 +37,7 @@ from tickr.advisor_files import Verdict as HoldoutVerdict
 from tickr.api.reasons import (
     ADVISOR_REFUSED,
     NIGHTLY_REFUSED,
+    WINDOW,
     Reason,
     prose_reasons,
     prose_reasons_or,
@@ -1420,6 +1421,18 @@ class DaySession(StrEnum):
     NONE = "none"  # no session: a weekend or a market closure
 
 
+class DayPart(StrEnum):
+    """What the bot has of a New York date (GET /days): an app shows a part of a day only when
+    the day lists it. A reader takes a value it does not know as nothing to show."""
+
+    LIVE = "live"  # the present: open positions, bot state, room left, quotes; today only
+    EVENTS = "events"  # journal rows of that date: /events
+    BARS = "bars"  # captured minutes: /bars
+    SCREENERS = "screeners"  # captured screener lists: the first stages of /flow
+    SYMBOLS = "symbols"  # recorded discovery passes: /symbols and /movers
+    DECISIONS = "decisions"  # the decision file: /watching, /skipped, /decisions, /observers
+
+
 @dataclass(frozen=True)
 class DaySummary:
     """One New York date with records: closed trades, a bot run, or captured market data."""
@@ -1438,6 +1451,9 @@ class DaySummary:
     # calendar, for the apps' day picker; null when the calendar does not cover the date or
     # cannot be read (the apps keep the row and never guess).
     session: DaySession | None = _added_later(None)
+    # Added after version 1 shipped (2026-12-24): the parts of the day the bot has, in the order
+    # of DayPart; null only from an older API.
+    parts: tuple[DayPart, ...] | None = _added_later(None)
 
 
 @dataclass(frozen=True)
@@ -3195,6 +3211,8 @@ _SKIPPED = (Admission.REFUSED, Admission.NOT_EVALUATED)
 _COOLDOWN = re.compile(r"(?P<symbol>\S+) closed at a loss at (?P<since>\S+); "
                        r"no entry before (?P<until>\S+)")
 _AFTER_LAST_ENTRY = re.compile(r"last entry was (?P<since>\S+)")
+_BEFORE_FIRST_ENTRY = re.compile(
+    r"(?P<window>" + WINDOW + r"): first entry is (?P<until>\S+)")
 _OUTSIDE_SESSION = re.compile(r"(?P<now>\S+) is outside (?P<open>[0-9]{2}:[0-9]{2}:[0-9]{2})-"
                               r"(?P<close>[0-9]{2}:[0-9]{2}:[0-9]{2}) New York")
 _ISO_TIME_IN_TEXT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}")
@@ -3235,6 +3253,11 @@ def refusal_of(cause: str | None) -> RefusalV1 | None:
         if match is None or (since := _recorded_time(match["since"])) is None:
             return unknown
         message = "the session's last entry time had passed"
+    elif code_text == AdmissionCause.BEFORE_FIRST_ENTRY:
+        match = _BEFORE_FIRST_ENTRY.fullmatch(detail)
+        if match is None or (until := _recorded_time(match["until"])) is None:
+            return unknown
+        message = f"the {match['window']} session's first entry time had not come"
     elif code_text == AdmissionCause.OUTSIDE_REGULAR_SESSION:
         match = _OUTSIDE_SESSION.fullmatch(detail)
         if match is None or _recorded_time(match["now"]) is None:

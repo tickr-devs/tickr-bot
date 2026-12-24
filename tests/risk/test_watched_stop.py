@@ -138,14 +138,40 @@ def test_with_the_stream_down_blind_waits_for_one_reconnect() -> None:
     assert blind and blind[0] > float(LIM.stream_down_blind_seconds)
 
 
-def test_a_watch_gap_is_blind() -> None:
-    state = WatchState(started=0.0, last_check=0.0, breach_checks=1)
-    gap = float(LIM.max_gap_seconds) + 1
-    result = watch(STOP, q("9.80", "9.82"), NOW, gap, state, LIM)
-    assert result.verdict is Watch.BLIND and "watch gap" in result.cause
-    assert result.state.last_check == gap and result.state.breach_checks == 1
-    # The exit is priced from the book the gap check itself received, when it is usable.
-    assert result.state.last_usable_bid == D("9.80")
+SAFE = WatchState(started=0.0, last_check=0.0, last_safe=0.0)
+LONG = float(LIM.blind_seconds) * 2  # a gap longer than the blind time
+
+
+def test_a_watch_gap_with_a_usable_book_above_the_stop_holds() -> None:
+    result = watch(STOP, q("9.90", "9.92"), NOW, LONG, SAFE, LIM)
+    assert result.verdict is Watch.HOLD and result.state.last_safe == LONG
+
+
+def test_the_blind_clock_starts_at_the_check_after_a_gap_that_began_safe() -> None:
+    result = watch(STOP, None, NOW, LONG, SAFE, LIM)
+    assert result.verdict is Watch.HOLD
+    blind = float(LIM.blind_seconds)
+    assert watch(STOP, None, NOW, LONG + blind, result.state, LIM).verdict is Watch.HOLD
+    assert watch(STOP, None, NOW, LONG + blind + 1, result.state, LIM).verdict is Watch.BLIND
+
+
+def test_a_gap_after_a_check_without_a_book_counts_in_full() -> None:
+    lost = watch(STOP, None, NOW, 1.0, SAFE, LIM)
+    assert lost.verdict is Watch.HOLD
+    assert watch(STOP, None, NOW, LONG, lost.state, LIM).verdict is Watch.BLIND
+
+
+def test_a_book_under_the_stop_after_a_gap_counts_as_one_check() -> None:
+    result = watch(STOP, q("9.80", "9.82"), NOW, LONG, SAFE, LIM)
+    assert result.verdict is Watch.HOLD and result.state.breach_checks == 1
+    waiting = WatchState(started=0.0, last_check=0.0, breach_checks=LIM.confirm_checks - 1)
+    assert watch(STOP, q("9.80", "9.82"), NOW, LONG, waiting, LIM).verdict is Watch.BREACH
+
+
+def test_prints_under_the_stop_during_a_gap_breach_without_a_book() -> None:
+    prints = [(D("9.70"), NOW - timedelta(seconds=s)) for s in range(LIM.confirm_checks, 0, -1)]
+    result = watch(STOP, None, NOW, LONG, SAFE, LIM, prints=prints, newest_print=prints[-1])
+    assert result.verdict is Watch.BREACH
 
 
 @pytest.mark.parametrize("quote", [None, q("9.80", "9.81"), q("0", "9.95")])

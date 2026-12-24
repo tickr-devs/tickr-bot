@@ -8,6 +8,8 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from tickr.backtest import fetch
 from tickr.backtest.gate import RULE_GAINER, RULE_POOL, GainerGate
 from tickr.backtest.report import bootstrap_interval, bot_view, price_bucket, stats
@@ -46,11 +48,12 @@ class Spy:
         return Decision(self.name, self.version, context.symbol, Verdict.WATCH, ())
 
 
-def rising(symbol: str, start: str, step: str, count: int, volume: str) -> list[Bar]:
+def rising(symbol: str, start: str, step: str, count: int, volume: str,
+           day: date = TODAY) -> list[Bar]:
     bars, price = [], Decimal(start)
     for i in range(count):
         close = price + Decimal(step)
-        bars.append(Bar(symbol, minute(TODAY, i), price, close + Decimal("0.05"),
+        bars.append(Bar(symbol, minute(day, i), price, close + Decimal("0.05"),
                         price - Decimal("0.05"), close, Decimal(volume)))
         price = close
     return bars
@@ -315,3 +318,32 @@ def test_the_holdout_splits_on_every_session_not_only_those_with_candidates(tmp_
     holdout = json.loads((results / "report.json").read_text())["holdout"]
     # The last 33% of ten sessions is three: 11-11 .. 11-13, whatever days had candidates.
     assert holdout["starts"] == "2026-11-11" and holdout["calendar_sessions"] == 10
+
+
+def _sealed_data(out, day, prior):
+    write_symbol(out, "ABCD", [b for d in prior for b in flat_bars("ABCD", d, "20", "3000")]
+                 + rising("ABCD", "20", "0.30", 30, "300000", day))
+    write_pool([PoolEntry(day, 1, "ABCD", Decimal(20), Decimal(29), Decimal(50),
+                          Decimal(10**8))], out / "pool.csv")
+    write_caps([CapRecord(day, 1, 1)], out / "pool_cap.csv")
+
+
+@pytest.mark.parametrize(("day", "prior", "what"), [
+    (date(2026, 7, 2), [date(2026, 6, d) for d in (25, 26, 29, 30)] + [date(2026, 7, 1)],
+     "the replayed window"),
+    (date(2026, 8, 17), [date(2026, 8, d) for d in (10, 11, 12, 13, 14)],
+     "ABCD.jsonl"),  # only its history sessions are sealed
+])
+def test_a_sealed_day_refuses_the_run_but_not_the_lab(tmp_path, capsys, day, prior, what):
+    from tickr.backtest.__main__ import main
+
+    out = tmp_path / "data"
+    _sealed_data(out, day, prior)
+    for step, code in (("run", 2), ("lab", 0)):
+        assert main(["--config", str(ROOT / "config" / "bot.toml"), step, "--out", str(out),
+                     "--results", str(tmp_path / step), "--strategy",
+                     "tickr.strategy.price_action_v1", "--values",
+                     str(ROOT / "strategies" / "price-action-v1" / "strategy.toml")]) == code
+        assert (tmp_path / step).exists() is (code == 0)
+    err = capsys.readouterr().err
+    assert "backtest refused: sealed_window: " in err and what in err

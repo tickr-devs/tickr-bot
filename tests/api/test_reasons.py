@@ -5,15 +5,18 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from tickr.api import contract, reasons
+from tickr.api.contract import UNKNOWN_CAUSE
 from tickr.engine.core import Fence
 from tickr.risk.daily import check_daily
 from tickr.risk.sizing import check_size
+from tickr.risk.timers import WindowKind
 from tickr.runtime.live_switch import PAUSE_UNKNOWN
 
 CORE = Path(reasons.__file__).resolve().parent.parent / "engine" / "core.py"
@@ -176,6 +179,10 @@ def test_size_and_daily_refusals_carry_their_values():
     ("BROKER_READ_STALE", "last broker read 31.06 s ago > 30 s", {"age": "31.1", "limit": "30"}),
     ("PRICE_OUTSIDE_WINDOW", "ask 12.40 outside 12.00..limit 12.10",
      {"ask": "12.40", "entry_low": "12.00", "limit": "12.10"}),
+    ("PRICE_OUTSIDE_WINDOW", "ask 11.90 below the window 12.00",
+     {"ask": "11.90", "entry_low": "12.00"}),
+    ("BEFORE_FIRST_ENTRY", "post-market: first entry is 2026-11-16T16:05:00-05:00",
+     {"time": "16:05"}),
     ("GATE_CLOSED", "trading is disabled for environment 'paper'",
      {"gate": "trading_disabled", "environment": "paper"}),
     ("ENTRY_BUDGET_UNAVAILABLE", "no request budget for the entry order", {}),
@@ -183,6 +190,41 @@ def test_size_and_daily_refusals_carry_their_values():
 ])
 def test_refusal_params(code, detail, params):
     assert _refusal(code, detail) == params
+
+
+@pytest.mark.parametrize("window", list(WindowKind))
+def test_a_refusal_carries_its_values_in_every_trading_window(window):
+    """The windows' names hold a hyphen outside the regular session ("pre-market")."""
+    assert _refusal("QUOTE_STALE", f"quote 6.2 s old > 5 s ({window})") == {
+        "age": "6.2", "limit": "5"}
+    assert _refusal("SPREAD_TOO_WIDE", f"spread 0.0312 > 0.02 ({window})") == {
+        "spread": "3.12", "limit": "2"}
+    assert _refusal("STRATEGY_NOT_EXTENDED",
+                    f"price-action-v3 is not allowed to enter in the {window}") == {
+        "strategy": "price-action-v3"}
+
+
+def test_a_refusal_before_the_first_entry_keeps_its_code_and_time():
+    refusal = contract.refusal_of(
+        "BEFORE_FIRST_ENTRY: pre-market: first entry is 2026-11-16T04:05:00-05:00")
+    assert refusal is not None
+    assert refusal.code == "BEFORE_FIRST_ENTRY"
+    assert refusal.until == datetime.fromisoformat("2026-11-16T04:05:00-05:00")
+
+
+@pytest.mark.parametrize("detail", [
+    "pre-market: first entry is soon",
+    "lunch: first entry is 2026-11-16T04:05:00-05:00",
+])
+def test_a_first_entry_refusal_in_no_known_shape_is_not_guessed(detail):
+    refusal = contract.refusal_of(f"BEFORE_FIRST_ENTRY: {detail}")
+    assert refusal is not None and refusal.code == UNKNOWN_CAUSE
+
+
+@pytest.mark.parametrize("spread", ["0.03.1", "1E", "1-2", "1E999999"])
+def test_a_spread_that_is_no_number_is_never_sent_as_a_percent(spread):
+    assert _refusal("SPREAD_TOO_WIDE", f"spread {spread} > 0.02 (regular)") == {}
+    assert _refusal("SPREAD_TOO_WIDE", f"spread 0.03 > {spread} (regular)") == {}
 
 
 # ---------------------------------------------------------------- the API's own prose

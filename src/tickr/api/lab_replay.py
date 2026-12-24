@@ -2,7 +2,7 @@
 `[api] lab_replay_sessions` sessions of the backtest data already fetched (docs/backtest.md), or
 over one of its pool days, optionally compared with a second version over the same window.
 
-The API process starts `python -m tickr.backtest run --last-sessions N` (with `--end-day D`
+The API process starts `python -m tickr.backtest lab --last-sessions N` (with `--end-day D`
 for one day) as a child process under `nice`, in the repo root, writing into
 `<data_dir>/<[api] lab_replay_results_dir>/<run_id>/<leg>/`. A comparison runs its two versions
 one after the other, never side by side. It never fetches market data and never touches the
@@ -382,7 +382,7 @@ class LabReplay:
                  day: date | None) -> list[str]:
         s = self.settings
         command = ["nice", "-n", str(s.niceness), sys.executable, "-m", "tickr.backtest",
-                   "--config", str(s.config_path), "run", "--out", str(s.data),
+                   "--config", str(s.config_path), "lab", "--out", str(s.data),
                    "--results", str(run / leg["dir"]), "--strategy", leg["module"],
                    "--values", str(s.root / STRATEGIES_DIR / leg["folder"] / STRATEGY_FILE),
                    "--last-sessions", str(sessions)]

@@ -24,6 +24,7 @@ from tickr.api import reasons
 from tickr.api.after import AfterSettings, Closes, trade_after
 from tickr.api.causes import safe_cause
 from tickr.api.cleanday import JournalFold, clean_days
+from tickr.api.journal import JournalDays
 from tickr.api.performance import performance
 from tickr.api.settled import DayBarsIndex, PastDayBuildFailed
 from tickr.archive import existing
@@ -35,7 +36,14 @@ from tickr.calendar import (
     ny_date_of,
 )
 from tickr.config import Config
-from tickr.data.capture import BARS_EXTENDED_FILE, BARS_FILE, CapturedBarsDays, CaptureError
+from tickr.data.capture import (
+    BARS_EXTENDED_FILE,
+    BARS_FILE,
+    DISCOVERY_FILE,
+    SCREENER_FILE,
+    CapturedBarsDays,
+    CaptureError,
+)
 from tickr.engine.core import (
     OPEN_TRADE_STATES,
     ORDER_HELD,
@@ -51,6 +59,7 @@ from tickr.engine.core import (
     order_from_row,
     trade_from_row,
 )
+from tickr.observers.log import DecisionLog
 from tickr.risk.timers import WindowKind
 from tickr.store import IN_LIST_LIMIT, MIGRATIONS, Store, marks
 from tickr.types import Bar, OrderState
@@ -454,6 +463,7 @@ class HistoryPaths:
     capture: Path  # <capture_dir>/<environment>
     calendar: Path  # the session calendar's folder (clean-day verdicts)
     reconcile_max_gap_seconds: Decimal  # [orders]: clean-day verdicts
+    decisions: Path  # <decisions_dir>/<environment>
 
     @classmethod
     def from_config(cls, config: Config) -> HistoryPaths:
@@ -461,7 +471,8 @@ class HistoryPaths:
         return cls(config.environment_name, config.database,
                    data / config.market_data.capture_dir / config.environment_name,
                    (config.root / config.session.calendar_file).parent,
-                   config.orders.reconcile_max_gap_seconds)
+                   config.orders.reconcile_max_gap_seconds,
+                   DecisionLog.from_config(config).directory)
 
 
 # Fences on one of a closing trade's orders that stop the close from going on by itself.
@@ -532,6 +543,7 @@ class History:
         self._session_calendar: SessionCalendar | None = None
         # The clean-day journal fold, extended per request with the new rows only (T17).
         self._fold = JournalFold(paths.environment)
+        self._journal_days = JournalDays()
         self._fold_lock = threading.Lock()
 
     # ------------------------------------------------------------ sources
@@ -760,6 +772,18 @@ class History:
             return None
         return self._bars_file(day)
 
+    def index_bars(self, day: date, today: date) -> None:
+        """Index past `day`'s captured bars with the present code, where there are any."""
+        path = self._indexed(day, today)
+        if path is None or self.bars_index is None:
+            return
+        try:
+            self.bars_index.refresh(day, path, lambda: self._index_build(day, today))
+        except PastDayBuildFailed as exc:
+            raise HistoryUnavailable(safe_cause(exc)) from exc
+        except (OSError, ValueError) as exc:
+            raise HistoryUnavailable(f"bars index unreadable ({type(exc).__name__})") from exc
+
     def _symbols_on(self, day: date, today: date) -> tuple[str, ...]:
         """The symbols with captured bars that start on `day`, sorted."""
         path = self._indexed(day, today)
@@ -827,6 +851,20 @@ class History:
             if store is not None:
                 store.close()
 
+    def _journaled(self) -> frozenset[date]:
+        """The New York dates the journal has rows of (what GET /events reads): a run started the
+        day before and one whose rows a verdict cannot read count too."""
+        store = self._open()
+        if store is None:
+            return frozenset()
+        try:
+            with self._fold_lock:
+                return self._journal_days.read(store)
+        except sqlite3.Error as exc:
+            raise HistoryUnavailable(f"database unreadable ({type(exc).__name__})") from exc
+        finally:
+            store.close()
+
     def past_days_with_bars(self, today: date) -> list[date]:
         """The New York dates before `today` with captured bars, newest first (a weekend day
         the bot only started on has a capture folder without any)."""
@@ -834,15 +872,30 @@ class History:
                 if d < today and self._bars_file(d) is not None]
 
     def bars_indexed(self, day: date, today: date) -> bool:
-        """Whether past `day`'s bars answer from their index on disk."""
+        """Whether past `day`'s bars are indexed on disk by the present code."""
         path = self._indexed(day, today)
         return path is not None and self.bars_index is not None and (
             self.bars_index.kept(day, path))
+
+    def _parts(self, day: date, today: date, ran: bool) -> tuple[api.DayPart, ...]:
+        """What the bot has of `day`, by the files and rows that exist (nothing is parsed).
+        `ran`: the journal holds rows of that date."""
+        folder = self.paths.capture / day.isoformat()
+        has = {
+            api.DayPart.LIVE: day == today,
+            api.DayPart.EVENTS: ran,
+            api.DayPart.BARS: self._bars_file(day) is not None,
+            api.DayPart.SCREENERS: existing(folder / SCREENER_FILE) is not None,
+            api.DayPart.SYMBOLS: existing(folder / DISCOVERY_FILE) is not None,
+            api.DayPart.DECISIONS: existing(
+                DecisionLog(self.paths.decisions).path(day)) is not None}
+        return tuple(part for part in api.DayPart if has[part])
 
     def days(self, today: date) -> api.DaysV1:
         trades, runs = self._read_db()
         dates = runs | self._capture_days() | {ny_date_of(t.closed_at) for t in trades}
         clean = self._clean(dates, today)
+        journaled = self._journaled()
         calendar = self._calendar()
         summaries = []
         for day in sorted(dates, reverse=True):
@@ -854,7 +907,8 @@ class History:
                 result_gross_usd=sum((t.result_gross_usd for t in of_day), ZERO),
                 result_net_usd=total_net(of_day),
                 has_bars=self._bars_file(day) is not None, clean=clean[day],
-                session=day_session(calendar, day)))
+                session=day_session(calendar, day),
+                parts=self._parts(day, today, day in journaled)))
         return api.DaysV1(environment=self.paths.environment, days=tuple(summaries))
 
     def day(self, day: date, today: date) -> api.DayV1:

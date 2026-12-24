@@ -22,21 +22,37 @@ BAR_KEYS = frozenset({"symbol", "start", "open", "high", "low", "close", "volume
 PRICE_KEYS = ("open", "high", "low", "close")
 
 
-def _decimal(path: str, line: int, key: str, raw: object) -> Decimal:
+class Known:
+    """Values already read, by the text they were written as, so a file that repeats them parses
+    each text once and its bars share one object per text."""
+
+    def __init__(self) -> None:
+        self.decimals: dict[str, Decimal] = {}
+        self.starts: dict[str, datetime] = {}
+        self.symbols: dict[str, str] = {}
+
+
+def _decimal(path: str, line: int, key: str, raw: object, known: Known) -> Decimal:
     if not isinstance(raw, str):
         raise BarFileError(path, line, f"{key} must be a string, got {type(raw).__name__}")
+    value = known.decimals.get(raw)
+    if value is not None:
+        return value
     try:
         value = Decimal(raw)
     except InvalidOperation as exc:
         raise BarFileError(path, line, f"{key} is not a decimal: {raw!r}") from exc
     if not value.is_finite():
         raise BarFileError(path, line, f"{key} is not finite: {raw!r}")
+    known.decimals[raw] = value
     return value
 
 
-def _start(path: str, line: int, raw: object) -> datetime:
+def _start(path: str, line: int, raw: object, known: Known) -> datetime:
     if not isinstance(raw, str):
         raise BarFileError(path, line, "start must be an ISO-8601 string")
+    if raw in known.starts:
+        return known.starts[raw]
     try:
         start = datetime.fromisoformat(raw)
     except ValueError as exc:
@@ -45,6 +61,7 @@ def _start(path: str, line: int, raw: object) -> datetime:
         raise BarFileError(path, line, f"start must be UTC with an explicit offset: {raw!r}")
     if start.second != 0 or start.microsecond != 0:
         raise BarFileError(path, line, f"start is not on a whole minute: {raw!r}")
+    known.starts[raw] = start
     return start
 
 
@@ -58,32 +75,32 @@ def parse_bar(path: str, line: int, text: str) -> Bar:
     return bar_from_record(path, line, record)
 
 
-def bar_from_record(path: str, line: int, record: dict[str, object]) -> Bar:
-    """The bar of one decoded line (`parse_bar` without the JSON step), refused the same way."""
-    keys = set(record)
-    if keys != BAR_KEYS:
+def bar_from_record(path: str, line: int, record: dict[str, object],
+                    known: Known | None = None) -> Bar:
+    """The bar of one decoded line (`parse_bar` without the JSON step), refused the same way. A
+    reader of many lines passes one `known` for them all."""
+    known = known or Known()
+    if record.keys() != BAR_KEYS:
+        keys = set(record)
         missing = sorted(BAR_KEYS - keys)
         unknown = sorted(keys - BAR_KEYS)
         raise BarFileError(path, line, f"keys mismatch: missing={missing} unknown={unknown}")
     symbol = record["symbol"]
     if not isinstance(symbol, str) or not symbol or symbol != symbol.strip():
         raise BarFileError(path, line, f"symbol is not a non-empty string: {symbol!r}")
-    prices = {key: _decimal(path, line, key, record[key]) for key in PRICE_KEYS}
-    volume = _decimal(path, line, "volume", record["volume"])
-    if any(price <= 0 for price in prices.values()):
+    opened, high, low, close = (_decimal(path, line, key, record[key], known)
+                                for key in PRICE_KEYS)
+    volume = _decimal(path, line, "volume", record["volume"], known)
+    if opened <= 0 or high <= 0 or low <= 0 or close <= 0:
         raise BarFileError(path, line, "prices must be positive")
     if volume < 0:
         raise BarFileError(path, line, "volume must not be negative")
-    if prices["high"] < max(prices["open"], prices["close"], prices["low"]):
+    if high < opened or high < close or high < low:
         raise BarFileError(path, line, "high is below open, close or low")
-    if prices["low"] > min(prices["open"], prices["close"]):
+    if low > opened or low > close:
         raise BarFileError(path, line, "low is above open or close")
-    return Bar(
-        symbol=symbol,
-        start=_start(path, line, record["start"]),
-        volume=volume,
-        **prices,
-    )
+    return Bar(known.symbols.setdefault(symbol, symbol),
+               _start(path, line, record["start"], known), opened, high, low, close, volume)
 
 
 def load_bars(paths: Iterable[Path]) -> dict[str, tuple[Bar, ...]]:

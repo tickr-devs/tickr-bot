@@ -28,7 +28,7 @@
   secrets (`<n>:<base64 of 32 bytes>`, an entry of `[secrets] data_key_variable`).
 - `reseal`: seal every stored TOTP secret again with the newest data key (after adding one).
 - `public-key`: print the public half of the current grant key (PEM, not a secret), for the
-  bot's `[api] remote_signin_key_file`.
+  bot's `[api] web_signin_key_file` (and `remote_signin_key_file` once the apps sign in here).
 """
 
 from __future__ import annotations

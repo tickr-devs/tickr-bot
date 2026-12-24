@@ -142,7 +142,7 @@ class Writer:
         offsite = self._config.offsite_alarm
         failures: list[str] = []
         pushes: list[dict[str, Any] | None] = []
-        alert = apns_payload(None, offsite.push_title, offsite.push_body, True)
+        alert = apns_payload(None, offsite.push_title, offsite.push_body, True, localized=True)
         for device in self._devices(PushTokenKind.ALERT, failures):
             if device.bundle_id not in self._config.alerts.apns_topics:
                 failures.append(f"device {short_hash(device.token)} left out: topic-refused")

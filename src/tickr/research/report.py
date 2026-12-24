@@ -27,6 +27,7 @@ from tickr.research import refusals as rf
 from tickr.research import slippage as sl
 from tickr.research import whatif as wi
 from tickr.research.compare import DiffResult
+from tickr.research.errors import ResearchError
 from tickr.research.records import DecisionRecord
 from tickr.research.settings import ResearchSettings
 
@@ -256,38 +257,60 @@ SLIPPAGE_DAY_COLUMNS = (
 # against its intended or trigger price, the counts and the aggregates stay.
 SLIPPAGE_SEALED_COLUMNS = frozenset({"stop_price", "stop_fill_price", "entry_price",
                                      "realized_loss_usd"})
+# Printed on a sealed day. A column in neither set of its table is refused there, so a new one
+# is classified before a sealed day shows it.
+SLIPPAGE_SHOWN_COLUMNS = frozenset({
+    "day", "trade_id", "symbol", "close_cause", "stop_quantity", "slippage_usd",
+    "slippage_percent", "sold_quantity", "planned_loss_usd", "cause"})
+SLIPPAGE_DAY_SEALED_COLUMNS = frozenset({"realized_loss_usd"})
+SLIPPAGE_DAY_SHOWN_COLUMNS = frozenset({
+    "day", "stopped_trades", "measured_trades", "planned_loss_usd", "stop_slippage_usd",
+    "stop_slippage_percent"})
 # The operations summary of every day, sealed days included: NOT a replay input (the replay
 # refuses its format, `tickr.replay.measured`).
 OPERATIONS_NOTE = ("operations evidence over every live day, sealed days included; never a "
                    "replay input: the replay reads slippage_summary.json")
 
 
-def _withheld(columns: frozenset[str], withhold: Callable[[date], bool]):
-    def value(row: Any, column: str) -> Any:
-        return None if column in columns and withhold(row.day) else getattr(row, column)
-    return value
+def _classified(columns: Iterable[str], withheld: frozenset[str], shown: frozenset[str]) -> None:
+    unknown = sorted(set(columns) - withheld - shown)
+    if unknown:
+        raise ResearchError(f"columns not classified for a sealed day: {unknown}; refused")
+
+
+def _sealed_rows(rows: Sequence[Any], columns: Sequence[str], withheld: frozenset[str],
+                 shown: frozenset[str], hidden: Callable[[Any], bool]) -> list[list[Any]]:
+    """The cells of `rows`; a row where `hidden(row)` is true leaves `withheld` empty."""
+    sealed = [hidden(row) for row in rows]
+    if any(sealed):
+        _classified(columns, withheld, shown)
+    return [[None if hide and c in withheld else getattr(row, c) for c in columns]
+            for row, hide in zip(rows, sealed, strict=True)]
 
 
 def write_slippage(trades: Sequence[sl.StoppedTrade], environment: str | None, out_dir: Path,
-                   places: int, withhold: Callable[[date], bool]) -> dict[str, Any]:
+                   places: int, withhold: Callable[[date, date], bool]) -> dict[str, Any]:
     """`slippage_trades.csv`, `slippage_days.csv`, `slippage_summary.json` (the file the
     replay's `measured_slippage_file` selects, `tickr.replay.measured`) and
     `slippage_operations.json`.
 
-    `withhold(day)` is true for a day of the sealed exam window (research/sealed.py). Its trade
-    rows keep the stop slippage and leave `SLIPPAGE_SEALED_COLUMNS` empty; its day row leaves
-    the realized P&L empty. `slippage_summary.json` counts only the days outside the window and
-    lists the excluded ones. `slippage_operations.json` counts every day, its realized P&L is
+    `withhold(first, last)` is true when a day of first..last is in the sealed exam window
+    (research/sealed.py). A trade open on such a day keeps the stop slippage and leaves
+    `SLIPPAGE_SEALED_COLUMNS` empty; the row of the day it closed on leaves the realized P&L
+    empty. `slippage_summary.json` counts only the other trades and lists the days with an
+    excluded one. `slippage_operations.json` counts every day, its realized P&L is
     null when a sealed day is among them, and its own format keeps it out of the replay."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    trade_value = _withheld(SLIPPAGE_SEALED_COLUMNS, withhold)
-    day_value = _withheld(frozenset({"realized_loss_usd"}), withhold)
-    _write_csv(out_dir / "slippage_trades.csv", SLIPPAGE_TRADE_COLUMNS,
-               ([trade_value(t, c) for c in SLIPPAGE_TRADE_COLUMNS] for t in trades), places)
+    hidden = {t.trade_id for t in trades if withhold(t.first_day, t.day)}
+    hidden_days = {t.day for t in trades if t.trade_id in hidden}
     days = sl.by_day(trades)
-    _write_csv(out_dir / "slippage_days.csv", SLIPPAGE_DAY_COLUMNS,
-               ([day_value(d, c) for c in SLIPPAGE_DAY_COLUMNS] for d in days), places)
-    sealed_days = [d.day.isoformat() for d in days if d.day is not None and withhold(d.day)]
+    trade_rows = _sealed_rows(trades, SLIPPAGE_TRADE_COLUMNS, SLIPPAGE_SEALED_COLUMNS,
+                              SLIPPAGE_SHOWN_COLUMNS, lambda t: t.trade_id in hidden)
+    day_rows = _sealed_rows(days, SLIPPAGE_DAY_COLUMNS, SLIPPAGE_DAY_SEALED_COLUMNS,
+                            SLIPPAGE_DAY_SHOWN_COLUMNS, lambda d: d.day in hidden_days)
+    _write_csv(out_dir / "slippage_trades.csv", SLIPPAGE_TRADE_COLUMNS, trade_rows, places)
+    _write_csv(out_dir / "slippage_days.csv", SLIPPAGE_DAY_COLUMNS, day_rows, places)
+    sealed_days = [d.isoformat() for d in sorted(hidden_days)]
 
     def totals(group: sl.SlippageGroup, realized: bool) -> dict[str, Any]:
         return {"stopped_trades": group.stopped_trades, "measured_trades": group.measured_trades,
@@ -301,10 +324,9 @@ def write_slippage(trades: Sequence[sl.StoppedTrade], environment: str | None, o
           {"format": OPERATIONS_FORMAT, "note": OPERATIONS_NOTE, "environment": environment,
            "days": [d.day.isoformat() for d in days if d.day is not None],
            "sealed_days": sealed_days, **totals(every, not sealed_days)}, places)
-    open_trades = [t for t in trades if not withhold(t.day)]
+    open_trades = [t for t in trades if t.trade_id not in hidden]
     body = {"format": MEASURED_FORMAT, "label": "measured", "environment": environment,
-            "days": [d.day.isoformat() for d in days
-                     if d.day is not None and not withhold(d.day)],
+            "days": sorted({t.day.isoformat() for t in open_trades}),
             "sealed_days_excluded": sealed_days,
             **totals(sl.group(open_trades, None), True)}
     return _json(out_dir / "slippage_summary.json", body, places)
@@ -341,28 +363,44 @@ FILL_ASSUMED = {
 # The slippage of each fill against its limit or quote, delays, shares and fees stay.
 FILL_SEALED_COLUMNS = frozenset({"entry_limit", "entry_fill", "entry_ask", "exit_fill",
                                  "exit_bid"})
+FILL_SHOWN_COLUMNS = frozenset({
+    "day", "trade_id", "symbol", "entry_shares", "entry_vs_limit_usd", "entry_vs_quote_usd",
+    "entry_quote_age_s", "entry_delay_s", "exit_shares", "exit_vs_quote_usd", "exit_delay_s",
+    "shares_filled", "fees_usd", "cause"})
+# The figures of a day, all printed on a sealed one.
+FILL_METRICS_SHOWN = frozenset({
+    "trades", "entry_slippage_vs_limit_percent", "entry_slippage_vs_quote_percent",
+    "entry_quote_trades", "stopped_trades", "stop_slippage_percent",
+    "exit_slippage_vs_quote_percent", "exit_quote_trades", "fee_trades", "trades_without_fees",
+    "fees_per_trade_usd", "fees_per_share_usd", "entry_delay_median_s", "entry_delay_max_s",
+    "exit_delay_median_s", "exit_delay_max_s"})
 FEES_ASSUMPTION = "none: the replay and the backtest are gross of fees (no fee model in config)"
 
 
 def write_fill_quality(sets: Sequence[tuple[str, Sequence[fq.TradeFill],
                                             Sequence[sl.StoppedTrade]]],
                        assumed: dict[str, Decimal], out_dir: Path, places: int,
-                       withhold: Callable[[date], bool]) -> dict[str, Any]:
+                       withhold: Callable[[date, date], bool]) -> dict[str, Any]:
     """Per set (label, trades, stopped trades): `<label>/fill_quality_trades.csv` and
     `<label>/fill_quality_days.csv` (one row per day, then `all`); `fill_quality_compare.csv`
     (metric, assumed, one column per set, and the second minus the first when there are two);
-    `fill_quality_summary.json`. On a day where `withhold(day)` is true (the sealed exam window)
-    the trade rows leave `FILL_SEALED_COLUMNS` empty."""
+    `fill_quality_summary.json`. A trade where `withhold(first day, last day)` is true (it was
+    open on a day of the sealed exam window) leaves `FILL_SEALED_COLUMNS` empty."""
+    def hidden(trade: Any) -> bool:
+        return withhold(trade.first_day, trade.day)
+
     out_dir.mkdir(parents=True, exist_ok=True)
-    value = _withheld(FILL_SEALED_COLUMNS, withhold)
     overall = {}
     for label, trades, stopped in sets:
         folder = out_dir / label
         folder.mkdir(exist_ok=True)
         _write_csv(folder / "fill_quality_trades.csv", FILL_TRADE_COLUMNS,
-                   ([value(t, c) for c in FILL_TRADE_COLUMNS] for t in trades), places)
+                   _sealed_rows(trades, FILL_TRADE_COLUMNS, FILL_SEALED_COLUMNS,
+                                FILL_SHOWN_COLUMNS, hidden), places)
         days = sorted({t.day for t in trades})
         rows = [(d, fq.metrics(trades, stopped, d)) for d in [*days, None]]
+        if any(hidden(t) for t in (*trades, *stopped)):
+            _classified(rows[-1][1], frozenset(), FILL_METRICS_SHOWN)
         columns = ("day", *rows[-1][1])
         _write_csv(folder / "fill_quality_days.csv", columns,
                    ([d if d is not None else "all", *m.values()] for d, m in rows), places)

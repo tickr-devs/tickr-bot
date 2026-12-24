@@ -151,6 +151,7 @@ def _routing(config_path: Path, alerts: config_module.AlertsConfig) -> Routing:
 
 
 LIVE_ACTIVITY_TEST = "live-activity-test"
+LIVE_ACTIVITY_CHANNEL_PROBE = "live-activity-channel-probe"
 
 
 def _live_activity_test(config_path: Path) -> int:
@@ -169,6 +170,40 @@ def _live_activity_test(config_path: Path) -> int:
                         ended=ended_to_feed(feed_path(cfg.root, cfg.run.data_dir, cfg.alerts)))
     ok = live_activity.test_activity(cfg, client, WATCHDOG_NOW, time.sleep, _emit)
     return int(ExitCode.READY) if ok else int(ExitCode.FAILED)
+
+
+def _live_activity_channel_probe(config_path: Path) -> int:
+    """How often APNs takes broadcasts on one channel (`live_activity.probe_channels`): one JSON
+    line per step; 0 when every probe channel was made and deleted."""
+    cfg = config_module.load(config_path)
+    from tickr.runtime import live_activity
+    from tickr.runtime.alerts import ApnsClient, ended_to_feed
+    from tickr.runtime.push_tokens import PushTokenStore
+    store = PushTokenStore(cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file,
+                           cfg.root / cfg.run.data_dir / cfg.api.remote_devices_file,
+                           cfg.root / cfg.run.data_dir / cfg.api.remote_revocation_file)
+    # As the watchdog: a sign-in that expired is told to the feed when its tokens are dropped.
+    client = ApnsClient(cfg.alerts, store,
+                        ended=ended_to_feed(feed_path(cfg.root, cfg.run.data_dir, cfg.alerts)))
+    # A stop signal (`docker stop` of the run's container) raises here, so the probe's finally
+    # deletes the step's channel and prints its counts, as Ctrl-C does.
+    previous = {sig: signal.signal(sig, _probe_stop) for sig in STOP_SIGNALS}
+    try:
+        ok = live_activity.probe_channels(cfg, client, WATCHDOG_NOW, time.sleep, _emit)
+    except ProbeStopped:
+        ok = False
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    return int(ExitCode.READY) if ok else int(ExitCode.FAILED)
+
+
+class ProbeStopped(BaseException):
+    """A stop signal reached the channel probe (raised in its main thread by `_probe_stop`)."""
+
+
+def _probe_stop(signum: int, frame: FrameType | None) -> None:
+    raise ProbeStopped(signal.Signals(signum).name)
 
 
 def _alert(config_path: Path, environment: str | None, kind: AlertKind, text: str) -> bool:
@@ -690,6 +725,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser(LIVE_ACTIVITY_TEST,
                    help="start a test Live Activity on the iPhone, push [live_activity] "
                         "test_updates priority 5 updates, then end it")
+    sub.add_parser(LIVE_ACTIVITY_CHANNEL_PROBE,
+                   help="measure how often APNs takes broadcasts on one channel, at "
+                        "[live_activity] probe_intervals_seconds and priorities 10 and 5")
     units = sub.add_parser("render-systemd", help="write systemd units for a Linux server")
     units.add_argument("--out", type=Path, required=True,
                        help="output folder: the units, the timers and ports.env")
@@ -736,6 +774,8 @@ def main(argv: list[str] | None = None) -> int:
             return int(ExitCode.READY) if shown else int(ExitCode.FAILED)
         if args.command == LIVE_ACTIVITY_TEST:
             return _live_activity_test(args.config)
+        if args.command == LIVE_ACTIVITY_CHANNEL_PROBE:
+            return _live_activity_channel_probe(args.config)
         if args.command == "render-systemd":
             return _render_systemd(args)
         if args.command == REQUEST_RESTART:

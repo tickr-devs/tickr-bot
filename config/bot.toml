@@ -234,8 +234,11 @@ regular_trail_escalate_seconds = 90
 # Regular-session trailing: widest Massive book, (ask - bid) / mid, whose bid may raise the stop; a wider book raises
 # nothing. A chosen setting, not measured; read by Engine._trail_broker.
 regular_trail_max_spread_ratio = 0.02
-# Bot-watched stop: seconds between two completed watch checks of a trade above which the watch is blind (a hung read or
-# a stuck pass). Not measured yet: revisit with recorded extended-hours data; read by risk.watched_stop.
+# Bot-watched stop: seconds between two completed watch checks of a trade above which nobody watched it meanwhile (a hung
+# read, a stuck pass). Such a gap sells nothing by itself: it is journaled (watched-stop-gap) and, when the check before
+# it saw a usable book above the stop, the blind clock starts at the check after it. One broker call may take the
+# connection's connect plus read timeout, which is longer. Not measured yet: revisit with the recorded gaps; read by
+# risk.watched_stop and the engine.
 extended_watch_max_gap_seconds = 10
 # Hand-over of a regular trade to the post-market (16:00): most seconds from this run's last pass with the regular session
 # open (its broker stop then verified working) to the hand-over pass for that stop to count as having protected the
@@ -670,7 +673,7 @@ remote_signin_require_version = false
 remote_revocation_file = "remote-revocation.json"
 # Third loopback port, for tickr-auth only: answers POST /internal/revoke and nothing else, never behind a proxy;
 # 0 = off (the listener is not opened); read by the api server at start.
-revoke_port = 0
+revoke_port = 8771
 # File holding the SHA-256 (hex) of the bearer token tickr-auth presents on revoke_port, relative to data_dir; the
 # token itself is only in tickr-auth's secret; missing = every revoke refused; read by the api server (revoke_port).
 revoke_token_hash_file = "revoke-token-sha256.txt"
@@ -706,8 +709,9 @@ auth_sync_enroll_socket = "/run/tickr-auth-sync/enroll.sock"
 # This deployment's id, equal to tickr-auth's [sync] deployment (32 lowercase hex digits); "none" = not installed, so
 # `auth-sync-enroll` refuses before asking; read by that command (auth_sync_enabled).
 auth_sync_deployment = "none"
-# The logical recipient this API enrolls as, equal to tickr-auth's [sync] recipient (Paper and Live share it); read by
-# `auth-sync-enroll` (auth_sync_enabled).
+# The logical recipient this API enrolls as, equal to tickr-auth's [sync] recipient (Paper and Live share it); lowercase
+# letters, 1 to 32; a new name binds the API again after a restore (docs/auth.md); read by `auth-sync-enroll`
+# (auth_sync_enabled).
 auth_sync_recipient = "api"
 # Host folder holding tickr-auth's snapshot socket (2750, owner tickr-auth, group = this account's; made by tickr-infra's
 # tickr-auth-setup), mounted read-only into the API's container at the folder of auth_sync_socket; read by
@@ -715,7 +719,7 @@ auth_sync_recipient = "api"
 auth_sync_host_dir = "/srv/tickr/auth/sync"
 # Whether the tickr.bot site may sign a browser in on the remote port (POST /web/session, a cookie session,
 # api/websession.py); needs remote_signin_accounts; read by the api server at start.
-web_session_enabled = false
+web_session_enabled = true
 # The site's exact origin: web requests must carry it as Origin, and CORS answers only it; read by the api server.
 web_origin = "https://tickr.bot"
 # `aud` of the site's grants (tickr-auth [grant] web_audience): only POST /web/session accepts it, never POST /session;
@@ -723,6 +727,16 @@ web_origin = "https://tickr.bot"
 web_signin_audience = "https://api.tickr.bot/web"
 # The site's client ids (tickr-auth [grant] web_clients); never one of remote_signin_clients; read by the api server.
 web_signin_clients = ["tickr-web"]
+# The site grants' issuer (`iss`), exactly, for POST /web/session and the broker key process ([broker_keys]); apart from
+# remote_signin_issuer so the site signs in through tickr-auth while the apps still use tickr.bot; read by the api
+# server and the key process.
+web_signin_issuer = "https://api.tickr.bot/auth"
+# The pinned public key of that issuer (PEM, like remote_signin_key_file), relative to the checkout the running code is
+# loaded from; read by the api server at start while web_session_enabled is true.
+web_signin_key_file = "config/signin/tickr-auth.pem"
+# Whether a site grant without the account's security version (claim `sv`) is refused; true once the issuer is
+# tickr-auth, which always signs it; read by the api server (POST /web/session).
+web_signin_require_version = true
 # Name of the browser session cookie; the __Host- prefix makes the browser require Secure, Path=/ and no Domain;
 # read by the api server.
 web_cookie_name = "__Host-tickr_session"
@@ -740,7 +754,8 @@ web_cors_max_age_seconds = 600
 # change) is reachable with the cookie, but DELETE /devices (sign the account's other devices out) on that socket when
 # "/devices" is listed, and POST /account/onboarding/tour-seen (mark the account's tour seen) when "/account/onboarding"
 # is; read by the api server.
-web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/account/onboarding", "/broker"]
+web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/skipped", "/account/onboarding",
+                   "/broker"]
 # Whether the site's page may enter, choose and remove a broker key (POST /broker/key on its live socket, handed to the
 # credentials worker; needs an environment with a credential_state_file); off answers 404; read by the api server.
 web_broker_keys_enabled = false
@@ -765,9 +780,10 @@ device_sign_out_window_seconds = 600
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
 # then (a token that expires and refreshes); read by the api server (POST /session, /session/refresh).
 remote_access_token_seconds = 900
-# How long a refresh token lives from its issue, seconds: 30 days, so a device used at least once a month stays signed
-# in and one left unused for longer signs in again; each refresh issues a new one and retires the old; read by the api
-# server (POST /session, /session/refresh).
+# How long a refresh token lives from the sign-in or the last refresh, seconds: 30 days, so a device used at least once
+# a month stays signed in and one left unused for longer signs in again; a refresh replaces the token and retires the
+# old, while a sign-in bound to its device's key (bound_sessions_enabled) keeps its token and only the end moves; read
+# by the api server (POST /session, /session/refresh).
 remote_refresh_token_seconds = 2592000
 # How long one sign-in lasts at most, however often it refreshes, seconds: 90 days, so every device proves the owner's
 # passkey or second factor at tickr.bot again at least once a quarter; read by the api server (POST /session).
@@ -777,7 +793,7 @@ remote_session_max_seconds = 7776000
 # off ignores the header and every refresh replaces the token. Sign-ins already bound stay bound either way. A bot
 # version without this key cannot read a device list that holds one, so turn it on only once the version to roll back
 # to has it too; read by the api server at start.
-bound_sessions_enabled = false
+bound_sessions_enabled = true
 # The remote port's public origin, scheme and host exactly as the apps call it: a proof signs this and the route, so
 # one made for another server is refused; read by the api server (POST /session, /session/refresh).
 bound_session_origin = "https://api.tickr.bot"
@@ -993,8 +1009,8 @@ next_session_search_days = 10
 training_progress_file = "training-progress.json"
 # Folder, relative to data_dir, where the API keeps the built answers of past days (GET /flow, /watching, /symbols,
 # /movers, /observers, /skipped; one folder per environment and NY date), so a past day picked in the apps shows at
-# once; rebuilt whenever an input file, the config or the code changes; read and written by the api server
-# (api/settled.py).
+# once; rebuilt before it answers when an input file changes, and ahead of a pick, in the night, after a config or
+# code change; read and written by the api server (api/settled.py).
 settled_cache_dir = "api-settled"
 # Past days whose built answers the API keeps in memory (least recently read dropped first), count; read by the api
 # server (api/settled.py).
@@ -1845,11 +1861,21 @@ test_seconds = 60
 # so the iPhone log's receive times give the priority 5 delivery delay that sizes keepalive_seconds and
 # stale_after_seconds; 0 = start and end only; read by runtime.live_activity.
 test_updates = 10
+# Seconds between two broadcasts in each step of the channel probe (`python -m tickr.runtime
+# live-activity-channel-probe`): one step per value and per priority (10, then 5), each on a channel of its own that
+# no card listens on, so the printed 429 counts measure how often APNs takes broadcasts on one channel; read by
+# runtime.live_activity.
+probe_intervals_seconds = [60, 30, 15, 10]
+# Broadcasts each step of the channel probe sends, probe_intervals_seconds apart; read by runtime.live_activity.
+probe_pushes = 20
 # Title of the alert a start push carries (iOS starts an activity by push only with an alert that has a title and a
-# body); the product name, the same in every language; read by runtime.live_activity.
+# body); the product name, the same in every language; sent as the app's String Catalog key (loc-key), so a change
+# here needs the same key in tickr-ios, and it holds no % (iOS reads it as a format string); read by
+# runtime.live_activity.
 start_alert_title = "Tickr.bot"
 # Body of that alert, one short English line; without a body iOS logs "start without an alert configuration" and
-# drops the start; read by runtime.live_activity.
+# drops the start; sent as the app's String Catalog key (loc-key, Spanish there; an app without it shows this
+# English text), so a change here needs the same key in tickr-ios, and it holds no %; read by runtime.live_activity.
 start_alert_body = "Trading day started"
 
 [offsite_alarm]
@@ -1867,9 +1893,12 @@ file = "offsite-alarm.json"
 # offsite_max_age_seconds, set above this), since a watchdog stopped before the server leaves tokens and content that
 # may be stale. Each write is one copy to the bucket by the heartbeat; read by runtime.offsite.
 refresh_seconds = 60
-# Title of the alert push the function sends to every device's alert token, time-sensitive; read by runtime.offsite.
+# Title of the alert push the function sends to every device's alert token, time-sensitive; also sent as the apps'
+# String Catalog key (title-loc-key), so a change here needs the same key in tickr-ios, and it holds no % (iOS
+# reads it as a format string); read by runtime.offsite.
 push_title = "Tickr.bot server silent"
-# Body of that alert push, one short English line; read by runtime.offsite.
+# Body of that alert push, one short English line; also sent as the apps' String Catalog key (loc-key, Spanish
+# there), so a change here needs the same key in tickr-ios, and it holds no %; read by runtime.offsite.
 push_body = "No heartbeat from the bot server: the bot can neither act nor report until it answers again."
 # Text of the Telegram message the function sends to [alerts] Telegram chat; read by runtime.offsite.
 telegram_text = "Tickr.bot server silent: no heartbeat from the bot server. Check it in AWS."

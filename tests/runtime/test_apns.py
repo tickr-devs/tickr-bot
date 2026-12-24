@@ -926,6 +926,29 @@ def test_the_unlisted_holders_are_the_apis_names():
     assert {devices.LOCAL, devices.SIMULATOR} == UNLISTED_HOLDERS
 
 
+def test_the_web_prefix_is_the_apis():
+    from tickr.api import devices
+    from tickr.runtime.push_tokens import WEB_PREFIX
+    assert devices.WEB_PREFIX == WEB_PREFIX
+
+
+def test_a_browser_session_is_judged_by_the_sites_floor(tmp_path):
+    """The same rule as api/revocation.py `refused`: a site session by `web-<account>`, an app
+    by `<account>`, so a site version never ends an app's sign-in nor the reverse."""
+    from tickr.runtime.push_tokens import ENDED, PushTokenStore
+    family = "ab" * 16
+
+    def row(name):
+        return {"name": name, "session": {"family": family, "account": "1",
+                                          "security_version": 2}}
+    listed, floors = tmp_path / "devices.json", tmp_path / "revocation.json"
+    listed.write_text(json.dumps({"devices": [row("Dana iPhone"), row("web-0a1b")]}), "ascii")
+    floors.write_text(json.dumps({"accounts": {"1": 0, "web-1": 5},
+                                  "unbound_revoked": False}), "ascii")
+    store = PushTokenStore(tmp_path / "push.json", listed, floors)
+    assert store.holders() == {"Dana iPhone": family, "web-0a1b": ENDED}
+
+
 def test_the_watchdog_relays_the_api_s_authority_alerts_too(tmp_path):
     line = {"title": "Tickr Sandbox: auth-authority", "text": "sign-ins refused", "at": "t"}
     raw = json.dumps(line).encode()

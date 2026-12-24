@@ -31,7 +31,7 @@ a move without height has none, with its cause.
 Outcomes are price moves, never called profit. What-if results are simulated with the replay's
 conservative fill model and prove nothing about real fills.
 
-## Sealed exam window: what no research command reads
+## Sealed exam window: what no offline command reads
 
 The sealed exam data (backlog R20, `docs/promotion.md` rung 0) has one home, the `[sealed]` table
 of the repository's `config/research.toml`: `ranges` (closed `[first, last]` date ranges, today
@@ -50,13 +50,27 @@ sealed day, print no per-decision or per-symbol return, no model score and nothi
 model output, and their numbers are operational evidence only, never used to choose a model,
 label, threshold or feature.
 
-The table names every command in exactly one list; a command in neither (or a list naming a
-command that does not exist) is refused:
+The table names every command of `tickr.research`, `tickr.replay` and `tickr.backtest` (the last
+two with their tool's name) in exactly one list; a command in none (or a list naming a command
+that does not exist) is refused:
 
 - `sealed_commands`: `calibration`, `decide`, `diff`, `gate`, `observers`,
-  `outcomes`, `sizing`, `whatif`. Every input of a sealed day is refused.
+  `outcomes`, `sizing`, `whatif`, `replay run`, `backtest run`, `backtest select`.
+  Every input of a sealed day is refused.
 - `execution_commands`: `fill-quality`, `latency`, `refusals`, `slippage`. The bot's own
   records of sealed days pass; a sealed market-data input is still refused.
+- `live_commands`: the `backtest` downloads (`fetch-universe`, `fetch-daily`, `fetch-minutes`,
+  `fetch-all`, `nightly`), which store data, choose the pool the Lab replays and report no result,
+  and `backtest lab`, the replay the API starts for the app's Lab. They run on any day; the
+  commands above and the advisor refuse their files by date.
+
+The API shows the operator the bot's recent days (observers, what-if) through the Python functions,
+not these commands, so the checks sit in the command entry points.
+
+Every date of a contributing record counts: both times of a quote, the entry and the exit of a
+trade, every bar of a file that is read (history sessions included), and the days a cached summary
+was summed over. A trade of the bot held through a sealed day counts as sealed, also when it opened
+and closed outside the window.
 
 Each command checks before it computes anything. A refusal stops the whole run with
 `research refused: sealed_window: <input> touches the sealed exam window on <day>` (exit 2, no
@@ -64,9 +78,14 @@ output written); a sealed day is never dropped while the rest is reported.
 
 | Command | Refused on a sealed day | Passes on a sealed day (own records) |
 |---|---|---|
-| `gate` | `--start..--end` (before any file is opened), every trade day, every `--covered-days` day | - |
+| `gate` | `--start..--end` (before any file is opened), every trade's entry and exit, every `--covered-days` day | - |
 | `outcomes`, `whatif`, `observers` | every decision's `time` and `bar_start`, every bar | - |
-| `decide` | every bar | - |
+| `decide`, `replay run` | every bar | - |
+| `backtest run` | every session of the window, every pool day, every bar of a minute file it reads | - |
+| `backtest select` | `--first..--last` and the earlier session it compares with | - |
+| the replay's `measured_slippage_file` (every command that simulates fills) | every day in its `days`; a file without them | - |
+| `tickr.advisor --days` | every day named (before a file is opened), every decision and bar in their files | - |
+| `tickr.advisor --backtest`, `tickr.advisor.judge` | the report's window; the advisor also every trade, signal and minute bar | - |
 | `diff` | every decision of each record set | - |
 | `calibration`, `sizing` | every answer's `day` (the answers file must carry the column) | - |
 | `latency` | every captured quote (`--quotes` is market data and required, so in practice the whole command) | - |
@@ -74,13 +93,15 @@ output written); a sealed day is never dropped while the rest is reported.
 | `slippage` | - | the database's stopped trades; absolute prices and P&L withheld, never in the replay feed (below) |
 | `refusals` | - | the bot's decision records: platform refusal causes only (below) |
 
-What an execution report prints for a sealed day:
+What an execution report prints for a sealed day (a column of its trade and day tables that
+`research/report.py` lists neither as shown nor as withheld refuses the run):
 
 - `slippage`: each trade row keeps its stop slippage (`slippage_usd`, `slippage_percent`,
   against the stop's trigger price) and its quantities, and leaves `stop_price`,
   `stop_fill_price`, `entry_price` and `realized_loss_usd` empty; the day row keeps its sums but
   not `realized_loss_usd`. `slippage_summary.json`, the replay's `measured_slippage_file` feed,
-  counts only days outside the window and lists the others in `sealed_days_excluded`.
+  counts only trades outside the window and lists the days of the others in
+  `sealed_days_excluded`.
   `slippage_operations.json` (format `tickr-slippage-operations-v1`) counts every live day for
   operations, sealed days included (`sealed_days`, realized P&L null when one is among them); it
   is never a replay input and the replay refuses it.
@@ -470,7 +491,7 @@ refused): `horizons_minutes`, `atr_period`, `session_timezone`
 `gate_positive_months`, `gate_window_months` and `gate_drop_best_percent` (`gate` reads them as
 SENSITIVITY parameters K, M and X, never pass or fail; the backlog R23 numbers: 2 of 3 months,
 best 1%) and `gate_tail_percents` (`gate`).
-`[sealed]` holds the sealed exam window and the two command lists (see "Sealed exam window"
+`[sealed]` holds the sealed exam window and the three command lists (see "Sealed exam window"
 above); the `--settings` file may leave it out, because only the repository's own file is read
 for it.
 What-if and `decide` use `config/replay.toml`, so they fill and replay exactly like the replay. Every
