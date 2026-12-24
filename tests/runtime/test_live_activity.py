@@ -147,7 +147,8 @@ def test_start_at_the_first_fill_then_updates_only_on_change(world):
     assert aps["attributes-type"] == world.cfg.live_activity.attributes_type
     assert aps["attributes"] == {}
     live = world.cfg.live_activity
-    assert aps["alert"] == {"title": live.start_alert_title, "body": live.start_alert_body}
+    assert aps["alert"] == {"title": {"loc-key": live.start_alert_title},
+                            "body": {"loc-key": live.start_alert_body}}
     assert "dismissal-date" not in aps
     assert aps["content-state"] == {
         "state": "open", "day_pnl_cents": -107, "stops_confirmed_at": None,
@@ -1006,7 +1007,8 @@ def test_the_test_activity_starts_updates_and_ends_without_the_state_file(world)
     assert _token(start) == START_TOKEN and _aps(start)["event"] == "start"
     assert _aps(start)["content-state"]["state"] == "open"
     assert _aps(start)["content-state"]["positions"] == []
-    assert _aps(start)["alert"] == {"title": live.start_alert_title, "body": live.start_alert_body}
+    assert _aps(start)["alert"] == {"title": {"loc-key": live.start_alert_title},
+                                    "body": {"loc-key": live.start_alert_body}}
     assert "alert" not in _aps(end)
     assert _token(end) == UPDATE_TOKEN and _aps(end)["event"] == "end"
     assert _aps(end)["content-state"]["state"] == "flat"
@@ -1583,6 +1585,14 @@ def test_a_malformed_retired_list_makes_the_state_file_unreadable(world, retired
     path.write_text(json.dumps(state))
     world.publisher = world.new_publisher()
     assert {"state_file": "unreadable (ValueError)"} in world.journal
+
+
+def test_a_start_alert_text_sent_as_a_catalog_key_holds_no_format_sign():
+    base = config_module.load(BOT)
+    for field in ("start_alert_title", "start_alert_body"):
+        with pytest.raises(config_module.ConfigError, match="must not hold %"):
+            config_module.check_live_activity(replace(base.live_activity, **{field: "Up 5%"}),
+                                              base.alerts)
 
 
 class Throttling(Wire):

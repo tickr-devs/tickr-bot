@@ -304,7 +304,9 @@ All sessions:
 
 Unattended days:
 - **A13** The Live Activity alert title in EN and ES through the app's strings (today the product
-  name, which needs no translation). Status: proposed.
+  name, which needs no translation). Status: done (the start alert and the off-server alarm push
+  are sent as String Catalog keys, with Spanish in tickr-ios; the per-kind `ApnsNotifier` alerts
+  stay English).
 - **T21** The per-address token limit of the sign-in API (old repo #874) can lock the owner's phone
   out behind a carrier NAT, where many phones share one address (review of old repo #874). Status: done
   (a paired device's own token is served from a blocked address, `api/authlimit.py`). tickr-auth's own
