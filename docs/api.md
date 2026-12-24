@@ -2322,11 +2322,12 @@ decision file keeps the text):
   has), or `UNKNOWN` (see below). The schema lists the closed set.
 - `message`: the detail as a sentence without raw timestamps. For most codes it is the recorded
   detail itself (`1 own position(s) open`); `SYMBOL_COOLDOWN`, `AFTER_LAST_ENTRY`,
-  `OUTSIDE_REGULAR_SESSION` and `SESSION_TIMES_INVALID` get a fixed sentence and their times move
+  `BEFORE_FIRST_ENTRY`, `OUTSIDE_REGULAR_SESSION` and `SESSION_TIMES_INVALID` get a fixed sentence and their times move
   to the fields below.
 - `since` / `until`: wire times (UTC, milliseconds) or `null`. `SYMBOL_COOLDOWN`: `since` is when
   the losing trade closed and `until` when the cooldown ended (no entry in that symbol before it).
-  `AFTER_LAST_ENTRY`: `since` is the session's last entry time, `until` is `null`. Every other
+  `AFTER_LAST_ENTRY`: `since` is the session's last entry time, `until` is `null`.
+  `BEFORE_FIRST_ENTRY`: `until` is the window's first entry time, `since` is `null`. Every other
   code: both `null`.
 - `params`: the values in the detail, for a translated sentence (`{}` when the code has none or
   the detail is in no known shape; then show `message`): `POSITION_LIMIT_REACHED` `{open,
@@ -2334,12 +2335,15 @@ decision file keeps the text):
   `QUOTE_STALE` `{age, limit}`; `CLOCK_INVALID` `{seconds}` (a broker read in the future);
   `QUOTE_TIME_INVALID` `{seconds, limit}`; `CALENDAR_UNKNOWN` `{calendar}`;
   `CALENDAR_DAY_MISMATCH` `{calendar_day, today}`; `HALF_DAY` `{day}`;
-  `OUTSIDE_REGULAR_SESSION` `{open, close}`; `AFTER_LAST_ENTRY` `{time}`; `SYMBOL_COOLDOWN`
+  `OUTSIDE_REGULAR_SESSION` `{open, close}`; `AFTER_LAST_ENTRY` and `BEFORE_FIRST_ENTRY` `{time}`
+  (`HH:MM` New York); `STRATEGY_NOT_EXTENDED` `{strategy}`; `SYMBOL_COOLDOWN`
   `{symbol, until}` (`until` as `HH:MM`); `DECISION_NOT_ENTER` `{verdict}`;
   `DECISION_NOT_ACTIVE` `{strategy, version, active}`; `DECISION_INCOMPLETE` `{fields}`;
   `DECISION_INVALID` `{stop, entry_low, entry_high}`; `ORDER_PRICES_INVALID` `{limit, entry_low,
   entry_high}` or `{stop, limit}`; `QUOTE_SYMBOL_MISMATCH` `{quote_symbol, symbol}`;
-  `QUOTE_INVALID` `{bid, ask}`; `PRICE_OUTSIDE_WINDOW` `{ask, entry_low, limit}`;
+  `QUOTE_INVALID` `{bid, ask}`; `SPREAD_TOO_WIDE` `{spread, limit}` (both in percent: `3.12`
+  for a recorded ratio of `0.0312`); `PRICE_OUTSIDE_WINDOW` `{ask, entry_low, limit}` or `{ask,
+  entry_low}` (a resting buy with the ask already under its window);
   `QUANTITY_NOT_WHOLE` `{quantity}`; `QUANTITY_BELOW_ONE` `{quantity, maximum}`;
   `NOTIONAL_OVER_CAP` `{notional, cap}`; `PLANNED_LOSS_OVER_LIMIT` `{planned_loss, limit}`;
   `DAILY_MONEY_UNKNOWN` `{missing}`; `DAILY_CEILING` `{room, ceiling, realized, reserved,

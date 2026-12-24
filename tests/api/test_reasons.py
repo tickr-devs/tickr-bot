@@ -210,9 +210,21 @@ def test_a_refusal_before_the_first_entry_keeps_its_code_and_time():
     assert refusal is not None
     assert refusal.code == "BEFORE_FIRST_ENTRY"
     assert refusal.until == datetime.fromisoformat("2026-11-16T04:05:00-05:00")
-    # A detail whose time cannot be read is not guessed.
-    odd = contract.refusal_of("BEFORE_FIRST_ENTRY: pre-market: first entry is soon")
-    assert odd is not None and odd.code == UNKNOWN_CAUSE
+
+
+@pytest.mark.parametrize("detail", [
+    "pre-market: first entry is soon",
+    "lunch: first entry is 2026-11-16T04:05:00-05:00",
+])
+def test_a_first_entry_refusal_in_no_known_shape_is_not_guessed(detail):
+    refusal = contract.refusal_of(f"BEFORE_FIRST_ENTRY: {detail}")
+    assert refusal is not None and refusal.code == UNKNOWN_CAUSE
+
+
+@pytest.mark.parametrize("spread", ["0.03.1", "1E", "1-2", "1E999999"])
+def test_a_spread_that_is_no_number_is_never_sent_as_a_percent(spread):
+    assert _refusal("SPREAD_TOO_WIDE", f"spread {spread} > 0.02 (regular)") == {}
+    assert _refusal("SPREAD_TOO_WIDE", f"spread 0.03 > {spread} (regular)") == {}
 
 
 # ---------------------------------------------------------------- the API's own prose

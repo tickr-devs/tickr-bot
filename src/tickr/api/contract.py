@@ -37,6 +37,7 @@ from tickr.advisor_files import Verdict as HoldoutVerdict
 from tickr.api.reasons import (
     ADVISOR_REFUSED,
     NIGHTLY_REFUSED,
+    WINDOW,
     Reason,
     prose_reasons,
     prose_reasons_or,
@@ -3195,7 +3196,8 @@ _SKIPPED = (Admission.REFUSED, Admission.NOT_EVALUATED)
 _COOLDOWN = re.compile(r"(?P<symbol>\S+) closed at a loss at (?P<since>\S+); "
                        r"no entry before (?P<until>\S+)")
 _AFTER_LAST_ENTRY = re.compile(r"last entry was (?P<since>\S+)")
-_BEFORE_FIRST_ENTRY = re.compile(r"(?P<window>\S+): first entry is (?P<until>\S+)")
+_BEFORE_FIRST_ENTRY = re.compile(
+    r"(?P<window>" + WINDOW + r"): first entry is (?P<until>\S+)")
 _OUTSIDE_SESSION = re.compile(r"(?P<now>\S+) is outside (?P<open>[0-9]{2}:[0-9]{2}:[0-9]{2})-"
                               r"(?P<close>[0-9]{2}:[0-9]{2}:[0-9]{2}) New York")
 _ISO_TIME_IN_TEXT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}")
