@@ -84,8 +84,9 @@ class DayKey(NamedTuple):
 
 
 def code_key(package: Path = PACKAGE) -> str:
-    """SHA-256 of every .py file under `package` (relative path and content), so answers kept
-    on disk by another version of the code are never served."""
+    """SHA-256 of every .py file under `package` (relative path and content): the code part of
+    `DayKey.release` and of a bars index's name, so what another version of the code built is
+    known as such and built again (`older` serves it until then)."""
     digest = hashlib.sha256()
     for path in sorted(package.rglob("*.py")):
         digest.update(path.relative_to(package).as_posix().encode("utf-8"))
@@ -239,16 +240,22 @@ class SettledAnswers:
 
     def _trim_disk(self, written: date) -> None:
         """Delete day folders beyond the `disk_days` newest ones, except the day just written."""
-        days = []
-        for entry in self.folder.iterdir():
-            try:
-                days.append((date.fromisoformat(entry.name), entry))
-            except ValueError:
-                continue  # not a day folder: never ours to delete
-        for day, entry in sorted(days, reverse=True)[self.disk_days:]:
+        for day in self.days()[self.disk_days:]:
             if day == written:  # its reader has not read it yet
                 continue
-            shutil.rmtree(entry, ignore_errors=True)
+            shutil.rmtree(self.folder / day.isoformat(), ignore_errors=True)
+
+    def days(self) -> list[date]:
+        """The days with a folder on disk, newest first. OSError when it cannot be listed."""
+        found = []
+        for entry in self.folder.iterdir() if self.folder.is_dir() else ():
+            try:
+                day = date.fromisoformat(entry.name)
+            except ValueError:
+                continue
+            if entry.name == day.isoformat():  # anything else is not a day folder of ours
+                found.append(day)
+        return sorted(found, reverse=True)
 
 
 BuildBars = Callable[[], Mapping[str, Sequence[BarV1]]]  # every symbol's bars on the day

@@ -189,6 +189,40 @@ def test_an_older_answer_in_another_format_is_built_again(api, cfg, monkeypatch)
     assert api.settled.get(DAY, key, "/skipped") is not None
 
 
+def test_an_older_bars_index_in_another_format_is_built_again(api, cfg, monkeypatch):  # noqa: F811
+    _records(cfg)
+    _past(api)
+    good = api.history.bars("ABCD", DAY, NEXT)
+    _release(api)
+    builds = []
+    original = History._bars_v1_on
+    monkeypatch.setattr(History, "_bars_v1_on",
+                        lambda self, *a: builds.append(a) or original(self, *a))
+    assert api.history.bars("ABCD", DAY, NEXT) == good
+    assert builds == []
+    monkeypatch.setattr(settled, "INDEX_FORMAT", "another layout")
+    assert api.history.bars("ABCD", DAY, NEXT) == good
+    assert len(builds) == 1
+
+
+def test_a_kept_day_without_bars_is_built_again_after_a_release(api, cfg):  # noqa: F811
+    """The warm's list comes from the days with bars; a day without any that was picked has
+    kept answers too, and must not stay with an old release's."""
+    _write(DecisionLog.from_config(cfg), _record())
+    _past(api)
+    assert api.past_days_to_keep(NEXT) == []
+    _body(api, "/flow")
+    _release(api)
+    key = api.settled_key(DAY, NEXT)
+    assert not api.settled.kept(DAY, key)
+    assert api.past_days_to_keep(NEXT) == [DAY] and api.past_days_to_keep(DAY) == []
+    api.warmer.enabled = True
+    api.warmer.on_request(NEXT)
+    api.warmer.thread.join()
+    assert api.settled.kept(DAY, key)
+    assert api.past_day_done(DAY, NEXT)
+
+
 def test_a_bars_index_deleted_while_it_is_read_is_read_again(api, cfg, monkeypatch):  # noqa: F811
     """A newer build deletes the older index a request may be reading: the missing symbol file
     must not read as a symbol without bars."""

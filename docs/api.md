@@ -2205,9 +2205,11 @@ restart or a release:
 
 Today is always built live. The API builds past days ahead of their first pick (`api/warm.py`):
 the newest one with captured bars on the first request of a New York date (or after a start),
-then the other `[api] settled_disk_days` newest ones, one at a time, newest first, only outside
+then the other `[api] settled_disk_days` newest ones and any other day whose answers are on
+disk (picked before, without captured bars), one at a time, newest first, only outside
 the bot's trading day and while the data volume has `[runtime] disk_clear_free_mb` free. After
-a release or a config change the days are built again in the night. A day whose build could not keep every answer (a damaged file) is not built ahead
+a release or a config change the days are built again in the night; while the disk is short of
+that space the kept answers stay as they are. A day whose build could not keep every answer (a damaged file) is not built ahead
 again until one of its inputs changes. A day picked before its turn is built by its own request.
 A kept file that turns out damaged is built again by the request that reads it. Memory keeps `[api]
 settled_memory_days` days of answers; the disk keeps the `settled_disk_days` newest days gzipped,

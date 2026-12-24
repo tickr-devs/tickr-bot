@@ -831,8 +831,10 @@ class ApiServer(ThreadingHTTPServer):
 
     def past_days_to_keep(self, today: date) -> list[date]:
         """The past days built ahead (api/warm.py): the newest with captured bars, as many as
-        the disk keeps."""
-        return self.history.past_days_with_bars(today)[:self.settings.settled_disk_days]
+        the disk keeps, then every other day the disk holds answers of (a day without bars that
+        was picked): after a release its kept answers too are built again."""
+        listed = self.history.past_days_with_bars(today)[:self.settings.settled_disk_days]
+        return listed + [day for day in self.settled.days() if day < today and day not in listed]
 
     def past_day_kept(self, day: date, today: date) -> bool:
         """Whether a pick of past day `day` parses nothing: every answer of `settled.ROUTES`
