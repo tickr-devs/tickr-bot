@@ -2243,8 +2243,8 @@ restart or a release:
 - `/flow`, `/watching`, `/symbols`, `/movers`, `/observers` and `/skipped`: the first request for a
   day builds all six (the others wait for it) and keeps their encoded answers. The answers are
   kept under the day's records (every file of its decision and capture folders by size and
-  modification time, the replay settings, the session calendar, the shown strategies' files and
-  its trades in the database): any change there builds the day again before it answers. After a
+  modification time, the content of the replay settings, of the session calendar and of the shown
+  strategies' files, and its trades in the database): any change there builds the day again before it answers. After a
   release or a config change alone, the kept answers are served as they are until the day is
   built again ahead of a pick, except a route whose schema changed, which is built first. An
   answer a transient failure decided, or a refused read, is never kept.
@@ -2254,8 +2254,8 @@ restart or a release:
 
 Today is always built live. The API builds past days ahead of their first pick (`api/warm.py`):
 the newest one with captured bars on the first request of a New York date (or after a start),
-then the other `[api] settled_disk_days` newest ones and any other day whose answers are on
-disk (picked before, without captured bars), one at a time, newest first, only outside
+then the others of the `[api] settled_disk_days` newest days, those without captured bars that
+were picked before last, one at a time, newest first, only outside
 the bot's trading day and while the data volume has `[runtime] disk_clear_free_mb` free. After
 a release or a config change the days are built again in the night; while the disk is short of
 that space the kept answers stay as they are. A day whose build could not keep every answer (a damaged file) is not built ahead

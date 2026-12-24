@@ -830,11 +830,15 @@ class ApiServer(ThreadingHTTPServer):
             self.auth_alert(text)
 
     def past_days_to_keep(self, today: date) -> list[date]:
-        """The past days built ahead (api/warm.py): the newest with captured bars, as many as
-        the disk keeps, then every other day the disk holds answers of (a day without bars that
-        was picked): after a release its kept answers too are built again."""
-        listed = self.history.past_days_with_bars(today)[:self.settings.settled_disk_days]
-        return listed + [day for day in self.settled.days() if day < today and day not in listed]
+        """The past days built ahead (api/warm.py): the newest days, as many as the disk keeps,
+        among those with captured bars and those the disk holds answers of (a day without bars
+        that was picked: after a release its kept answers too are built again). The days with
+        bars come first. A day beyond that number is not listed: its build would be deleted by
+        the next day's."""
+        bars = set(self.history.past_days_with_bars(today))
+        found = sorted(bars.union(d for d in self.settled.days() if d < today), reverse=True)
+        newest = found[:self.settings.settled_disk_days]
+        return sorted(newest, key=lambda day: day not in bars)  # stable: newest first in each
 
     def past_day_kept(self, day: date, today: date) -> bool:
         """Whether a pick of past day `day` parses nothing: every answer of `settled.ROUTES`
@@ -1144,14 +1148,14 @@ class ApiServer(ThreadingHTTPServer):
         settings = self.settings
         named = day.isoformat()
         try:
-            folders = tuple(settled.folder_stamps(settings.strategies_root / STRATEGIES_DIR / f)
+            folders = tuple(settled.folder_contents(settings.strategies_root / STRATEGIES_DIR / f)
                             for f in (settings.shown.active_strategy, *settings.shown.observers))
             inputs = settled.day_key((
                 named,
                 settled.folder_stamps(settings.decisions / named),
                 settled.folder_stamps(settings.history.capture / named),
-                settled.file_stamp(settings.simulation.replay_settings),
-                settled.folder_stamps(settings.simulation.calendar), folders,
+                settled.file_content(settings.simulation.replay_settings),
+                settled.folder_contents(settings.simulation.calendar), folders,
                 self.history.entries(day, today)))
         except (HistoryUnavailable, OSError):
             return None
