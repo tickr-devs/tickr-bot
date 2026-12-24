@@ -1615,7 +1615,8 @@ watchdog_status_stale_seconds = 60
 # Watchdog journal (JSON lines: checks and alerts), relative to data_dir; never the bot's database; read by runtime.watchdog.
 watchdog_journal_file = "watchdog.jsonl"
 # Watchdog alert state (which crash, disk level and calendar refusal it already alerted, and the broker key it last
-# ended for), relative to data_dir, so a relaunched watchdog never alerts the same finding twice; read by runtime.watchdog.
+# ended for), relative to data_dir, so a relaunched watchdog does not alert the same finding twice, except
+# once when it was stopped between an alert and its record; read by runtime.watchdog.
 watchdog_state_file = "watchdog-state.json"
 # Watchdog run marker, relative to data_dir: written when the watchdog starts, removed when a stop signal (SIGTERM,
 # SIGINT) ends it. Found at a start, the previous run ended any other way (a crash, an out-of-memory kill), its checks
