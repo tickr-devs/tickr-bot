@@ -115,6 +115,20 @@ def test_key_folders_that_cannot_be_mounted_apart_are_refused(cfg, change):
         _values(replace(cfg, broker_keys=replace(cfg.broker_keys, **change)))
 
 
+def test_no_container_of_the_bot_can_gain_rights():
+    shared = _block("x-tickr")
+    assert "  cap_drop:\n    - ALL\n" in shared
+    assert "  security_opt:\n    - no-new-privileges:true\n" in shared
+    text = (ROOT / "ops/docker/compose.yaml").read_text("utf-8")
+    services = re.findall(r"(?m)^  ([a-z][a-z-]*):\n", text.split("\nservices:\n")[1])
+    assert "api" in services and "bot" in services
+    for service in services:
+        assert re.search(r"<<: (\*tickr|\[.*\*tickr\])\n", _block(service)), service
+    for widening in ("privileged:", "cap_add:", "user:"):
+        assert not re.search(rf"(?m)^\s*{widening}", text), widening
+    assert text.count("cap_drop:") == text.count("security_opt:") == 1
+
+
 def test_the_worker_runs_apart_from_the_bot_with_the_folders_of_the_config(cfg):
     text = (ROOT / "ops/keys/compose.yaml").read_text("utf-8")
     assert "\nname: tickr-keys\n" in text and "ports:" not in text

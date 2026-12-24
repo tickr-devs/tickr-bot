@@ -54,9 +54,11 @@ key at the broker.
 | If | Then |
 |---|---|
 | The API is taken over | It sees sealed text only. It can drop a request, not read a key, put another in its place (the grant names the digest) or repeat one (a grant is spent once). The worker forgets spent grants when it restarts; inside a grant's lifetime a repeated new-key request then checks the same key again, a repeated account choice finds no attempt, and a repeated removal is refused before it touches anything, because the change is pending or the key it names is no longer the active one. A read can be repeated and has no effect: the worker asks the broker at its own pace. |
+| The API is taken over while an account is picked | It names the accounts to the page, so it can have another account of the same key picked than the one shown. Production still needs the owner authorization, whose command on the server shows the account it is for. |
+| A program in the bot's containers looks for more rights | They have no capabilities and take none (`no-new-privileges`), so it cannot become root, the one account there that reaches the server role and with it the worker's private key. |
 | Someone seals their own key to the public key | No grant names it, so it is never opened. |
 | An envelope is sent for another owner, environment or generation | It does not open: they are its OAEP label. |
-| The grant key is stolen | The thief can make the worker check a key of theirs. Production still needs the owner authorization file, which names the account. |
+| The grant key is stolen | The thief can make the worker check a key of theirs. They can also remove the active key: entries close, and an open position keeps only the stops already at the broker. Production still needs the owner authorization file, which names the account. |
 | The site's release is changed | The page can read what is typed. Nothing on the server can prevent this; the release is deployed from the owner's machine only. |
 
 ## The envelope
