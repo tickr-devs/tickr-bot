@@ -273,8 +273,8 @@ answer_timeout_seconds = 2
 # Connections the kernel may hold waiting while one is answered (listen backlog); read by syncsocket.
 backlog = 4
 # Whether the one-time enrollment of the trading API is answered on its own socket (syncsocket.EnrollServer); false =
-# no enrollment socket is made. Refused at start while true until the operator record outside both backup sets exists;
-# read by the service at start.
+# no enrollment socket is made. On only for the switch that binds the API (then off again in the next deploy); needs a
+# deployment id; read by the service at start.
 enrollment_enabled = false
 # File name of the enrollment socket in socket_dir, never socket_file: an ordinary snapshot read never enrolls; read by
 # syncsocket.

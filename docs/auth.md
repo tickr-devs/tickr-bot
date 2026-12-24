@@ -307,9 +307,16 @@ before asking (`local_io_failed`) or tickr-auth refused before claiming (`bad_re
 `no_deployment`, `wrong_deployment`, `wrong_recipient`), and the command may run again once the
 cause is fixed. Otherwise the claim may be (or, naming it, is) spent, `already_enrolled` meaning
 an earlier request holds it: the command is never run again then, the claim is resolved through
-recovery. `checkpoint_not_durable` installed the checkpoint: check the file and sync its folder. `enrollment_enabled = true` is refused at start until the operator record
-that proves an instance was never enrolled (outside both backup sets) exists; until then
-`auth_sync_enabled` stays false.
+recovery. `checkpoint_not_durable` installed the checkpoint: check the file and sync its folder. `enrollment_enabled = true` needs a deployment id. It is on only for the
+deploy that binds the API (both containers on the one server, over the local socket) and off
+again in the next one.
+
+After a restore of either data disk from a snapshot, the operator ends every sign-in
+(`sign-out-everywhere` for each account) and the owner signs in again with his passkey, then
+checks the lists of passkeys and devices: a passkey or device removed after the snapshot is
+back until it is removed again. If only one disk was restored, the API's checkpoint no longer
+matches tickr-auth and every account stays refused; binding again takes a new `[sync]
+recipient` (and the same `[api] auth_sync_recipient`) and enrollment on, in one deploy.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
