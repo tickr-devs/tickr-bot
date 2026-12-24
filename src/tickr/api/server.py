@@ -836,7 +836,7 @@ class ApiServer(ThreadingHTTPServer):
 
     def past_day_kept(self, day: date, today: date) -> bool:
         """Whether a pick of past day `day` parses nothing: every answer of `settled.ROUTES`
-        and the day's bars index are on disk under the present key."""
+        and the day's bars index are on disk, built by the present release."""
         key = self.settled_key(day, today)
         return (key is not None and self.settled.kept(day, key)
                 and self.history.bars_indexed(day, today))
@@ -880,7 +880,7 @@ class ApiServer(ThreadingHTTPServer):
 
     def warm_past_day(self, day: date, today: date) -> None:
         """Builds what a pick of past day `day` reads: every answer of `settled.ROUTES`, from one
-        parse, and its trades (GET /days/<date>, which indexes its captured bars by symbol), kept
+        parse, and its captured bars by symbol (GET /days/<date>, /bars), kept
         on disk (api/settled.py). What is already kept is not built again. A route that fails or
         may not be kept is logged and left to its own request, which answers the cause. The whole
         warm holds the past-day build lock, so requests for any past day wait for it instead of
@@ -890,7 +890,7 @@ class ApiServer(ThreadingHTTPServer):
                 key = self.settled_key(day, today)
                 if key is not None and not self.settled.kept(day, key):
                     self._build_routes(day, today, key)
-                self.history.day(day, today)
+                self.history.index_bars(day, today)
             finally:
                 self.release_past_day()
 
@@ -1134,7 +1134,7 @@ class ApiServer(ThreadingHTTPServer):
             return self._movers(day, today, active), True
         raise ValueError(f"{path} is not a route of one day's recorded decisions")
 
-    def settled_key(self, day: date, today: date) -> str | None:
+    def settled_key(self, day: date, today: date) -> settled.DayKey | None:
         """The key of a past day's answers (api/settled.py): None for today or a later day, and
         when the inputs cannot be stamped (the answer is then built as for today, not kept)."""
         if day >= today:
@@ -1144,8 +1144,8 @@ class ApiServer(ThreadingHTTPServer):
         try:
             folders = tuple(settled.folder_stamps(settings.strategies_root / STRATEGIES_DIR / f)
                             for f in (settings.shown.active_strategy, *settings.shown.observers))
-            return settled.day_key((
-                self.code_key, settings.config_digest, named,
+            inputs = settled.day_key((
+                named,
                 settled.folder_stamps(settings.decisions / named),
                 settled.folder_stamps(settings.history.capture / named),
                 settled.file_stamp(settings.simulation.replay_settings),
@@ -1153,16 +1153,18 @@ class ApiServer(ThreadingHTTPServer):
                 self.history.entries(day, today)))
         except (HistoryUnavailable, OSError):
             return None
+        return settled.DayKey(inputs, settled.day_key((self.code_key, settings.config_digest)))
 
     def settled_body(self, path: str, day: date, today: date) -> bytes | None:
-        """The encoded answer of `path` (one of `settled.ROUTES`) for a past `day`: kept, or
+        """The encoded answer of `path` (one of `settled.ROUTES`) for a past `day`: kept (one
+        that another release built from the same records too, without waiting for a build), or
         built now together with the day's other routes and kept. None when `day` is not past
         or its inputs cannot be stamped: the caller then builds it as for today. Raises what
         `day_document` raises for `path`."""
         key = self.settled_key(day, today)
         if key is None:
             return None
-        found = self.settled.get(day, key, path)
+        found = self.settled.get(day, key, path) or self.settled.older(day, key, path)
         if found is not None:
             return found
         with self.settled.build_lock:
@@ -1184,7 +1186,7 @@ class ApiServer(ThreadingHTTPServer):
             finally:
                 self.release_past_day()
 
-    def _settle(self, path: str, day: date, today: date, key: str) -> bytes:
+    def _settle(self, path: str, day: date, today: date, key: settled.DayKey) -> bytes:
         """Build every route of `day`, keep the answers that may be kept and return `path`'s."""
         if path not in settled.ROUTES:
             raise ValueError(f"{path} is not a route of one day's recorded decisions")
@@ -1193,7 +1195,8 @@ class ApiServer(ThreadingHTTPServer):
             raise answer
         return answer
 
-    def _build_routes(self, day: date, today: date, key: str) -> dict[str, bytes | Exception]:
+    def _build_routes(self, day: date, today: date,
+                      key: settled.DayKey) -> dict[str, bytes | Exception]:
         """Every route's answer or failure for `day`, from one read of its records per role; the
         answers that may be kept are kept, and what is not is logged. A failed route's own
         request builds it again and answers its cause."""

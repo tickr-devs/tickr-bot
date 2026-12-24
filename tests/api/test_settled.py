@@ -30,6 +30,8 @@ from .test_server import request
 from .test_skipped import _capture, _enter, api, cfg  # noqa: F401 - fixtures
 
 NEXT = DAY + timedelta(days=1)
+KEY = settled.DayKey("records", "release")
+NEWER = settled.DayKey("records", "newer")
 
 
 def _records(cfg):  # noqa: F811
@@ -109,16 +111,100 @@ def test_a_changed_input_file_builds_the_day_again(api, cfg):  # noqa: F811
     assert _body(api, "/skipped") == _uncached(api, "/skipped", log)
 
 
-def test_another_code_or_config_is_another_key(api, cfg):  # noqa: F811
+def _release(api, code="another release"):  # noqa: F811
+    """The same data under another release of the code."""
+    api.code_key = code
+    api.history.bars_index.code = code
+
+
+def test_another_code_or_config_is_another_release_of_the_same_records(api, cfg):  # noqa: F811
     _records(cfg)
     key = api.settled_key(DAY, NEXT)
     assert key == api.settled_key(DAY, NEXT)
     api.code_key = "another release"
-    assert api.settled_key(DAY, NEXT) != key
-    other = replace(api.settings, config_digest="another config")
+    other_code = api.settled_key(DAY, NEXT)
     api.code_key = settled.code_key()
-    api.settings = other
-    assert api.settled_key(DAY, NEXT) != key
+    api.settings = replace(api.settings, config_digest="another config")
+    other_config = api.settled_key(DAY, NEXT)
+    assert {key.inputs} == {other_code.inputs, other_config.inputs}
+    assert len({key.release, other_code.release, other_config.release}) == 3
+
+
+def test_after_a_release_a_past_day_opens_without_a_build(api, cfg, monkeypatch):  # noqa: F811
+    _records(cfg)
+    _past(api)
+    api.warm_past_day(DAY, NEXT)
+    first = {route: _body(api, route) for route in settled.ROUTES}
+    trades, bars = api.history.day(DAY, NEXT), api.history.bars("ABCD", DAY, NEXT)
+    assert bars.bars
+    _release(api)
+    api.settled._memory.clear()  # the new release's process starts empty
+    built = []
+    original = api.day_document
+    monkeypatch.setattr(api, "day_document", lambda *a: built.append(a[0]) or original(*a))
+    with api.settled.build_lock:  # another day being built does not hold these up either
+        assert {route: _body(api, route) for route in settled.ROUTES} == first
+        assert api.history.day(DAY, NEXT) == trades
+        assert api.history.bars("ABCD", DAY, NEXT) == bars
+    assert built == []
+    # Its turn ahead of a pick still comes, and replaces every kept file.
+    before = {p.name for p in _day_folder(api).iterdir()}
+    assert not api.past_day_kept(DAY, NEXT) and not api.past_day_done(DAY, NEXT)
+    api.build_past_day_ahead(DAY, NEXT)
+    assert built == list(settled.ROUTES) and api.past_day_kept(DAY, NEXT)
+    after = {p.name for p in _day_folder(api).iterdir()}
+    assert len(after) == len(before) and not after & before
+    assert _body(api, "/flow") == first["/flow"]
+
+
+def test_a_new_release_serves_its_own_answer_once_built(api, cfg):  # noqa: F811
+    _records(cfg)
+    _past(api)
+    old = _body(api, "/flow")
+    _release(api)
+    assert _body(api, "/flow") == old
+    api.settled.put(DAY, api.settled_key(DAY, NEXT), {"/flow": b"{}"})
+    assert _body(api, "/flow") == b"{}"
+
+
+def test_an_older_release_never_answers_for_changed_records(api, cfg):  # noqa: F811
+    log = _records(cfg)
+    _past(api)
+    _body(api, "/watching")
+    _release(api)
+    _write(log, _record(minute=9, symbol="WXYZ"))
+    assert b"WXYZ" in _body(api, "/watching")
+
+
+def test_an_older_answer_in_another_format_is_built_again(api, cfg, monkeypatch):  # noqa: F811
+    _records(cfg)
+    _past(api)
+    _body(api, "/flow")
+    _release(api)
+    key = api.settled_key(DAY, NEXT)
+    monkeypatch.setitem(settled.ANSWER_FORMATS, "/skipped", "another schema")
+    assert api.settled.older(DAY, key, "/skipped") is None
+    assert api.settled.older(DAY, key, "/flow") is not None
+    _body(api, "/skipped")
+    assert api.settled.get(DAY, key, "/skipped") is not None
+
+
+def test_a_bars_index_deleted_while_it_is_read_is_read_again(api, cfg, monkeypatch):  # noqa: F811
+    """A newer build deletes the older index a request may be reading: the missing symbol file
+    must not read as a symbol without bars."""
+    _records(cfg)
+    _past(api)
+    good = api.history.bars("ABCD", DAY, NEXT)
+    _release(api)
+    original = settled._read_whole
+
+    def replaced(path):
+        monkeypatch.setattr(settled, "_read_whole", original)
+        api.history.index_bars(DAY, NEXT)
+        return original(path)
+
+    monkeypatch.setattr(settled, "_read_whole", replaced)
+    assert api.history.bars("ABCD", DAY, NEXT) == good
 
 
 def test_today_is_never_kept(api, cfg):  # noqa: F811
@@ -227,13 +313,13 @@ def test_warming_holds_the_build_lock_for_the_whole_day(api, cfg, monkeypatch): 
     _records(cfg)
     _past(api)
     seen: list[bool] = []
-    original = api.history.day
+    original = api.history.index_bars
 
-    def day(d, today):
+    def index_bars(day, today):
         seen.append(api.settled.build_lock._is_owned())
-        return original(d, today)
+        original(day, today)
 
-    monkeypatch.setattr(api.history, "day", day)
+    monkeypatch.setattr(api.history, "index_bars", index_bars)
     api.warm_past_day(DAY, NEXT)
     assert seen == [True]
 
@@ -333,10 +419,10 @@ def test_memory_keeps_the_most_recently_read_days(tmp_path):
     store = settled.SettledAnswers(tmp_path, memory_days=2, disk_days=5)
     days = [date(2026, 11, d) for d in (10, 11, 12)]
     for day in days:
-        store.put(day, "k", {"/flow": day.isoformat().encode()})
+        store.put(day, KEY, {"/flow": day.isoformat().encode()})
     assert list(store._memory) == days[1:]
     # The dropped day still comes from disk, and is remembered again.
-    assert store.get(days[0], "k", "/flow") == b"2026-11-10"
+    assert store.get(days[0], KEY, "/flow") == b"2026-11-10"
     assert list(store._memory) == [days[2], days[0]]
 
 
@@ -344,12 +430,13 @@ def test_disk_keeps_the_newest_days_and_one_key_per_route(tmp_path):
     store = settled.SettledAnswers(tmp_path, memory_days=1, disk_days=2)
     (tmp_path / "notes").mkdir()  # not a day folder: never deleted
     for d in (10, 12, 11):
-        store.put(date(2026, 11, d), "old", {"/flow": b"1"})
+        store.put(date(2026, 11, d), KEY, {"/flow": b"1"})
     assert sorted(p.name for p in tmp_path.iterdir()) == ["2026-11-11", "2026-11-12", "notes"]
-    store.put(date(2026, 11, 12), "new", {"/flow": b"2"})
-    assert [p.name for p in (tmp_path / "2026-11-12").iterdir()] == ["flow-new.json.gz"]
-    assert store.get(date(2026, 11, 12), "old", "/flow") is None
-    assert store.get(date(2026, 11, 12), "new", "/flow") == b"2"
+    store.put(date(2026, 11, 12), NEWER, {"/flow": b"2"})
+    assert [p.name for p in (tmp_path / "2026-11-12").iterdir()] == [
+        store._file(date(2026, 11, 12), NEWER, "/flow").name]
+    assert store.get(date(2026, 11, 12), KEY, "/flow") is None
+    assert store.get(date(2026, 11, 12), NEWER, "/flow") == b"2"
 
 
 def test_a_day_older_than_the_kept_ones_is_answered_and_deleted_by_the_next_build(tmp_path):
@@ -358,23 +445,23 @@ def test_a_day_older_than_the_kept_ones_is_answered_and_deleted_by_the_next_buil
     store = settled.SettledAnswers(tmp_path, memory_days=1, disk_days=2)
     days = [date(2026, 11, d) for d in (10, 11, 12, 13)]
     for day in (days[2], days[3], days[1]):
-        store.put(day, "k", {"/flow": b"1"})
+        store.put(day, KEY, {"/flow": b"1"})
     fresh = settled.SettledAnswers(tmp_path, memory_days=1, disk_days=2)
-    assert fresh.get(days[1], "k", "/flow") == b"1"
-    store.put(days[0], "k", {"/flow": b"2"})
+    assert fresh.get(days[1], KEY, "/flow") == b"1"
+    store.put(days[0], KEY, {"/flow": b"2"})
     assert sorted(p.name for p in tmp_path.iterdir()) == ["2026-11-10", "2026-11-12", "2026-11-13"]
 
 
 def test_a_damaged_kept_answer_is_built_again(tmp_path):
     store = settled.SettledAnswers(tmp_path, memory_days=1, disk_days=1)
-    store.put(DAY, "k", {"/flow": b"answer"})
+    store.put(DAY, KEY, {"/flow": b"answer"})
     (path,) = (tmp_path / DAY.isoformat()).iterdir()
     path.write_bytes(path.read_bytes()[:12])
     store = settled.SettledAnswers(tmp_path, memory_days=1, disk_days=1)
-    assert store.get(DAY, "k", "/flow") is None
-    store.put(DAY, "k", {"/flow": b"answer"})
+    assert store.get(DAY, KEY, "/flow") is None
+    store.put(DAY, KEY, {"/flow": b"answer"})
     assert settled.SettledAnswers(tmp_path, memory_days=1, disk_days=1).get(
-        DAY, "k", "/flow") == b"answer"
+        DAY, KEY, "/flow") == b"answer"
 
 
 @pytest.mark.parametrize("damaged", [settled.SYMBOLS_FILE, settled._symbol_file("ABCD")])

@@ -10,8 +10,9 @@ builds past days ahead, in a background thread, and keeps the answers and bars i
 - the newest past day with captured bars at once, whatever the hour: the first time the API
   answers on a new New York date (its start, or the first request after midnight);
 - then the other past days the disk keeps, newest first and one at a time, only while `quiet`
-  says so (outside the bot's trading day and with disk to spare). A release or a config change
-  makes every kept answer stale, so after one the whole list is built again, in the night. A
+  says so (outside the bot's trading day and with disk to spare). After a release or a
+  config change the kept answers are still served (api/settled.py), and the whole list is built
+  again with the new code, in the night. A
   list cut short by the trading day goes on with the first request after it.
 
 A day whose answers are already kept is skipped, and so is one that a build from the same inputs
