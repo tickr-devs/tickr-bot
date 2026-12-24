@@ -777,7 +777,7 @@ remote_session_max_seconds = 7776000
 # off ignores the header and every refresh replaces the token. Sign-ins already bound stay bound either way. A bot
 # version without this key cannot read a device list that holds one, so turn it on only once the version to roll back
 # to has it too; read by the api server at start.
-bound_sessions_enabled = false
+bound_sessions_enabled = true
 # The remote port's public origin, scheme and host exactly as the apps call it: a proof signs this and the route, so
 # one made for another server is refused; read by the api server (POST /session, /session/refresh).
 bound_session_origin = "https://api.tickr.bot"
