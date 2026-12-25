@@ -2150,8 +2150,16 @@ def test_a_close_whose_stop_cancel_never_confirmed_is_stuck(tmp_path):
     (stop,) = [o for o in bot.engine.orders(t) if o.leg is Leg.STOP]
     bot.engine._set_fence(Fence.CANCEL_UNKNOWN, stop.client_order_id, "cancel not confirmed")
     (close,) = closes_now(bot)
-    assert close.step is api.CloseStep.NOT_FILLED
+    assert close.step is api.CloseStep.STOP_UNCONFIRMED
     assert close.since is not None
+    # A fence on another of the trade's orders says nothing about the stop.
+    (entry,) = [o for o in bot.engine.orders(t) if o.leg is Leg.ENTRY]
+    bot.engine._set_fence(Fence.DETAIL_UNREADABLE, entry.client_order_id, "Detail unreadable")
+    (close,) = closes_now(bot)
+    assert close.step is api.CloseStep.STOP_UNCONFIRMED, "the stop's fence comes first"
+    bot.engine._clear_fence(Fence.CANCEL_UNKNOWN, stop.client_order_id)
+    (close,) = closes_now(bot)
+    assert close.step is api.CloseStep.NOT_FILLED
 
 
 # ---------------------------------------------------------------- sold by hand

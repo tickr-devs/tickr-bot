@@ -280,8 +280,8 @@ def _broker() -> dict[str, object]:
 def _closing(step: contract.CloseStep, sold: str,
              since: datetime | None) -> contract.StatusResponseV1:
     """The sample status as served while the close of its position is at `step`; a close that
-    works has no stop left (the exit path cancelled it before the sale). Its fence, or the one of
-    a refused closing order, blocks entries."""
+    works has no stop left (the exit path cancelled it before the sale). Its fence, the one of a
+    refused closing order, or of a stop never confirmed off, blocks entries."""
     stop = (POSITION.stop if since is not None
             else contract.Stop(contract.StopState.MISSING, None, None))
     left = POSITION.quantity - Decimal(sold)  # a position is what is left of it
@@ -291,6 +291,11 @@ def _closing(step: contract.CloseStep, sold: str,
         kind, code = "closing", "close_selling"
         cause = f"a close sells {left} of {left}; no stop while it works"
         params = {"selling": str(left), "expected": str(left)}
+    elif step is contract.CloseStep.STOP_UNCONFIRMED:
+        kind, code = "detail-unreadable", "stop_cancel_unconfirmed"
+        cause = ("stop cancel sent and its Detail unreadable for 60 s: the stop may be gone and "
+                 "nothing is sold; check the position in the Webull app")
+        params = {"seconds": "60", "broker": "Webull"}
     else:
         kind, code = "exit-refused", "exit_refused_stop_again"
         cause, params = "closing order refused; the stop is placed again, operator must look", {}
@@ -348,6 +353,9 @@ def documents() -> dict[str, object]:
         "status-response-v1.close-selling": _closing(contract.CloseStep.SELLING, "4", None),
         # The broker refused the closing order: the stop is placed again, the close waits.
         "status-response-v1.close-refused": _closing(contract.CloseStep.REFUSED, "0", T0),
+        # The broker never confirmed that the stop is off: nothing is sold and the close waits.
+        "status-response-v1.close-stop-unconfirmed": _closing(
+            contract.CloseStep.STOP_UNCONFIRMED, "0", T0),
         # The position was sold by hand in the broker's app: the broker holds none of it, the
         # trade's quantity-mismatch fence is on, and the apps ask whether it was sold by hand.
         "status-response-v1.sold-by-hand": _sold_by_hand(),

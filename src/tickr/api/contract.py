@@ -239,9 +239,13 @@ class CloseStep(StrEnum):
     # the operator (fence exit-refused).
     REFUSED = "refused"
     # The closing order did not fill in time: no other close is sent until the operator has
-    # looked (fence exit-not-filled). Also a close stalled by a cancel the broker never
-    # confirmed or an unreadable order Detail (fences cancel-*, detail-unreadable).
+    # looked (fence exit-not-filled). Also a close stalled by another of the trade's orders than
+    # its stop: a cancel never confirmed or an unreadable Detail (fences cancel-*,
+    # detail-unreadable).
     NOT_FILLED = "not_filled"
+    # The broker never confirmed that the stop is off (the same fences, on the stop): the close
+    # sends no closing order until it does.
+    STOP_UNCONFIRMED = "stop_unconfirmed"
     # Asked outside the regular session: no closing order goes now and the stop stays
     # (fence market-closed).
     HELD = "held"
@@ -576,7 +580,7 @@ class PositionCloseV1:
     symbol: str
     step: CloseStep
     sold_quantity: Decimal  # shares the close's own orders filled so far (no earlier scale-out)
-    since: datetime | None  # when the stuck step began (refused, not_filled, held); else null
+    since: datetime | None  # when the stuck step began; null while the close works
 
 
 @dataclass(frozen=True)
