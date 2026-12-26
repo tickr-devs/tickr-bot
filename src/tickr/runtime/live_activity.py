@@ -117,10 +117,13 @@ NO_UPDATE_TOKEN = "no-update-token: the app has registered no activity_update to
 # `[live_activity] keepalive_seconds` away). A protocol constant.
 CHANNEL_NO_STORAGE = 0
 RECORD = "live-activity"  # the watchdog journal's record name for each push and failure
-# The record name of the keep-alives' count per UTC hour: how many APNs took, answered 429 or
-# failed otherwise (the per-push lines name only a change of outcome).
+# The record name of the keep-alives' pushes counted per UTC hour, for channels and device tokens
+# apart: how many APNs took, answered 429 or answered otherwise (the per-push lines name only a
+# change of outcome).
 KEPT_RECORD = "live-activity-keepalives"
 KEPT_HOUR_FORMAT = "%Y-%m-%dT%H"  # the hour a keep-alive count names, UTC
+KEPT_KEYS = tuple(f"{target}_{outcome}" for target in ("channel", "device")
+                  for outcome in ("taken", "throttled", "other"))  # the counts of that line
 # Reasons of the activity's own (contract/codes.json `live_activity_reasons`): no fresh status
 # for longer than the watchdog's measure of a bot that is down, and the first answer after it.
 BOT_SILENT = "bot_silent"
@@ -604,34 +607,35 @@ class Publisher:
             failures = failures or [NO_UPDATE_TOKEN]
         data = payload(Event.UPDATE, sent.content, unix, self._live)
         state = ActivityState(sent.content["state"])
+        self._kept_hour_at(unix)
         body = self._send(Event.UPDATE, state, _same(data), str(self._live.routine_priority),
-                          devices, failures, sent.channels, record=False)
-        self._count_kept(unix, body)
+                          devices, failures, sent.channels, record=False,
+                          tally=self._count_kept)
         outcome = "; ".join(body["failures"])
         if outcome != self._kept_outcome:
             self._kept_outcome = outcome
             self._journal(RECORD, {**body, "keepalive": True})
         return Event.UPDATE
 
-    def _count_kept(self, unix: int, body: dict[str, Any]) -> None:
-        """Counts one keep-alive into its UTC hour, journaling the hour before once it is over."""
+    def _kept_hour_at(self, unix: int) -> None:
+        """The UTC hour the next keep-alive's pushes count into; the hour before is journaled."""
         hour = datetime.fromtimestamp(unix, UTC).strftime(KEPT_HOUR_FORMAT)
         if hour != self._kept_hour:
             self._flush_kept()
             self._kept_hour = hour
-        if any(THROTTLED in failure for failure in body["failures"]):
-            key = "throttled"
-        elif body["failures"] or not body["sent"]:
-            key = "failed"
-        else:
-            key = "taken"
+
+    def _count_kept(self, target: str, error: str | None) -> None:
+        """Counts one keep-alive push to a `channel` or a `device` token by APNs's answer."""
+        outcome = "taken" if error is None else (
+            "throttled" if error.startswith(THROTTLED) else "other")
+        key = f"{target}_{outcome}"
         self._kept_counts[key] = self._kept_counts.get(key, 0) + 1
 
     def _flush_kept(self) -> None:
         """Journals the counted hour's keep-alives (`KEPT_RECORD`), if any, and starts afresh."""
         if self._kept_hour is not None and self._kept_counts:
-            self._journal(KEPT_RECORD, {"hour": self._kept_hour, "taken": 0, "throttled": 0,
-                                        "failed": 0, **self._kept_counts})
+            self._journal(KEPT_RECORD, {"hour": self._kept_hour,
+                                        **dict.fromkeys(KEPT_KEYS, 0), **self._kept_counts})
         self._kept_hour = None
         self._kept_counts = {}
 
@@ -816,10 +820,12 @@ class Publisher:
 
     def _send(self, event: Event, state: ActivityState, data: Callable[[str | None], bytes],
               priority: str, devices: list[PushToken], failures: list[str],
-              channels: dict[str, str], record: bool = True) -> dict[str, Any]:
+              channels: dict[str, str], record: bool = True,
+              tally: Callable[[str, str | None], None] | None = None) -> dict[str, Any]:
         """One push of `event` to each device, and, but for a start, one to each channel: the
         body of a start names the channel of the device's environment (`data(channel)`), every
-        other push is the same body (`data(None)`)."""
+        other push is the same body (`data(None)`). `tally` gets each push's target (`device` or
+        `channel`) and its error (None when APNs took it)."""
         body: dict[str, Any] = {"event": event.value, "state": state.value,
                                 "priority": priority, "sent": 0, "failures": list(failures)}
         start = event is Event.START
@@ -827,6 +833,8 @@ class Publisher:
             error = self._client.send(
                 device, data(channels.get(device.environment) if start else None),
                 push_type=PUSH_TYPE, priority=priority, topic_suffix=TOPIC_SUFFIX)
+            if tally is not None:
+                tally("device", error)
             if error is None:
                 body["sent"] += 1
             else:
@@ -835,6 +843,8 @@ class Publisher:
             for env, channel in sorted(channels.items()):
                 error = self._client.broadcast(env, self._live.app_bundle_id, channel, data(None),
                                                push_type=PUSH_TYPE, priority=priority)
+                if tally is not None:
+                    tally("channel", error)
                 if error is None:
                     body["sent"] += 1
                 else:
@@ -863,6 +873,7 @@ class Publisher:
             except Exception as exc:  # noqa: BLE001 - this thread never ends the watchdog
                 self._journal(RECORD, {"error": type(exc).__name__})
             stop.wait(float(self._config.api.poll_seconds))
+        self._flush_kept()  # the hour being counted, so a stop or a deploy leaves no gap
 
 
 def start(config: Config, client: ApnsClient, journal: Journal,

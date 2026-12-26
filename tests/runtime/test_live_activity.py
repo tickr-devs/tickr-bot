@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -90,12 +91,17 @@ class World:
         self.now = Now()
         self.wire = wire or Wire()
         self.journal: list[dict] = []
+        self.records: list[str] = []  # each journal line's record name, in step with `journal`
         self.data = cfg.root / cfg.run.data_dir
         self.publisher = self.new_publisher()
 
+    def log(self, record: str, body: dict) -> None:
+        self.records.append(record)
+        self.journal.append(body)
+
     def new_publisher(self) -> Publisher:
         client = ApnsClient(self.cfg.alerts, self.store, self.environ, self.wire, Clock())
-        return Publisher(self.cfg, client, lambda record, body: self.journal.append(body),
+        return Publisher(self.cfg, client, self.log,
                          self.now)
 
     def look(self, after: float = 1, account_doc=None, **overrides):
@@ -351,7 +357,14 @@ def test_a_keep_alive_is_journaled_only_when_its_outcome_changes(world):
 
 
 def _kept(world) -> list[dict]:
-    return [line for line in world.journal if "hour" in line]
+    lines = [b for r, b in zip(world.records, world.journal, strict=True)
+             if r == live_activity.KEPT_RECORD]
+    assert lines == [line for line in world.journal if "hour" in line]  # under that name only
+    return lines
+
+
+def _counts(hour, **counts) -> dict:
+    return {"hour": hour, **dict.fromkeys(live_activity.KEPT_KEYS, 0), **counts}
 
 
 def test_keep_alives_are_counted_per_utc_hour_and_journaled_when_it_is_over(world):
@@ -368,7 +381,7 @@ def test_keep_alives_are_counted_per_utc_hour_and_journaled_when_it_is_over(worl
     world.wire.answers.pop(UPDATE_TOKEN)
     world.now.at = world.now.at.replace(minute=59, second=59)
     world.look(keep, positions=(POSITION,))  # the next hour's first: the last one is journaled
-    assert _kept(world) == [{"hour": hour, "taken": 1, "throttled": 1, "failed": 1}]
+    assert _kept(world) == [_counts(hour, device_taken=1, device_throttled=1, device_other=1)]
 
 
 def test_an_end_journals_the_keep_alives_of_its_last_hour(world):
@@ -379,7 +392,48 @@ def test_an_end_journals_the_keep_alives_of_its_last_hour(world):
     world.look(keep, positions=(POSITION,))
     event, _ = world.look()
     assert event is Event.END
-    assert _kept(world) == [{"hour": hour, "taken": 1, "throttled": 0, "failed": 0}]
+    assert _kept(world) == [_counts(hour, device_taken=1)]
+
+
+def test_a_clean_stop_end_and_a_watchdog_stop_journal_the_hour_being_counted(cfg, store,
+                                                                             environ):  # noqa: F811
+    world = _day_world(cfg, store, environ)
+    keep = world.cfg.live_activity.keepalive_seconds
+    world.now.at = world.now.at.replace(minute=0, second=0, microsecond=0)
+    hour = world.now.at.strftime("%Y-%m-%dT%H")
+    assert world.look()[0] is Event.START
+    world.look(keep)
+    # The bot writes `stopped` once and nothing more; the end comes once that status is old.
+    contract.write_status(world.data / world.cfg.api.status_file,
+                          status(world.now.at, bot_state=contract.BotState.STOPPED,
+                                 freshness=Freshness(world.now.at, None,
+                                                     contract.StreamHealth.FRESH),
+                                 position=None, positions=(), entry_block=CALM, fences=()))
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.END  # `_ended`
+    assert _kept(world) == [_counts(hour, device_taken=1)]
+    world.publisher._kept_hour, world.publisher._kept_counts = hour, {"device_taken": 2}
+    stop = threading.Event()
+    stop.set()
+    world.publisher.run(stop)  # stopped at once: the counted hour is journaled on the way out
+    assert _kept(world)[-1] == _counts(hour, device_taken=2)
+
+
+def test_a_channel_and_a_token_are_counted_apart(cfg, store, environ):  # noqa: F811
+    world = ChannelWorld(cfg, store, environ)
+    keep = world.cfg.live_activity.keepalive_seconds
+    world.now.at = world.now.at.replace(minute=0, second=0, microsecond=0)
+    hour = world.now.at.strftime("%Y-%m-%dT%H")
+    world.look(positions=(PENDING,))  # the start opens the channel
+    world.look(positions=(POSITION,))
+    throttle = Throttling(taken=0)
+    throttle.answers = {UPDATE_TOKEN: (410, b'{"reason":"Unregistered"}')}
+    world.wire = throttle
+    world.publisher = world.new_publisher()
+    world.look(keep, positions=(POSITION,))
+    event, _ = world.look(positions=())
+    assert event is Event.END
+    assert _kept(world) == [_counts(hour, channel_throttled=1, device_other=1)]
 
 
 def test_no_keep_alive_means_no_stale_date(cfg, store, environ):  # noqa: F811
@@ -1400,7 +1454,7 @@ class ChannelWorld(World):
     def new_publisher(self) -> Publisher:
         client = ApnsClient(self.cfg.alerts, self.store, self.environ, self.wire, Clock(),
                             request=self.manage)
-        return Publisher(self.cfg, client, lambda record, body: self.journal.append(body),
+        return Publisher(self.cfg, client, self.log,
                          self.now)
 
 
