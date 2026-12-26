@@ -1419,6 +1419,7 @@
                       "selling",
                       "refused",
                       "not_filled",
+                      "stop_unconfirmed",
                       "held"
                     ]
                   },

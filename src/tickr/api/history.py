@@ -515,12 +515,15 @@ def close_of(trade: TradeRow, orders: Sequence[OrderRow],
         return api.PositionCloseV1(trade.symbol, api.CloseStep.SELLING, sold, None)
     # A cancel of one of the trade's orders that the broker never confirmed, or an order whose
     # Detail cannot be read: the close cannot go on by itself, so it is stuck from that fence on
-    # instead of lingering at its first step.
-    stalled = [set_at for o in orders for fence in _STALLED_CLOSE_FENCES
+    # instead of lingering at its first step. The stop's comes first: until it is known to be off
+    # nothing is sold.
+    stalled = [(o.leg is not Leg.STOP, set_at) for o in orders for fence in _STALLED_CLOSE_FENCES
                if (set_at := fences.get(f"{fence}:{o.client_order_id}")) is not None]
     if trade.exit_requested is not None and stalled:
-        return api.PositionCloseV1(trade.symbol, api.CloseStep.NOT_FILLED, sold,
-                                   datetime.fromisoformat(min(stalled)))
+        other, set_at = min(stalled)
+        return api.PositionCloseV1(
+            trade.symbol, api.CloseStep.NOT_FILLED if other else api.CloseStep.STOP_UNCONFIRMED,
+            sold, datetime.fromisoformat(set_at))
     if trade.exit_requested is not None:
         return api.PositionCloseV1(trade.symbol, api.CloseStep.CANCELLING_STOP, sold, None)
     return None

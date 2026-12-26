@@ -2148,10 +2148,37 @@ def test_a_close_whose_stop_cancel_never_confirmed_is_stuck(tmp_path):
     bot.command(api.CommandKind.FLATTEN)
     bot.service.process_commands()
     (stop,) = [o for o in bot.engine.orders(t) if o.leg is Leg.STOP]
+    (entry,) = [o for o in bot.engine.orders(t) if o.leg is Leg.ENTRY]
+    bot.engine._set_fence(Fence.DETAIL_UNREADABLE, entry.client_order_id, "Detail unreadable")
+    bot.sleep(5)
     bot.engine._set_fence(Fence.CANCEL_UNKNOWN, stop.client_order_id, "cancel not confirmed")
-    (close,) = closes_now(bot)
-    assert close.step is api.CloseStep.NOT_FILLED
-    assert close.since is not None
+    since = {f.kind: f.since for f in bot.service.status().fences}
+    stop_fenced = since[f"{Fence.CANCEL_UNKNOWN}:{stop.client_order_id}"]
+    entry_fenced = since[f"{Fence.DETAIL_UNREADABLE}:{entry.client_order_id}"]
+    assert entry_fenced < stop_fenced
+    assert closes_now(bot) == [
+        api.PositionCloseV1("ABC", api.CloseStep.STOP_UNCONFIRMED, D(0), stop_fenced)
+    ], "the stop's fence comes first, also when it is the later one"
+    # A fence on another of the trade's orders says nothing about the stop.
+    bot.engine._clear_fence(Fence.CANCEL_UNKNOWN, stop.client_order_id)
+    assert closes_now(bot) == [
+        api.PositionCloseV1("ABC", api.CloseStep.NOT_FILLED, D(0), entry_fenced)]
+
+
+def test_a_second_stop_never_confirmed_off_keeps_what_the_first_one_s_shares_sold(tmp_path):
+    bot = Bot(tmp_path)
+    t = opened(bot)
+    bot.service.state = api.BotState.RUNNING
+    bot.command(api.CommandKind.FLATTEN)
+    bot.service.process_commands()
+    (stop,) = [o for o in bot.engine.orders(t) if o.leg is Leg.STOP]
+    off = replace(stop, broker_state=OrderState.CANCELLED)
+    sale = replace(stop, client_order_id="x1", leg=Leg.EXIT, broker_state=OrderState.FILLED,
+                   filled_quantity=D(1))
+    second = replace(stop, client_order_id="s2")
+    close = close_of(bot.engine.trade(t), [off, sale, second],
+                     {f"{Fence.CANCEL_UNKNOWN}:s2": bot.now.isoformat()})
+    assert close == api.PositionCloseV1("ABC", api.CloseStep.STOP_UNCONFIRMED, D(1), bot.now)
 
 
 # ---------------------------------------------------------------- sold by hand
