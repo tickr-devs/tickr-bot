@@ -92,12 +92,14 @@ class Market:
 
 class Rig:
     def __init__(self, tmp_path, store=None, cfg=CFG, entry=ENTRY, exits=EXITS):
+        self.now = NOW
         self.broker = FakeBroker(funds=FUNDS)
-        self.store = store or Store.open(tmp_path / "db.sqlite3", busy_timeout_seconds=0)
+        # On the rig's clock: a fill dated by the machine's has no session on a closed day.
+        self.store = store or Store.open(tmp_path / "db.sqlite3", busy_timeout_seconds=0,
+                                         now=lambda: self.now)
         self.engine = Engine(self.store, self.broker, cfg, "eval0001",
                              lambda: GateResult(True, "t"))
         self.engine.recover()
-        self.now = NOW
         self.dir = tmp_path / "decisions"
         self.alerts: list[str] = []
         self.scores, self.market, self.inbox = Scores(), Market(), StreamInbox()
@@ -410,12 +412,11 @@ def test_a_version_of_another_session_enters_nothing(tmp_path):
     assert rig.store.journal(MODEL_CROSSING) == []
 
 
-def test_the_longest_hold_counts_from_the_entry_s_minute(tmp_path, monkeypatch):
-    monkeypatch.setattr("tickr.runtime.evaluation._first_fill_seen", lambda *_: NOW)
+def test_the_longest_hold_counts_from_the_entry_s_minute(tmp_path):
     rig = Rig(tmp_path, exits=replace(EXITS, max_minutes=2))
     rig.minute(AAA=(0.3, 0.0))
     rig.tick()
-    rig.fill(rig.engine.trades()[0])  # seen at 10:35, the store's own clock is today's
+    rig.fill(rig.engine.trades()[0])  # seen at 10:35
     for k, asked in ((1, None), (2, None), (3, "strategy-exit")):
         rig.now += M1
         rig.minute(BAR + k * M1, AAA=(0.0, 0.0))
