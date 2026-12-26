@@ -19,7 +19,7 @@
     "entry_stop": false,
     "entry_block": {
       "cause": "detail_unreadable",
-      "text": "detail-unreadable:t1: stop cancel sent and its Detail unreadable for 60 s: the stop may be gone and nothing is sold; check the position in the Webull app",
+      "text": "detail-unreadable:ap-0001-s: stop cancel sent and its Detail unreadable for 60 s: the stop may be gone and nothing is sold; check the position in the Webull app",
       "attention": true,
       "params": {
         "fence": "stop_cancel_unconfirmed",
@@ -36,7 +36,7 @@
         "params": {}
       },
       {
-        "kind": "detail-unreadable:t1",
+        "kind": "detail-unreadable:ap-0001-s",
         "since": "2026-11-16T15:00:00.123Z",
         "text": "stop cancel sent and its Detail unreadable for 60 s: the stop may be gone and nothing is sold; check the position in the Webull app",
         "code": "stop_cancel_unconfirmed",
@@ -52,7 +52,7 @@
       "entry_price": "12.34",
       "opened_at": "2026-11-16T15:00:00.123Z",
       "stop": {
-        "state": "verified",
+        "state": "unknown",
         "price": "11.90",
         "client_order_id": "ap-0001-s"
       },
@@ -132,7 +132,7 @@
         "entry_price": "12.34",
         "opened_at": "2026-11-16T15:00:00.123Z",
         "stop": {
-          "state": "verified",
+          "state": "unknown",
           "price": "11.90",
           "client_order_id": "ap-0001-s"
         },
@@ -189,7 +189,7 @@
   "age_seconds": "2.000",
   "stale": false,
   "unavailable_cause": null,
-  "summary": "detail-unreadable:t1: stop cancel sent and its Detail unreadable for 60 s: the stop may be gone and nothing is sold; check the position in the Webull app",
+  "summary": "detail-unreadable:ap-0001-s: stop cancel sent and its Detail unreadable for 60 s: the stop may be gone and nothing is sold; check the position in the Webull app",
   "poll_seconds": "3",
   "api_version": 1,
   "api_started_at": "2026-11-16T14:00:00.123Z",

@@ -280,11 +280,16 @@ def _broker() -> dict[str, object]:
 def _closing(step: contract.CloseStep, sold: str,
              since: datetime | None) -> contract.StatusResponseV1:
     """The sample status as served while the close of its position is at `step`; a close that
-    works has no stop left (the exit path cancelled it before the sale). Its fence, the one of a
-    refused closing order, or of a stop never confirmed off, blocks entries."""
+    works has no stop left (the exit path cancelled it before the sale), and a stop never confirmed
+    off is unknown. Its fence, the one of a refused closing order (on the trade), or of that stop
+    (on its order), blocks entries."""
     stop = (POSITION.stop if since is not None
             else contract.Stop(contract.StopState.MISSING, None, None))
+    fenced = "t1"
     left = POSITION.quantity - Decimal(sold)  # a position is what is left of it
+    if step is contract.CloseStep.STOP_UNCONFIRMED:
+        assert stop.client_order_id is not None
+        fenced, stop = stop.client_order_id, replace(stop, state=contract.StopState.UNKNOWN)
     position = replace(POSITION, stop=stop, quantity=left)
     st = status(position=position, positions=(position,))
     if step is contract.CloseStep.SELLING:
@@ -299,7 +304,7 @@ def _closing(step: contract.CloseStep, sold: str,
     else:
         kind, code = "exit-refused", "exit_refused_stop_again"
         cause, params = "closing order refused; the stop is placed again, operator must look", {}
-    fence = contract.Fence(f"{kind}:t1", T0, cause, code, params)
+    fence = contract.Fence(f"{kind}:{fenced}", T0, cause, code, params)
     st = replace(st, fences=(*st.fences, fence), entry_block=contract.EntryBlock(
         kind.replace("-", "_"), f"{fence.kind}: {cause}", params={"fence": code, **params}))
     return replace(_response(st, Decimal("2.000"), False), status=contract.served_status(

@@ -243,8 +243,9 @@ class CloseStep(StrEnum):
     # its stop: a cancel never confirmed or an unreadable Detail (fences cancel-*,
     # detail-unreadable).
     NOT_FILLED = "not_filled"
-    # The broker never confirmed that the stop is off (the same fences, on the stop): the close
-    # sends no closing order until it does.
+    # A stop of the trade is not confirmed off (the same fences, on the stop): the stop may still
+    # work or be gone, and the shares it covers are not sold until the broker confirms it.
+    # `sold_quantity` is what the close sold before, not always 0 for a trade with several stops.
     STOP_UNCONFIRMED = "stop_unconfirmed"
     # Asked outside the regular session: no closing order goes now and the stop stays
     # (fence market-closed).
