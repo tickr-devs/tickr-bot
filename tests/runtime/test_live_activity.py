@@ -350,6 +350,38 @@ def test_a_keep_alive_is_journaled_only_when_its_outcome_changes(world):
     assert len(world.journal) == journaled + 2  # once per empty spell, not per keep-alive
 
 
+def _kept(world) -> list[dict]:
+    return [line for line in world.journal if "hour" in line]
+
+
+def test_keep_alives_are_counted_per_utc_hour_and_journaled_when_it_is_over(world):
+    keep = world.cfg.live_activity.keepalive_seconds
+    world.now.at = world.now.at.replace(minute=59, second=0, microsecond=0)
+    hour = world.now.at.strftime("%Y-%m-%dT%H")
+    world.look(positions=(POSITION,))  # the start
+    world.look(keep, positions=(POSITION,))  # taken
+    world.wire.answers[UPDATE_TOKEN] = (429, b'{"reason":"TooManyRequests"}')
+    world.look(keep, positions=(POSITION,))  # throttled
+    world.wire.answers[UPDATE_TOKEN] = (500, b'{"reason":"InternalServerError"}')
+    world.look(keep, positions=(POSITION,))  # failed otherwise
+    assert _kept(world) == []  # the hour is not over yet
+    world.wire.answers.pop(UPDATE_TOKEN)
+    world.now.at = world.now.at.replace(minute=59, second=59)
+    world.look(keep, positions=(POSITION,))  # the next hour's first: the last one is journaled
+    assert _kept(world) == [{"hour": hour, "taken": 1, "throttled": 1, "failed": 1}]
+
+
+def test_an_end_journals_the_keep_alives_of_its_last_hour(world):
+    keep = world.cfg.live_activity.keepalive_seconds
+    world.now.at = world.now.at.replace(minute=0, second=0, microsecond=0)
+    hour = world.now.at.strftime("%Y-%m-%dT%H")
+    world.look(positions=(POSITION,))
+    world.look(keep, positions=(POSITION,))
+    event, _ = world.look()
+    assert event is Event.END
+    assert _kept(world) == [{"hour": hour, "taken": 1, "throttled": 0, "failed": 0}]
+
+
 def test_no_keep_alive_means_no_stale_date(cfg, store, environ):  # noqa: F811
     off = replace(cfg, live_activity=replace(cfg.live_activity, keepalive_seconds=0))
     world = World(off, store, environ)

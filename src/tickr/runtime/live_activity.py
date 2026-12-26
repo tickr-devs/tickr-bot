@@ -117,6 +117,10 @@ NO_UPDATE_TOKEN = "no-update-token: the app has registered no activity_update to
 # `[live_activity] keepalive_seconds` away). A protocol constant.
 CHANNEL_NO_STORAGE = 0
 RECORD = "live-activity"  # the watchdog journal's record name for each push and failure
+# The record name of the keep-alives' count per UTC hour: how many APNs took, answered 429 or
+# failed otherwise (the per-push lines name only a change of outcome).
+KEPT_RECORD = "live-activity-keepalives"
+KEPT_HOUR_FORMAT = "%Y-%m-%dT%H"  # the hour a keep-alive count names, UTC
 # Reasons of the activity's own (contract/codes.json `live_activity_reasons`): no fresh status
 # for longer than the watchdog's measure of a bot that is down, and the first answer after it.
 BOT_SILENT = "bot_silent"
@@ -359,6 +363,10 @@ class Publisher:
         # first keep-alive after one may come early, with content already shown.
         self._kept_at: int | None = None
         self._kept_outcome: str | None = None
+        # The keep-alives' counts of the UTC hour being counted (`KEPT_RECORD`), journaled once
+        # that hour is over or the activity ends; lost on a restart, like the clock above.
+        self._kept_hour: str | None = None
+        self._kept_counts: dict[str, int] = {}
         # The push-to-start registrations (token, time) last checked for a restart that started
         # nothing (`_restarts`): not read again until another one stands.
         self._checked: frozenset[tuple[str, datetime]] = frozenset()
@@ -505,6 +513,8 @@ class Publisher:
             return self._keepalive(sent, unix)
         else:
             return None
+        if event is Event.END:
+            self._flush_kept()  # the ended activity's last hour, not left for the next day
         devices, failures = (restart, []) if restart else self._recipients(event)
         channels = {} if sent is None else sent.channels
         if event is Event.START and devices:
@@ -569,6 +579,7 @@ class Publisher:
         devices, failures = self._recipients(Event.END)
         if not devices and not sent.channels:
             return None
+        self._flush_kept()
         self._sent = replace(sent, active=False,
                              content=stamped(Event.END, sent.content, unix, self._live),
                              sent_at=unix)
@@ -595,11 +606,34 @@ class Publisher:
         state = ActivityState(sent.content["state"])
         body = self._send(Event.UPDATE, state, _same(data), str(self._live.routine_priority),
                           devices, failures, sent.channels, record=False)
+        self._count_kept(unix, body)
         outcome = "; ".join(body["failures"])
         if outcome != self._kept_outcome:
             self._kept_outcome = outcome
             self._journal(RECORD, {**body, "keepalive": True})
         return Event.UPDATE
+
+    def _count_kept(self, unix: int, body: dict[str, Any]) -> None:
+        """Counts one keep-alive into its UTC hour, journaling the hour before once it is over."""
+        hour = datetime.fromtimestamp(unix, UTC).strftime(KEPT_HOUR_FORMAT)
+        if hour != self._kept_hour:
+            self._flush_kept()
+            self._kept_hour = hour
+        if any(THROTTLED in failure for failure in body["failures"]):
+            key = "throttled"
+        elif body["failures"] or not body["sent"]:
+            key = "failed"
+        else:
+            key = "taken"
+        self._kept_counts[key] = self._kept_counts.get(key, 0) + 1
+
+    def _flush_kept(self) -> None:
+        """Journals the counted hour's keep-alives (`KEPT_RECORD`), if any, and starts afresh."""
+        if self._kept_hour is not None and self._kept_counts:
+            self._journal(KEPT_RECORD, {"hour": self._kept_hour, "taken": 0, "throttled": 0,
+                                        "failed": 0, **self._kept_counts})
+        self._kept_hour = None
+        self._kept_counts = {}
 
     def _silent(self, sent: Sent, unix: int) -> Event | None:
         """The silent alarm: the last pushed content as an alarm with reason bot_silent and the

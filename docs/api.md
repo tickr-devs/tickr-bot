@@ -1863,7 +1863,10 @@ reading the file, since no publisher runs to update or end it. On
   now + `end_linger_seconds` (0: the card leaves at once).
 - Keep-alive: with `keepalive_seconds` above 0, an activity with no push for that long gets the
   last pushed content again as an `update` at priority `5`: nothing on screen changes, only the
-  stale date moves on.
+  stale date moves on. A keep-alive is journaled only when its outcome changes; how many APNs
+  took, answered `429` or failed otherwise is counted per UTC hour and journaled as one
+  `live-activity-keepalives` line (`hour`, `taken`, `throttled`, `failed`) once that hour is over
+  or the activity ends.
 - Events: `start` when no activity is live and a position is open, or, with `all_day` on, the
   bot runs within its day (from the session calendar's pre-market open to its extended close on
   a trading day; a half day only with `[session] half_days_enabled`; never a day the calendar
