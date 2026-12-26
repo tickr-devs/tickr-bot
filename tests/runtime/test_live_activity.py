@@ -11,7 +11,6 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -395,8 +394,7 @@ def test_an_end_journals_the_keep_alives_of_its_last_hour(world):
     assert _kept(world) == [_counts(hour, device_taken=1)]
 
 
-def test_a_clean_stop_end_and_a_watchdog_stop_journal_the_hour_being_counted(cfg, store,
-                                                                             environ):  # noqa: F811
+def test_a_clean_stop_end_journals_the_hour_being_counted(cfg, store, environ):  # noqa: F811
     world = _day_world(cfg, store, environ)
     keep = world.cfg.live_activity.keepalive_seconds
     world.now.at = world.now.at.replace(minute=0, second=0, microsecond=0)
@@ -412,11 +410,6 @@ def test_a_clean_stop_end_and_a_watchdog_stop_journal_the_hour_being_counted(cfg
     _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
     assert world.publisher.step() is Event.END  # `_ended`
     assert _kept(world) == [_counts(hour, device_taken=1)]
-    world.publisher._kept_hour, world.publisher._kept_counts = hour, {"device_taken": 2}
-    stop = threading.Event()
-    stop.set()
-    world.publisher.run(stop)  # stopped at once: the counted hour is journaled on the way out
-    assert _kept(world)[-1] == _counts(hour, device_taken=2)
 
 
 def test_a_channel_and_a_token_are_counted_apart(cfg, store, environ):  # noqa: F811

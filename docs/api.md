@@ -1868,9 +1868,9 @@ reading the file, since no publisher runs to update or end it. On
   any other answer or none), channels and tokens apart, as one `live-activity-keepalives` line:
   `hour`, `channel_taken`, `channel_throttled`, `channel_other`, `device_taken`,
   `device_throttled`, `device_other`. A failure before any push (no token, an unreadable token
-  store) is not counted. The line is written by the first keep-alive of a later hour, by an end
-  and when the watchdog stops; an hour in which only price refreshes or events went out has no
-  line, and a crash of the watchdog loses the hour being counted.
+  store) is not counted. The line is written by the first keep-alive of a later hour or by an
+  end; an hour in which only price refreshes or events went out has no line, and a stop or
+  restart of the watchdog (a deploy too) loses the hour being counted.
 - Events: `start` when no activity is live and a position is open, or, with `all_day` on, the
   bot runs within its day (from the session calendar's pre-market open to its extended close on
   a trading day; a half day only with `[session] half_days_enabled`; never a day the calendar

@@ -366,8 +366,8 @@ class Publisher:
         # first keep-alive after one may come early, with content already shown.
         self._kept_at: int | None = None
         self._kept_outcome: str | None = None
-        # The keep-alives' counts of the UTC hour being counted (`KEPT_RECORD`), journaled once
-        # that hour is over or the activity ends; lost on a restart, like the clock above.
+        # The keep-alive pushes counted in the UTC hour being counted (`KEPT_RECORD`), journaled
+        # by the first keep-alive of a later hour or by an end; lost when the watchdog stops.
         self._kept_hour: str | None = None
         self._kept_counts: dict[str, int] = {}
         # The push-to-start registrations (token, time) last checked for a restart that started
@@ -873,7 +873,6 @@ class Publisher:
             except Exception as exc:  # noqa: BLE001 - this thread never ends the watchdog
                 self._journal(RECORD, {"error": type(exc).__name__})
             stop.wait(float(self._config.api.poll_seconds))
-        self._flush_kept()  # the hour being counted, so a stop or a deploy leaves no gap
 
 
 def start(config: Config, client: ApnsClient, journal: Journal,
