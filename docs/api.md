@@ -1550,10 +1550,14 @@ reads and writes nothing for it.
   API does not guess the Mac's time zone rules, and the session calendar still decides each day.
 - `session`: today's New York date with `regular_open`, `last_entry_at`, `flatten_at` (those of
   the day's last enabled trading window: the post-market's when it is on) and `regular_close`,
-  and the calendar's extended hours `premarket_open` and `extended_close`, or null with `session_cause` (a weekend, a closure, a half day with
-  `half_days_enabled = false`, a calendar that does not cover today). `premarket_open` and
+  the calendar's extended hours `premarket_open` and `extended_close`, and `first_entry_at` (the
+  first entry of the day's first enabled window), or null with `session_cause` (a weekend, a
+  closure, a half day with `half_days_enabled = false`, a calendar that does not cover today).
+  The pre-market is traded when `first_entry_at` is before `regular_open`, the post-market when
+  `flatten_at` is after `regular_close`. `premarket_open` and
   `extended_close` were added after version 1 shipped: a reader takes a session without them as
-  having unknown extended hours; the bot always writes them.
+  having unknown extended hours; the bot always writes them. `first_entry_at` came later still: a
+  session without it does not say whether the pre-market is traded.
 - `next_session`: the next regular session that opens after `served_at`, from the same session
   calendar: `{day, regular_open, regular_close, kind}`, `kind` `regular` or `half_day` (the
   calendar's early close; listed whatever `half_days_enabled` says, since it is shown, not

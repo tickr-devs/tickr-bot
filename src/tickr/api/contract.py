@@ -2035,7 +2035,9 @@ class SessionTimesV1:
     """Today's New York session and the bot's cutoffs from the calendar and [session]:
     `last_entry_at` and `flatten_at` are those of the day's last enabled trading window (the
     post-market's when it is on). `premarket_open` and `extended_close` (the calendar's extended
-    hours) were added after version 1 shipped."""
+    hours) were added after version 1 shipped. So was `first_entry_at`, the first entry of the
+    day's first enabled window: before `regular_open` when the pre-market is traded, as
+    `flatten_at` is after `regular_close` when the post-market is."""
 
     day: date
     regular_open: datetime
@@ -2044,6 +2046,7 @@ class SessionTimesV1:
     regular_close: datetime
     premarket_open: datetime
     extended_close: datetime
+    first_entry_at: datetime | None = _added_later(None)
 
 
 class SessionKind(StrEnum):
