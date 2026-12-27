@@ -698,7 +698,8 @@ def documents() -> dict[str, object]:
                 datetime(2026, 11, 16, 20, 55, tzinfo=UTC),
                 datetime(2026, 11, 16, 21, 0, tzinfo=UTC),
                 datetime(2026, 11, 16, 9, 0, tzinfo=UTC),
-                datetime(2026, 11, 17, 1, 0, tzinfo=UTC)), None,
+                datetime(2026, 11, 17, 1, 0, tzinfo=UTC),
+                datetime(2026, 11, 16, 14, 30, tzinfo=UTC)), None,
             # Last night added Friday 2026-11-13 to the Lab's data.
             NightlyFetchJobV1(datetime(2026, 11, 14, 1, 42, 7, tzinfo=UTC), DAY - timedelta(days=3),
                               1, None),
@@ -736,11 +737,13 @@ def documents() -> dict[str, object]:
             BackupJobV1(None, None, None, "no backup recorded yet"),
             _LAUNCHD, SessionTimesV1(
                 date(2026, 12, 31), datetime(2026, 12, 31, 14, 30, tzinfo=UTC),
-                datetime(2026, 12, 31, 20, 45, tzinfo=UTC),
-                datetime(2026, 12, 31, 20, 55, tzinfo=UTC),
+                # A day traded from the pre-market to the post-market.
+                datetime(2027, 1, 1, 0, 43, tzinfo=UTC),
+                datetime(2027, 1, 1, 0, 49, tzinfo=UTC),
                 datetime(2026, 12, 31, 21, 0, tzinfo=UTC),
                 datetime(2026, 12, 31, 9, 0, tzinfo=UTC),
-                datetime(2027, 1, 1, 1, 0, tzinfo=UTC)), None,
+                datetime(2027, 1, 1, 1, 0, tzinfo=UTC),
+                datetime(2026, 12, 31, 9, 0, tzinfo=UTC)), None,
             NightlyFetchJobV1(None, None, None, "the nightly fetch has not run yet"),
             next_session_cause="OUT_OF_COVERAGE: 2027-01-01 is not covered by any file",
             # 17:00 New York: still in the bot's day, which the 2026 file answers.

@@ -91,6 +91,10 @@ def test_without_status_or_database_only_config_and_calendar_answer(cfg):
     assert contract.parse_time(session["flatten_at"]) == extended - timedelta(
         minutes=cfg.session.postmarket_flatten_minutes_before_close)
     assert contract.parse_time(session["premarket_open"]) == premarket
+    # The first entry is the day's first enabled window's: the pre-market's in the shipped config.
+    assert cfg.session.premarket_enabled
+    assert contract.parse_time(session["first_entry_at"]) == premarket + timedelta(
+        minutes=cfg.session.premarket_first_entry_minutes_after_open)
     assert contract.parse_time(session["extended_close"]) == extended
 
 
@@ -247,6 +251,7 @@ def test_with_the_post_market_off_the_cutoffs_are_the_regular_sessions(cfg):
     assert times.last_entry_at == close - timedelta(
         minutes=cfg.session.last_entry_minutes_before_close)
     assert times.flatten_at == close - timedelta(minutes=cfg.session.flatten_minutes_before_close)
+    assert times.first_entry_at == times.regular_open
 
 
 OPENS, CLOSES = contract.DayBoundaryKind.OPENS, contract.DayBoundaryKind.CLOSES

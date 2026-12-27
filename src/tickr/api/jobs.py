@@ -149,14 +149,16 @@ def _session(settings: JobsSettings,
              now: datetime) -> tuple[api.SessionTimesV1 | None, str | None]:
     try:
         day = SessionCalendar.load(settings.calendar).day_at(now)
-        last = trading_windows(day, settings.session)[-1]  # the day's last enabled window
+        windows = trading_windows(day, settings.session)  # the day's enabled ones, in time order
     except CalendarRefused as exc:
         return None, safe_cause(exc)
     if day.half_day and not settings.half_days_enabled:  # as preflight and admission decide
         return None, f"no session {day.ny_date}: half day, half_days_enabled = false"
+    last = windows[-1]
     assert last.flatten is not None  # the day's last window always flattens (trading_windows)
     return api.SessionTimesV1(day.ny_date, day.regular_open, last.last_entry, last.flatten,
-                              day.regular_close, day.premarket_open, day.extended_close), None
+                              day.regular_close, day.premarket_open, day.extended_close,
+                              windows[0].first_entry), None
 
 
 # A day the calendar answers with no session: the search for the next one goes on past it.
