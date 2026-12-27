@@ -87,6 +87,16 @@ class LiveLoop:
 
 
 @dataclass(frozen=True)
+class StillDay:
+    """What `tickr demo --still` plays instead of the live loop (`[still]`): one symbol moved along
+    `legs`, each (from minute, to minute after `[demo] clock`, change of the price as a ratio,
+    volume), so that the bot buys it once and holds it."""
+
+    symbol: str
+    legs: tuple[tuple[int, int, Decimal, Decimal], ...]
+
+
+@dataclass(frozen=True)
 class Recording:
     """What `tickr demo --record` puts in the apps' recording (`[recording]`): the loop cycle it
     holds, the GET /performance window the apps ask for, and the simulated seconds the bot gets
@@ -127,6 +137,7 @@ class Scenario:
     # screeners list them from then on, so the fast part of the day does not evaluate them.
     listed: tuple[tuple[str, str], ...] = ()
     recording: Recording | None = None
+    still: StillDay | None = None  # played by `held` instead of the live loop
 
 
 def _keys(where: str, raw: Any, keys: set[str]) -> dict[str, Any]:
@@ -252,6 +263,36 @@ def _minute(where: str, value: Any, cycle: int) -> int:
     return value
 
 
+def _minute_legs(where: str, raw: Any,
+                 within: int) -> tuple[tuple[int, int, Decimal, Decimal], ...]:
+    """Legs written in minutes from a start, inside its `within` minutes."""
+    if not isinstance(raw, list) or not raw:
+        raise ScenarioError(f"{where}.legs must be a non-empty list")
+    legs = []
+    end = 0
+    for k, leg in enumerate(raw):
+        at = f"{where}.legs[{k}]"
+        if not isinstance(leg, list) or len(leg) != LOOP_LEG_FIELDS:
+            raise ScenarioError(f"{at} must be [from minute, to minute, change, volume]")
+        first = _minute(f"{at}.from", leg[0], within)
+        last = _minute(f"{at}.to", leg[1], within)
+        if not end <= first < last:
+            raise ScenarioError(f"{at} overlaps the leg before it or ends before it starts")
+        legs.append((first, last, _ratio(f"{at}.change", leg[2]),
+                     _positive(f"{at}.volume", leg[3])))
+        end = last
+    return tuple(legs)
+
+
+def _still(raw: Any, today: tuple[SymbolPlan, ...], clock: str, live_until: str) -> StillDay:
+    table = _keys("[still]", raw, {"symbol", "legs"})
+    symbol = _text("[still] symbol", table["symbol"])
+    if symbol not in {p.symbol for p in today if not p.legs}:
+        raise ScenarioError(f"[still] symbol: {symbol!r} is not a symbol of today without legs")
+    minutes = loop_cycles(clock, live_until, 1)
+    return StillDay(symbol, _minute_legs("[still]", table["legs"], minutes))
+
+
 def _loop(raw: Any, today: tuple[SymbolPlan, ...]) -> LiveLoop:
     table = _keys("[live]", raw, {"cycle_minutes", "listed_minutes_before_clock", "roles",
                                   "commands"})
@@ -273,22 +314,7 @@ def _loop(raw: Any, today: tuple[SymbolPlan, ...]) -> LiveLoop:
         for symbol in symbols:
             if symbol not in known:
                 raise ScenarioError(f"{where}.symbols: {symbol!r} is not a symbol of today")
-        if not isinstance(role["legs"], list) or not role["legs"]:
-            raise ScenarioError(f"{where}.legs must be a non-empty list")
-        legs = []
-        end = 0
-        for k, leg in enumerate(role["legs"]):
-            at = f"{where}.legs[{k}]"
-            if not isinstance(leg, list) or len(leg) != LOOP_LEG_FIELDS:
-                raise ScenarioError(f"{at} must be [from minute, to minute, change, volume]")
-            first = _minute(f"{at}.from", leg[0], cycle)
-            last = _minute(f"{at}.to", leg[1], cycle)
-            if not end <= first < last:
-                raise ScenarioError(f"{at} overlaps the leg before it or ends before it starts")
-            legs.append((first, last, _ratio(f"{at}.change", leg[2]),
-                         _positive(f"{at}.volume", leg[3])))
-            end = last
-        roles.append(LoopRole(name, tuple(symbols), tuple(legs)))
+        roles.append(LoopRole(name, tuple(symbols), _minute_legs(where, role["legs"], cycle)))
     names = [r.role for r in roles]
     if len(set(names)) != len(names):
         raise ScenarioError("[live] roles names a role twice")
@@ -371,6 +397,28 @@ def unroll(scenario: Scenario) -> Scenario:
                    commands=tuple(commands), listed=listed)
 
 
+def held(scenario: Scenario) -> Scenario:
+    """The scenario with `[still]` in place of its live loop: up to `clock` the same day (so it is
+    served from the same fixture), then one symbol is bought and held until `live_until`, with no
+    other move and no command. Pure and deterministic."""
+    still = scenario.still
+    if still is None:
+        raise ScenarioError("demo.toml has no [still]")
+    clock = _wall(scenario.clock)
+    today = []
+    for plan in scenario.today:
+        legs = [leg for leg in plan.legs if _wall(leg[0]) < clock]
+        if plan.symbol == still.symbol:
+            price = plan.base
+            for first, last, change, volume in still.legs:
+                price = (price * (1 + change)).quantize(CENT)
+                legs.append((_plus(scenario.clock, first), _plus(scenario.clock, last), price,
+                             volume))
+        today.append(replace(plan, legs=tuple(legs)))
+    return replace(scenario, today=tuple(today), live=None, commands=tuple(
+        c for c in scenario.commands if _wall(c.at) < clock))
+
+
 def _slots(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ScenarioError("[demo] max_open_positions must be a whole number of at least 1")
@@ -382,7 +430,8 @@ def load(path: Path) -> Scenario:
         raw = tomllib.loads(path.read_text("utf-8"))
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise ScenarioError(f"{path}: {exc}") from exc
-    top = _keys("demo.toml", raw, {"demo", "market", "scenario", "live", "recording"})
+    top = _keys("demo.toml", raw, {"demo", "market", "scenario", "live", "still",
+                                   "recording"})
     plan = _keys("[scenario]", top["scenario"], {"today", "commands", "past", "faults"})
     demo = _keys("[demo]", top["demo"], {
         "root_dir", "environment", "strategy", "observers", "max_open_positions", "provider",
@@ -439,6 +488,7 @@ def load(path: Path) -> Scenario:
         past=tuple(_day(f"past[{n}]", day) for n, day in enumerate(plan["past"])),
         faults=tuple(_fault(f"faults[{n}]", f, today) for n, f in enumerate(plan["faults"])),
         live=_loop(top["live"], today),
+        still=_still(top["still"], today, clock, live_until),
         answer_within_seconds=_count("[demo] answer_within_seconds",
                                      demo["answer_within_seconds"]),
         recording=_recording(top["recording"], clock, live_until, top["live"]),

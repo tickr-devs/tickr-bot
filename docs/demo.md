@@ -10,6 +10,7 @@ the demo sessions, minute bars).
 ```
 .venv/bin/tickr demo                   # start: serves within seconds (or: python -m tickr.cli demo)
 .venv/bin/tickr demo --build-fixture   # build demo-fixture/ now (a few minutes); `tickr demo` does it on its own
+.venv/bin/tickr demo --still           # start with one held position instead of the live loop
 .venv/bin/tickr demo --record          # record the demo day the apps carry (about ten minutes; commit the file)
 ```
 
@@ -117,6 +118,15 @@ CI builds the real fixture on every Python change (job `demo-fixture`), so a cha
 build (the day not flat at the clock, the bot failing) fails the pull request instead of the
 Mac's next build. `tests/demo` builds a short day's fixture once per test module and checks the
 first start, a start from a stale fixture (served, rebuilt, swapped) and the refusals.
+
+## The still day (`--still`, `[still]`)
+
+`tickr demo --still` starts from the same fixture and serves the same day, but from `[demo] clock`
+on it plays `[still]` instead of the live loop below: the bot buys one symbol in the first minutes
+and holds it, its stop verified, until `live_until`. Nothing else is bought or refused and no command is
+sent, while quotes, bars, ages and reconciliation go on. It is for a tool that taps through the
+apps' screens (the layout sweep of tickr-ios): in the live loop a trade opened or closed between
+the tool's look and its touch moves the rows, and the touch lands on what took their place.
 
 ## The live loop (`[live]`)
 

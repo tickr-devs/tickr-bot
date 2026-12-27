@@ -37,6 +37,7 @@ from tickr.demo.scenario import (
     LoopRole,
     ScenarioError,
     SymbolPlan,
+    held,
     load,
     loop_cycles,
     unroll,
@@ -620,6 +621,64 @@ def test_live_loop_makes_the_real_bot_trade_and_refuse_every_cycle(tmp_path):
                for line in decisions.read_text("utf-8").splitlines()
                if json.loads(line)["admission"] == "refused"}
     assert {"POSITION_LIMIT_REACHED", "ENTRY_STOP_SET"} <= refused
+
+
+def test_the_still_day_is_the_same_day_up_to_the_clock_then_holds_one_symbol():
+    scenario = load(ROOT / "config" / "demo.toml")
+    assert scenario.still is not None
+    calm = held(scenario)
+    assert calm == held(scenario)  # deterministic, no randomness
+    before = {p.symbol: [leg for leg in p.legs if leg[0] < scenario.clock]
+              for p in scenario.today}
+    after = {p.symbol: list(p.legs)[len(before[p.symbol]):] for p in calm.today}
+    assert all(list(p.legs)[:len(before[p.symbol])] == before[p.symbol] for p in calm.today)
+    assert [symbol for symbol, legs in after.items() if legs] == [scenario.still.symbol]
+    assert all(c.at < scenario.clock for c in calm.commands)
+    # What the fixture holds does not differ: the screeners list the same symbols.
+    assert (calm.listed, calm.past, calm.faults) == (
+        scenario.listed, scenario.past, scenario.faults)
+
+
+def test_the_real_bot_buys_the_still_days_symbol_once_and_holds_it(tmp_path):
+    """The whole time a client can look at it, from the clock to live_until: one entry, no exit."""
+    root = repo(tmp_path)
+    calm = held(load(root / "config" / "demo.toml"))
+    assert calm.still is not None
+    # The other symbols do not move after the clock; without their morning the run is short.
+    quiet = tuple(replace(p, legs=tuple(leg for leg in p.legs if leg[0] >= calm.clock))
+                  for p in calm.today)
+    fast = replace(calm, past=(), today=quiet, commands=(), clock=calm.live_until)
+    assert demo.run_demo(root, fast, SUNDAY, live=False, log=lambda line: None) == 0
+    cfg = config.load(root / fast.root_dir / "config" / "bot.toml")
+    server = make_server(replace(settings_from_config(cfg), port=0))
+    try:
+        assert not server.history.day(FRIDAY, FRIDAY).trades  # none closed
+        status = server.status_response().status
+    finally:
+        server.server_close()
+    assert status is not None
+    (position,) = status.positions
+    assert position.symbol == calm.still.symbol
+    assert position.stop.state is api.StopState.VERIFIED
+    bought = position.opened_at.astimezone(NEW_YORK).strftime("%H:%M")
+    first = calm.still.legs[0]
+    assert calm.clock <= bought <= f"14:{30 + first[1]}"
+
+
+@pytest.mark.parametrize(("old", "new", "cause"), [
+    ('[still]\n', '[still]\nother = 1\n', "still"),
+    ('symbol = "NVRA"\n', 'symbol = "NOPE"\n', "without legs"),
+    ('symbol = "NVRA"\n', 'symbol = "KXTR"\n', "without legs"),
+    ('[6, 70, "0.02", "9000"]', '[6, 71, "0.02", "9000"]', "whole minute from 0 to 70"),
+])
+def test_a_bad_still_day_is_refused(tmp_path, old, new, cause):
+    path = tmp_path / "demo.toml"
+    text = (ROOT / "config" / "demo.toml").read_text("utf-8")
+    at = text.index("\n[still]\n")
+    assert old in text[at:]
+    path.write_text(text[:at] + text[at:].replace(old, new, 1), "utf-8")
+    with pytest.raises(ScenarioError, match=cause):
+        load(path)
 
 
 def test_symbols_only_the_loop_moves_are_listed_shortly_before_the_clock():

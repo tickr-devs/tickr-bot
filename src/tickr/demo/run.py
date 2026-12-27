@@ -46,7 +46,7 @@ from tickr import config as config_module
 from tickr.api import contract as api
 from tickr.api.server import make_server, settings_from_config
 from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
-from tickr.demo.scenario import DemoCommand, Scenario, SymbolPlan
+from tickr.demo.scenario import DemoCommand, Scenario, SymbolPlan, held
 from tickr.demo.world import (
     World,
     cash_account,
@@ -599,21 +599,24 @@ def _build_in_background(repo: Path) -> Builder:
 
 
 def run_demo(repo: Path, scenario: Scenario, today: date, *, live: bool = True,
-             log: Callable[[str], None] = print,
+             still: bool = False, log: Callable[[str], None] = print,
              start_build: Callable[[Path], Builder] = _build_in_background) -> int:
     """With `live`: start from the fixture (the day up to `clock`, replayed by
     `build_fixture`), serve the API at once on the demo's clock and run the real bot in real
-    time from `clock` with the live loop until `live_until`. Without `live`: replay the past
+    time from `clock` with the live loop until `live_until` (with `still`: one position bought
+    and held instead of the loop, from the same fixture). Without `live`: replay the past
     sessions and the demo day fast up to `clock` (tests, and what the fixture holds). Refused
     before anything is touched while another demo runs on the same folder."""
     with running_lock(repo, scenario):
         if not live:
             return replay(repo, scenario, today, log)[2]
-        return _start_live(repo, scenario, today, log, start_build)
+        return _start_live(repo, scenario, held(scenario) if still else scenario, today, log,
+                           start_build)
 
 
-def _start_live(repo: Path, scenario: Scenario, today: date, log: Callable[[str], None],
-                start_build: Callable[[Path], Builder]) -> int:
+def _start_live(repo: Path, scenario: Scenario, played: Scenario, today: date,
+                log: Callable[[str], None], start_build: Callable[[Path], Builder]) -> int:
+    """`scenario` names the fixture; `played` is what runs from its `clock` on."""
     refused = recorded_refusal(repo, fixture_inputs(repo, scenario))
     fixture = find_fixture(repo, scenario, log)
     if fixture is None and refused is not None:
@@ -631,8 +634,8 @@ def _start_live(repo: Path, scenario: Scenario, today: date, log: Callable[[str]
     day = date.fromisoformat(str(fixture.manifest["demo_day"]))
     calendar = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
     days = sessions(calendar, day, 1 + cfg.market_data.history_sessions)
-    session = Session(config_path, scenario, calendar, day, days[:-1], True)
-    world = session.world(scenario.today, scenario.listed, start=scenario.clock)
+    session = Session(config_path, played, calendar, day, days[:-1], True)
+    world = session.world(played.today, played.listed, start=played.clock)
     try:  # bound first: requests queue on the port and are answered in a second or two
         # GET /config shows the demo's copy; the Lab replay stays off as before.
         server = make_server(replace(settings_from_config(cfg), config_file=config_path),
@@ -691,7 +694,8 @@ def _swap_when_built(builder: Builder, world: World, ending: threading.Event,
             "until the inputs change)")
 
 
-def main(repo: Path, scenario_path: Path, *, build: bool = False, record: bool = False) -> int:
+def main(repo: Path, scenario_path: Path, *, build: bool = False, record: bool = False,
+         still: bool = False) -> int:
     from tickr.demo.scenario import ScenarioError, load
 
     # Flushed at once: when stdout is a file, and a buffered line would show up only
@@ -709,7 +713,7 @@ def main(repo: Path, scenario_path: Path, *, build: bool = False, record: bool =
         if build:
             build_fixture(repo, scenario, ny_date_of(cli.NOW()), log)
             return 0
-        return run_demo(repo, scenario, ny_date_of(cli.NOW()), log=log)
+        return run_demo(repo, scenario, ny_date_of(cli.NOW()), still=still, log=log)
     except (ScenarioError, DemoRefused, config_module.ConfigError, OSError) as exc:
         print(f"demo refused: {exc}", file=sys.stderr)
         return 2

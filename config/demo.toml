@@ -237,6 +237,17 @@ commands = [
   { at_seconds = 590, kind = "entry-stop-off", role = "" },
 ]
 
+# What `tickr demo --still` plays from [demo] clock on instead of [live]: the bot buys one symbol and
+# holds it until live_until; nothing else moves and no command is sent. For a tool that taps through
+# the apps' screens (tickr-ios' layout sweep): a trade opened or closed under it moves the rows
+# between its look and its touch. Read by tickr.demo (`held`).
+[still]
+# The symbol bought and held: one of today's without legs of its own.
+symbol = "NVRA"
+# Its moves, like a role's `legs` in [live], in minutes from [demo] clock: the breakout that is
+# bought, a climb away from the stop, then a slow rise that keeps the price above it.
+legs = [[0, 3, "0.018", "40000"], [3, 6, "0.022", "40000"], [6, 70, "0.02", "9000"]]
+
 # The demo day the apps carry (`tickr demo --record`, docs/demo.md): the real bot runs this
 # scenario fast and every API answer the apps read is recorded, at the API's [api] poll_seconds,
 # over one cycle of the live loop, into contract/DemoDay.jsonl.

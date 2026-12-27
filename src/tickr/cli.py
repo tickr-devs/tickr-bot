@@ -1471,12 +1471,16 @@ def main(argv: list[str] | None = None) -> int:
     demo_parser = sub.add_parser("demo", help="a made-up trading day in its own folder "
                                  "(config/demo.toml) served on [api] demo_port; never talks to a "
                                  "broker")
-    demo_parser.add_argument("--build-fixture", action="store_true",
-                             help="replay the day up to [demo] clock and store it in "
-                             "demo-fixture/ (`tickr demo` does this on its own; docs/demo.md)")
-    demo_parser.add_argument("--record", action="store_true",
-                             help="record the demo day the apps carry (their \"Demo day\" "
-                             "switch) into contract/DemoDay.jsonl.xz (docs/demo.md)")
+    demo_way = demo_parser.add_mutually_exclusive_group()
+    demo_way.add_argument("--build-fixture", action="store_true",
+                          help="replay the day up to [demo] clock and store it in "
+                          "demo-fixture/ (`tickr demo` does this on its own; docs/demo.md)")
+    demo_way.add_argument("--still", action="store_true",
+                          help="from [demo] clock on hold one position instead of the live "
+                          "loop, so nothing on the apps' screens moves (docs/demo.md)")
+    demo_way.add_argument("--record", action="store_true",
+                          help="record the demo day the apps carry (their \"Demo day\" "
+                          "switch) into contract/DemoDay.jsonl.xz (docs/demo.md)")
     args = parser.parse_args(argv)
     try:
         if args.command == "trade":
@@ -1543,7 +1547,7 @@ def main(argv: list[str] | None = None) -> int:
             from tickr.demo.run import main as demo_main
             repo = config_module.load(args.config).root
             return demo_main(repo, repo / "config" / "demo.toml", build=args.build_fixture,
-                             record=args.record)
+                             record=args.record, still=args.still)
     except config_module.ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
