@@ -607,6 +607,8 @@ def run_demo(repo: Path, scenario: Scenario, today: date, *, live: bool = True,
     and held instead of the loop, from the same fixture). Without `live`: replay the past
     sessions and the demo day fast up to `clock` (tests, and what the fixture holds). Refused
     before anything is touched while another demo runs on the same folder."""
+    if still and not live:
+        raise DemoRefused("the still day begins at the clock: there is none without the live part")
     with running_lock(repo, scenario):
         if not live:
             return replay(repo, scenario, today, log)[2]

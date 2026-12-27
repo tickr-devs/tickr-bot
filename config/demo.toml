@@ -238,7 +238,8 @@ commands = [
 ]
 
 # What `tickr demo --still` plays from [demo] clock on instead of [live]: the bot buys one symbol and
-# holds it until live_until; nothing else moves and no command is sent. For a tool that taps through
+# holds it until live_until; no command is sent and no other symbol starts a move (a leg already
+# running at the clock, BXVR's slow fall, goes on), so nothing else is bought or refused. For a tool that taps through
 # the apps' screens (tickr-ios' layout sweep): a trade opened or closed under it moves the rows
 # between its look and its touch. Read by tickr.demo (`held`).
 [still]

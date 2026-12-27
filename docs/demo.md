@@ -123,8 +123,9 @@ first start, a start from a stale fixture (served, rebuilt, swapped) and the ref
 
 `tickr demo --still` starts from the same fixture and serves the same day, but from `[demo] clock`
 on it plays `[still]` instead of the live loop below: the bot buys one symbol in the first minutes
-and holds it, its stop verified, until `live_until`. Nothing else is bought or refused and no command is
-sent, while quotes, bars, ages and reconciliation go on. It is for a tool that taps through the
+and holds it, its stop verified, until `live_until`. No command is sent and no other symbol starts a
+move (a leg already running at the clock goes on: BXVR's slow fall), so nothing else is bought or
+refused, while quotes, bars, ages and reconciliation go on. It is for a tool that taps through the
 apps' screens (the layout sweep of tickr-ios): in the live loop a trade opened or closed between
 the tool's look and its touch moves the rows, and the touch lands on what took their place.
 

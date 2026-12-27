@@ -400,7 +400,8 @@ def unroll(scenario: Scenario) -> Scenario:
 def held(scenario: Scenario) -> Scenario:
     """The scenario with `[still]` in place of its live loop: up to `clock` the same day (so it is
     served from the same fixture), then one symbol is bought and held until `live_until`, with no
-    other move and no command. Pure and deterministic."""
+    command and no other move, except that a leg already running at `clock` goes on to its end.
+    Pure and deterministic."""
     still = scenario.still
     if still is None:
         raise ScenarioError("demo.toml has no [still]")
@@ -412,6 +413,8 @@ def held(scenario: Scenario) -> Scenario:
             price = plan.base
             for first, last, change, volume in still.legs:
                 price = (price * (1 + change)).quantize(CENT)
+                if price <= 0:
+                    raise ScenarioError(f"[still] {still.symbol} falls to {price}")
                 legs.append((_plus(scenario.clock, first), _plus(scenario.clock, last), price,
                              volume))
         today.append(replace(plan, legs=tuple(legs)))
@@ -454,7 +457,7 @@ def load(path: Path) -> Scenario:
     live_until = _clock("[demo] live_until", demo["live_until"])
     if time.fromisoformat(live_until) <= time.fromisoformat(clock):
         raise ScenarioError("[demo] live_until must be after [demo] clock")
-    return unroll(Scenario(
+    scenario = unroll(Scenario(
         root_dir=_text("[demo] root_dir", demo["root_dir"]),
         environment=environment,
         strategy=_text("[demo] strategy", demo["strategy"]),
@@ -493,6 +496,8 @@ def load(path: Path) -> Scenario:
                                      demo["answer_within_seconds"]),
         recording=_recording(top["recording"], clock, live_until, top["live"]),
     ))
+    held(scenario)  # a [still] that cannot be played is refused here, as a [live] is
+    return scenario
 
 
 def _recording(raw: Any, clock: str, live_until: str, live: Any) -> Recording:
