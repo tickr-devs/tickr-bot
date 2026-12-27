@@ -22,7 +22,7 @@ from time import monotonic
 import pytest
 from baseline import write_baseline
 
-from tickr import config
+from tickr import cli, config
 from tickr.api import contract as api
 from tickr.api.server import make_server, settings_from_config
 from tickr.calendar import NEW_YORK, SessionCalendar
@@ -36,7 +36,9 @@ from tickr.demo.scenario import (
     LoopCommand,
     LoopRole,
     ScenarioError,
+    StillDay,
     SymbolPlan,
+    held,
     load,
     loop_cycles,
     unroll,
@@ -622,6 +624,77 @@ def test_live_loop_makes_the_real_bot_trade_and_refuse_every_cycle(tmp_path):
     assert {"POSITION_LIMIT_REACHED", "ENTRY_STOP_SET"} <= refused
 
 
+def test_the_still_day_is_the_same_day_up_to_the_clock_then_holds_one_symbol():
+    scenario = load(ROOT / "config" / "demo.toml")
+    assert scenario.still is not None
+    calm = held(scenario)
+    assert calm == held(scenario)  # deterministic, no randomness
+    before = {p.symbol: [leg for leg in p.legs if leg[0] < scenario.clock]
+              for p in scenario.today}
+    after = {p.symbol: list(p.legs)[len(before[p.symbol]):] for p in calm.today}
+    assert all(list(p.legs)[:len(before[p.symbol])] == before[p.symbol] for p in calm.today)
+    assert [symbol for symbol, legs in after.items() if legs] == [scenario.still.symbol]
+    # Only the loser's slow fall is still running at the clock, and goes on.
+    assert [symbol for symbol, legs in before.items() if legs and legs[-1][1] > scenario.clock
+            ] == ["BXVR"]
+    assert all(c.at < scenario.clock for c in calm.commands)
+    # What the fixture holds does not differ: the screeners list the same symbols.
+    assert (calm.listed, calm.past, calm.faults) == (
+        scenario.listed, scenario.past, scenario.faults)
+
+
+def test_the_real_bot_buys_the_still_days_symbol_once_and_holds_it(tmp_path):
+    """The whole time a client can look at it, from the clock to live_until: one entry, no exit and
+    no refusal. The bot starts shortly before the day's last breakout, so every symbol stands at the
+    clock where the served day leaves it."""
+    root = repo(tmp_path)
+    calm = held(load(root / "config" / "demo.toml"))
+    assert calm.still is not None
+    fast = replace(calm, past=(), bot_start="13:50", clock=calm.live_until)
+    assert demo.run_demo(root, fast, SUNDAY, live=False, log=lambda line: None) == 0
+    cfg = config.load(root / fast.root_dir / "config" / "bot.toml")
+    clock = ny(FRIDAY, calm.clock)
+    server = make_server(replace(settings_from_config(cfg), port=0))
+    try:
+        trades = server.history.day(FRIDAY, FRIDAY).trades
+        status = server.status_response().status
+    finally:
+        server.server_close()
+    # The morning's own last trade is flattened before the clock; none is opened and closed after.
+    assert [t.symbol for t in trades] == ["MVLD"]
+    assert trades[0].closed_at is not None and trades[0].closed_at < clock
+    assert status is not None
+    (position,) = status.positions
+    assert position.symbol == calm.still.symbol
+    assert position.stop.state is api.StopState.VERIFIED
+    breakout = timedelta(minutes=calm.still.legs[0][1])
+    assert clock <= position.opened_at <= clock + breakout
+    decisions = (cfg.root / cfg.run.data_dir / cfg.observers.decisions_dir
+                 / fast.environment / FRIDAY.isoformat() / "decisions.jsonl")
+    after = [row for row in map(json.loads, decisions.read_text("utf-8").splitlines())
+             if datetime.fromisoformat(row["bar_start"]) >= clock]
+    assert after
+    assert [r["symbol"] for r in after if r["admission"] == "taken"] == [calm.still.symbol]
+    assert not [r for r in after if r["admission"] == "refused"]
+
+
+@pytest.mark.parametrize(("old", "new", "cause"), [
+    ('[still]\n', '[still]\nother = 1\n', "still"),
+    ('symbol = "NVRA"\n', 'symbol = "NOPE"\n', "without legs"),
+    ('symbol = "NVRA"\n', 'symbol = "KXTR"\n', "without legs"),
+    ('[6, 70, "0.02", "9000"]', '[6, 71, "0.02", "9000"]', "whole minute from 0 to 70"),
+    ('[0, 3, "0.018", "40000"]', '[0, 3, "-0.9999", "40000"]', "NVRA falls to 0.00"),
+])
+def test_a_bad_still_day_is_refused(tmp_path, old, new, cause):
+    path = tmp_path / "demo.toml"
+    text = (ROOT / "config" / "demo.toml").read_text("utf-8")
+    at = text.index("\n[still]\n")
+    assert old in text[at:]
+    path.write_text(text[:at] + text[at:].replace(old, new, 1), "utf-8")
+    with pytest.raises(ScenarioError, match=cause):
+        load(path)
+
+
 def test_symbols_only_the_loop_moves_are_listed_shortly_before_the_clock():
     """The fast part of the day does not evaluate the loop's idle symbols: the screeners list
     them only `listed_minutes_before_clock` before the clock (startup time of the demo)."""
@@ -672,8 +745,10 @@ def _short_day(root: Path):
     scenario = small(root / "config" / "demo.toml")
     aaa = replace(scenario.today[0], legs=(("09:30", "09:45", D("24.50"), HOT),
                                            ("09:46", "09:48", D(21), HOT)))
-    return replace(scenario, past=(), today=(aaa,), commands=(), clock="09:50",
-                   live_until="09:50:04")
+    quiet = replace(scenario.today[1], legs=())  # moved by the still day only
+    return replace(scenario, past=(), today=(aaa, quiet), commands=(), clock="09:50",
+                   live_until="09:50:04",
+                   still=StillDay(quiet.symbol, ((0, 3, D("0.018"), HOT),)))
 
 
 def _no_build(repo_root: Path) -> demo.Builder:
@@ -735,6 +810,44 @@ def test_first_start_builds_the_fixture_then_serves(first_start):
     assert archive.stat().st_size < 20 * 1024 * 1024  # compact
     assert (root / (scenario.root_dir + demo.BUILD_SUFFIX)).is_dir()  # built beside, not in, demo/
     assert not (root / "data").exists()  # the real data_dir is never created
+
+
+def test_the_still_day_starts_from_the_same_fixture(tmp_path, first_start, monkeypatch):
+    """`--still` finds and unpacks the build of the usual day (no build of its own), and plays the
+    still day on it: its moves, and none of the commands after the clock."""
+    root, _, _ = _with_fixture(tmp_path, first_start)
+    scenario = _short_day(root)
+    played: list[tuple[demo.Session, tuple[SymbolPlan, ...], str | None]] = []
+    world = demo.Session.world
+
+    def spy(session, plans, listed=(), start=None):
+        played.append((session, plans, start))
+        return world(session, plans, listed, start)
+
+    monkeypatch.setattr(demo.Session, "world", spy)
+    lines: list[str] = []
+    assert demo.run_demo(root, scenario, SUNDAY, still=True, log=lines.append,
+                         start_build=_no_build) == 0
+    assert not any("building it first" in line for line in lines)
+    ((session, plans, start),) = played
+    calm = held(scenario)
+    assert calm.today != scenario.today
+    assert (session.scenario, plans, start) == (calm, calm.today, scenario.clock)
+
+
+def test_the_still_day_needs_the_live_part(tmp_path):
+    root = repo(tmp_path)
+    with pytest.raises(demo.DemoRefused, match="still day"):
+        demo.run_demo(root, _short_day(root), SUNDAY, live=False, still=True)
+
+
+@pytest.mark.parametrize(("arguments", "still"), [([], False), (["--still"], True)])
+def test_the_command_line_starts_the_day_it_names(monkeypatch, arguments, still):
+    started = []
+    monkeypatch.setattr(demo, "run_demo",
+                        lambda repo, scenario, today, **how: started.append(how["still"]) or 0)
+    assert cli.main(["--config", str(ROOT / "config" / "bot.toml"), "demo", *arguments]) == 0
+    assert started == [still]
 
 
 def test_find_fixture_takes_the_current_build_else_the_latest_usable_one(tmp_path):
