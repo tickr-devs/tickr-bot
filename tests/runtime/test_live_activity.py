@@ -643,26 +643,44 @@ def _started(world, *positions):
     _register(world, PushTokenKind.ACTIVITY_UPDATE, UPDATE_TOKEN, world.now.at)
 
 
-def test_a_reinstalled_app_gets_the_days_activity_started_again(world):
-    """Reinstalling the app ends its activity; the fresh install registers a new push-to-start
-    token. Once it has stood `restart_after_seconds` with no update token after it, one start goes
-    to that token only, at priority 10, and never again for it."""
+def test_a_card_swiped_away_gets_one_start_again_on_its_start_token(world):
+    """The app sends the push-to-start token a start went to again at a launch with no activity
+    showing. Once it has stood `restart_after_seconds` with no update token after it, one start
+    goes to that token only, at priority 10, and never again for that registration."""
     _started(world, POSITION)
     wait = world.cfg.live_activity.restart_after_seconds
     world.now.at += timedelta(minutes=5)
-    new_start = "a7" * 32
-    _register(world, PushTokenKind.ACTIVITY_START, new_start, world.now.at)
+    _register(world, PushTokenKind.ACTIVITY_START, START_TOKEN, world.now.at)
     assert world.look(wait - 1, positions=(POSITION,))[0] is not Event.START  # not long enough
     event, calls = world.look(1, positions=(POSITION,))
     assert event is Event.START
-    assert [_token(c) for c in calls] == [new_start]
+    assert [_token(c) for c in calls] == [START_TOKEN]
     assert calls[0][2]["apns-priority"] == "10"
     assert _aps(calls[0])["event"] == "start"
     state = json.loads((world.data / world.cfg.live_activity.state_file).read_text())
     assert state["started_at"] == int(world.now.at.timestamp())
+    assert state["start_tokens"] == [short_hash(START_TOKEN)]  # by hash, never the token
     world.publisher = world.new_publisher()  # also across a restart of the watchdog
     for _ in range(3):
         assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+
+
+def test_the_new_start_token_ios_gives_after_a_start_starts_nothing(cfg, store, environ):  # noqa: F811
+    """iOS gives a new push-to-start token after a start, which the app sends at once. A card
+    on a broadcast channel has no update token to tell that it shows: the new token alone is no
+    sign of a card swiped away, so nothing starts again, and the renewal keeps its time."""
+    world = ChannelWorld(cfg, store, environ)
+    _register(world, PushTokenKind.ACTIVITY_START, START_TOKEN, world.now.at)
+    world.store.remove("phone", PushTokenKind.ACTIVITY_UPDATE)
+    world.store.remove("local", PushTokenKind.ACTIVITY_UPDATE)
+    assert world.look(positions=(PENDING,))[0] is Event.START
+    started = json.loads((world.data / cfg.live_activity.state_file).read_text())["started_at"]
+    _register(world, PushTokenKind.ACTIVITY_START, "a7" * 32, world.now.at + timedelta(seconds=4))
+    for _ in range(3):
+        event, _ = world.look(cfg.live_activity.restart_after_seconds, positions=(POSITION,))
+        assert event is not Event.START
+    assert json.loads((world.data / cfg.live_activity.state_file).read_text())["started_at"] == (
+        started)
 
 
 def test_an_app_that_registers_its_activitys_update_token_is_not_started_again(world):
@@ -710,14 +728,14 @@ def test_no_start_again_without_a_start_time_or_with_the_wait_at_0(cfg, store, e
 
 
 def _restart_waiting(world) -> str:
-    """A live activity shown on the phone and on a second iPhone, then a new push-to-start token
-    of the phone with no update token after it (the app launched with no activity showing); the
-    token is returned."""
+    """A live activity shown on the phone and on a second iPhone, then the phone's push-to-start
+    token sent again with no update token after it (the app launched with no activity showing);
+    the token is returned."""
     _started(world, POSITION)
     world.store.register("second", PushToken(PushTokenKind.ACTIVITY_UPDATE, SECOND_UPDATE_TOKEN,
                                              "development", "bot.tickr.ios", IOS, world.now.at))
     world.now.at += timedelta(minutes=5)
-    token = "a7" * 32
+    token = START_TOKEN  # the token the start went to, sent again
     _register(world, PushTokenKind.ACTIVITY_START, token, world.now.at)
     return token
 

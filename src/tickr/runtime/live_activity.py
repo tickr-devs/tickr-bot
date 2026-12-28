@@ -300,6 +300,9 @@ class Sent:
     # Channels of ended activities waiting to be deleted: (environment, channel, end time in unix
     # seconds), deleted at a start `channel_delete_after_seconds` or more after that end.
     retired: tuple[tuple[str, str, int], ...] = ()
+    # The push-to-start tokens (`short_hash`) the live activity's starts went to: only such a
+    # token sent again starts it again (`_restarts`), never a new one iOS gave after a start.
+    start_tokens: frozenset[str] = frozenset()
 
 
 # Keys of a content-state that change on their own (every status write, every push), never a
@@ -401,9 +404,12 @@ class Publisher:
             started = raw.get("started_at")
             channels = contract.live_activity_channels(raw.get("channels"))
             retired = _retired(raw.get("retired"))
+            hashes = raw.get("start_tokens", [])
+            if not isinstance(hashes, list) or not all(isinstance(h, str) for h in hashes):
+                raise ValueError("start_tokens")
             return Sent(bool(raw["active"]), dict(raw["events"]), dict(raw["content"]),
                         int(raw["sent_at"]), None if started is None else int(started),
-                        channels, retired)
+                        channels, retired, frozenset(hashes))
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -415,7 +421,8 @@ class Publisher:
         contract.write_atomic(self._state_path, json.dumps(
             {"version": STATE_VERSION, "active": sent.active, "events": sent.events,
              "content": sent.content, "sent_at": sent.sent_at, "started_at": sent.started_at,
-             "channels": sent.channels, "retired": [list(r) for r in sent.retired]},
+             "channels": sent.channels, "retired": [list(r) for r in sent.retired],
+             "start_tokens": sorted(sent.start_tokens)},
             sort_keys=True))
 
     def _status(self, now: datetime) -> StatusV1 | None:
@@ -549,9 +556,14 @@ class Publisher:
             self._no_start = None
         self._no_update = None
         started = unix if event is Event.START else (None if sent is None else sent.started_at)
+        starts = frozenset() if sent is None else sent.start_tokens
+        if event is Event.START:
+            # A start again adds its tokens to the live activity's; a new activity has its own.
+            sent_to = frozenset(short_hash(device.token) for device in devices)
+            starts = starts | sent_to if active else sent_to
         self._sent = Sent(event is not Event.END, events,
                           stamped(event, content.jsonable(), unix, self._live), unix, started,
-                          channels, retired)
+                          channels, retired, starts)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         recovered = active and bool(sent.events.get(SILENT))
         # The start and a new state (open, paused, alarm) are shown at once: at priority 5 Apple
@@ -734,12 +746,16 @@ class Publisher:
     def _restarts(self, sent: Sent, unix: int) -> list[PushToken]:
         """The push-to-start tokens to start the live activity again on: those registered after
         the last start and after every activity_update token, and standing for `[live_activity]
-        restart_after_seconds`. The app sends its push-to-start token at each launch with no
-        activity showing, and an activity's update token as soon as one shows; a start token
-        with no update token after it means no activity shows there (a reinstall ended it, or
-        it was swiped away and the app could not start it again itself). So it is started again
-        after every such launch, once per registration. The wait covers an update token that
-        arrives a few seconds late, so a showing activity is never started twice.
+        restart_after_seconds`. The app sends its push-to-start token again at each launch with
+        no activity showing, and an activity's update token as soon as one shows; a start token
+        a start already went to, registered again with no update token after it, means no
+        activity shows there (it was swiped away and the app could not start it again itself).
+        So it is started again after every such launch, once per registration. A start token no
+        start went to is not taken as one: iOS gives a new push-to-start token after a start,
+        and a card that listens on a broadcast channel has no update token to tell that it
+        shows, so that token would start a showing activity again (and move its renewal). The
+        wait covers an update token that arrives a few seconds late, so a showing activity is
+        never started twice.
 
         Nothing while the state file has no start time or the wait is 0. The timing comes from
         one quiet read of the stored tokens (`ApnsClient.registered`), every update token
@@ -760,7 +776,8 @@ class Publisher:
             return []
         self._checked = waiting
         return [t for t in held if t.kind is PushTokenKind.ACTIVITY_START
-                and (t.token, t.registered_at) in waiting]
+                and (t.token, t.registered_at) in waiting
+                and short_hash(t.token) in sent.start_tokens]
 
     def _recipients(self, event: Event) -> tuple[list[PushToken], list[str]]:
         """The app's tokens for `event`'s kind (start: push-to-start; update, end: the live
