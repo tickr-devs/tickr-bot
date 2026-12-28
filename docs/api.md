@@ -1887,11 +1887,18 @@ reading the file, since no publisher runs to update or end it. On
   `end` (when no other push is due and the bot is not answering again), and the next look
   starts a fresh one. A start with no `activity_start`
   token of the app is not sent: the activity stays not live, the journal names the cause once
-  (again only when it changes, or after a start was sent), and the next look tries again. While an activity is live, a push-to-start token registered after its start and after every
-  `activity_update` token (the app sends it at a launch with no activity showing: a reinstall
-  ended it, or it was swiped away) gets one `start` at priority `10` once it has stood
-  `[live_activity] restart_after_seconds`, again after each such registration; only that token is
-  sent to. It waits while an end or update is due (also the one that clears `bot_answering`), and
+  (again only when it changes, or after a start was sent), and the next look tries again. While an activity is live, a push-to-start token known to it, registered again after its
+  start and after every `activity_update` token (the app sends it again at a launch with no
+  activity showing: it was swiped away), gets one `start` at priority `10` once it has stood
+  `[live_activity] restart_after_seconds`, again after each such registration; only that token
+  is sent to. Known are the tokens its starts went to and every push-to-start token seen
+  registered after a start, each by the registration it is known by; only a later registration
+  of it counts. The first registration seen of a token not known yet (the new one iOS gives
+  after a start, which a card on a broadcast channel cannot follow with an `activity_update`
+  token) starts nothing, whatever follows it, and makes it known. The state file keeps the known
+  tokens as `short_hash` -> unix seconds of that registration (`start_tokens`), so a restarted
+  watchdog starts nothing on a registration already known; a state file without the key knows
+  none. It waits while an end or update is due (also the one that clears `bot_answering`), and
   while the tokens or the device list cannot be read; it goes out once they can. A missing or stale status file pushes
   nothing, until the bot is silent: no fresh status for more than `[runtime]
   watchdog_status_stale_seconds` (the watchdog's own measure of a bot that is down) while an

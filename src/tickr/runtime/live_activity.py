@@ -44,11 +44,13 @@ activity before the app registered its token, or every token answered gone: 410 
 is not marked sent either: the next look pushes the change once a token is there, compared with what
 the phone last received. Any other failure keeps it marked sent, never pushed again.
 
-Reinstalling the app, or swiping the activity away, ends it on the phone while the state file
-still says one is live. The app's next launch with no activity showing registers its push-to-start
-token again. Once that registration has stood for `[live_activity] restart_after_seconds` with no
-activity_update token registered after it, and no end or update is due, the activity is started
-again on that token only, once per registration (`_restarts`).
+Swiping the activity away ends it on the phone while the state file still says one is live. The
+app's next launch with no activity showing registers its push-to-start token again. Once that
+registration has stood for `[live_activity] restart_after_seconds` with no activity_update token
+registered after it, and no end or update is due, the activity is started again on that token
+only, once per registration (`_restarts`). Only a token already known to the live activity counts:
+one a start went to, or one seen registered after a start. The first registration of a token
+not known yet (the new one iOS gives after a start) starts nothing and makes it known.
 
 What it pushed is written to `[live_activity] state_file` before the push, so a restarted
 watchdog neither starts a second activity nor repeats an event. Each push is one attempt per
@@ -300,6 +302,11 @@ class Sent:
     # Channels of ended activities waiting to be deleted: (environment, channel, end time in unix
     # seconds), deleted at a start `channel_delete_after_seconds` or more after that end.
     retired: tuple[tuple[str, str, int], ...] = ()
+    # The push-to-start tokens known to the live activity, `short_hash` -> unix seconds of the
+    # registration it is known by: the one a start went to, or the first one seen after a start
+    # (the new token iOS gives after a start, which starts nothing). Only a later registration
+    # of a known token starts the activity again (`_restarts`), and that one is then kept.
+    start_tokens: dict[str, int] = field(default_factory=dict)
 
 
 # Keys of a content-state that change on their own (every status write, every push), never a
@@ -401,9 +408,13 @@ class Publisher:
             started = raw.get("started_at")
             channels = contract.live_activity_channels(raw.get("channels"))
             retired = _retired(raw.get("retired"))
+            known = raw.get("start_tokens", {})
+            if not isinstance(known, dict) or not all(
+                    isinstance(k, str) and type(v) is int for k, v in known.items()):
+                raise ValueError("start_tokens")
             return Sent(bool(raw["active"]), dict(raw["events"]), dict(raw["content"]),
                         int(raw["sent_at"]), None if started is None else int(started),
-                        channels, retired)
+                        channels, retired, dict(known))
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -415,7 +426,8 @@ class Publisher:
         contract.write_atomic(self._state_path, json.dumps(
             {"version": STATE_VERSION, "active": sent.active, "events": sent.events,
              "content": sent.content, "sent_at": sent.sent_at, "started_at": sent.started_at,
-             "channels": sent.channels, "retired": [list(r) for r in sent.retired]},
+             "channels": sent.channels, "retired": [list(r) for r in sent.retired],
+             "start_tokens": sent.start_tokens},
             sort_keys=True))
 
     def _status(self, now: datetime) -> StatusV1 | None:
@@ -513,7 +525,7 @@ class Publisher:
               >= keepalive - self._config.api.poll_seconds):
             # One look early: the look after this one may already be past refresh_at, and the
             # card's countdown to refresh_at must not run out before the next push is sent.
-            return self._keepalive(sent, unix)
+            return self._keepalive(self._sent or sent, unix)  # with tokens `_restarts` added
         else:
             return None
         if event is Event.END:
@@ -549,9 +561,16 @@ class Publisher:
             self._no_start = None
         self._no_update = None
         started = unix if event is Event.START else (None if sent is None else sent.started_at)
+        # `self._sent`, not `sent`: `_restarts` may have added tokens it saw in this look.
+        starts = {} if self._sent is None else self._sent.start_tokens
+        if event is Event.START:
+            # A start again keeps its registrations among the live activity's known tokens; a new
+            # activity knows only its own.
+            sent_to = {short_hash(d.token): _unix(d.registered_at) for d in devices}
+            starts = {**starts, **sent_to} if active else sent_to
         self._sent = Sent(event is not Event.END, events,
                           stamped(event, content.jsonable(), unix, self._live), unix, started,
-                          channels, retired)
+                          channels, retired, starts)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         recovered = active and bool(sent.events.get(SILENT))
         # The start and a new state (open, paused, alarm) are shown at once: at priority 5 Apple
@@ -734,12 +753,21 @@ class Publisher:
     def _restarts(self, sent: Sent, unix: int) -> list[PushToken]:
         """The push-to-start tokens to start the live activity again on: those registered after
         the last start and after every activity_update token, and standing for `[live_activity]
-        restart_after_seconds`. The app sends its push-to-start token at each launch with no
-        activity showing, and an activity's update token as soon as one shows; a start token
-        with no update token after it means no activity shows there (a reinstall ended it, or
-        it was swiped away and the app could not start it again itself). So it is started again
-        after every such launch, once per registration. The wait covers an update token that
-        arrives a few seconds late, so a showing activity is never started twice.
+        restart_after_seconds`. The app sends its push-to-start token again at each launch with
+        no activity showing, and an activity's update token as soon as one shows; a start token
+        known to the activity (`Sent.start_tokens`), registered again with no update token after
+        it, means no activity shows there (it was swiped away and the app could not start it
+        again itself). So it is started again after every such launch, once per registration.
+        A token's first registration is not taken as one: iOS gives a new push-to-start token
+        after a start, which the app sends at once, and a card that listens on a broadcast
+        channel has no update token to tell that it shows, so that token would start a showing
+        activity again (and move its renewal). Each push-to-start token registered after the
+        start is made known by its first registration seen, whatever follows it (saved in the
+        state file with that registration's time), so only the app sending it again at a later
+        launch with no card starts the activity; a registration already known never starts it,
+        also after a restart of the watchdog.
+        The wait covers an update token that arrives a few seconds late, so a showing activity
+        is never started twice.
 
         Nothing while the state file has no start time or the wait is 0. The timing comes from
         one quiet read of the stored tokens (`ApnsClient.registered`), every update token
@@ -752,9 +780,23 @@ class Publisher:
         try:
             stored = {k: t for k, t in self._client.registered().items()
                       if t.bundle_id == self._live.app_bundle_id}
-            waiting = _restartable(list(stored.values()), sent.started_at, unix, wait)
-            if waiting <= self._checked:
-                return []
+        except NotifyError:
+            return []
+        known = dict(sent.start_tokens)
+        for t in stored.values():
+            if (t.kind is PushTokenKind.ACTIVITY_START and short_hash(t.token) not in known
+                    and _unix(t.registered_at) > sent.started_at):
+                known[short_hash(t.token)] = _unix(t.registered_at)  # first seen: starts nothing
+        if known != sent.start_tokens:
+            self._sent = replace(sent, start_tokens=known)
+            self._save(self._sent)
+        waiting = frozenset(
+            (token, at) for token, at in _restartable(list(stored.values()), sent.started_at,
+                                                      unix, wait)
+            if short_hash(token) in known and _unix(at) > known[short_hash(token)])
+        if waiting <= self._checked:
+            return []
+        try:
             held = self._client.held(stored)
         except NotifyError:
             return []
