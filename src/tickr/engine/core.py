@@ -2411,7 +2411,9 @@ class Engine:
             # down and keep protection, so a drain deadline never leaves a position unstopped.
             if trade.state is TradeState.EXITING and entry.live:
                 self._cancel(entry)
-            self._protect(trade, stops, expected)
+            # A refused close puts the trade back to open while another piece's close may
+            # still work: its shares get no stop beside it.
+            self._protect(trade, stops, self._unsold(trade, expected))
             self._cap_stops(trade, entry)
             if trade.state is TradeState.OPEN and not trade.exit_requested:
                 self._trail_broker(self.trade(trade.trade_id), expected)
@@ -2439,6 +2441,12 @@ class Engine:
             return ZERO  # `_reduce_pending` counts the partial sale's shares
         return sum((o.open_quantity for o in self.orders(trade.trade_id)
                     if o.leg is Leg.EXIT and o.live), ZERO)
+
+    def _unsold(self, trade: TradeRow, expected: Decimal) -> Decimal:
+        """The held shares no working close sells: what stops may cover. Read from the orders
+        now, so a close sent earlier in the same pass counts; a stop and a close for the same
+        shares would sell them twice."""
+        return max(expected - self._close_selling(trade), ZERO)
 
     # --- bot-watched stop (extended hours, design v2.1 section 3) ----------------------------
 
@@ -3339,7 +3347,7 @@ class Engine:
         cannot be sent, protection is restored instead of waiting unprotected."""
         if entry.live and not self._has_fence(Fence.CANCEL_FAILED, entry.client_order_id):
             self._cancel(entry)
-            self._protect(trade, stops, expected)
+            self._protect(trade, stops, self._unsold(trade, expected))
             return
         # An entry still working after every cancel (CANCEL_FAILED, operator alerted) must not
         # keep the filled shares from being closed: they are closed now, and any later fill
@@ -3390,9 +3398,11 @@ class Engine:
             # One stop at a time, across every trade: the next stop is cancelled only once the
             # previous cancel is confirmed and its shares' close is sent, so shares wait
             # without a stop and a sale for one cancel read, whatever the slots, the stops per
-            # trade and the closes' fill delays. A trade not yet started keeps its stops whole.
+            # trade and the closes' fill delays. A trade not yet started keeps its stops whole;
+            # the sale just sent above (a late fill's shares) sells its shares itself, unless it
+            # was refused, and then they are stopped again here.
             if not live_exits and not any(s.cancelling for s in stops):
-                self._protect(trade, stops, expected)
+                self._protect(trade, stops, self._unsold(trade, expected))
             return
         for stop in live_stops:
             if self._has_fence(Fence.CANCEL_FAILED, stop.client_order_id):

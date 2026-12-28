@@ -918,3 +918,131 @@ def test_a_trade_keeps_its_window_and_reservation(store):
     assert (e.trade(t).trading_window, e.trade(t).planned_loss_usd) == ("regular", D("0.2"))
     assert e.trade(t).reservation == D("10.00")
     assert replace(e.trade(t), reserved_usd=None).reservation == D("0.2")
+
+
+def sells(broker, symbol: str) -> D:
+    """What every working SELL order in `symbol` could still sell, stops and closes together."""
+    return sum((o.quantity - o.filled_quantity for o in broker.open_orders()
+                if o.symbol == symbol and o.side is Side.SELL), D(0))
+
+
+def held(broker, symbol: str) -> D:
+    return next((p.quantity for p in broker.positions() if p.symbol == symbol), D(0))
+
+
+def two_pieces(store):
+    """100 shares of ABC filled as 40 and 60, each piece under its own verified stop."""
+    b = FakeBroker()
+    e = make(store, b)
+    t = enter(e, "100")
+    entry = legs(e, t, Leg.ENTRY)[0].client_order_id
+    b.fill(entry, D(40), D(10))
+    run(e, 3)
+    b.fill(entry, D(60), D(10))
+    run(e, 4)
+    assert [s.quantity for s in legs(e, t, Leg.STOP)] == [D(40), D(60)]
+    assert working_stops(b) == D(100)
+    return b, e, t
+
+
+def flatten_with_a_late_fill(store, others: int):
+    """ABC holds 40 of 98 under a stop, with its entry still working, beside `others` protected
+    trades; all are asked to exit and ABC's other 58 fill while its entry is being cancelled."""
+    b = FakeBroker()
+    e = make(store, b)
+    t = enter(e, "98")
+    entry = legs(e, t, Leg.ENTRY)[0].client_order_id
+    b.fill(entry, D(40), D(10))
+    run(e, 3)
+    trades = [t]
+    for i in range(others):
+        other = e.open_trade(f"OTH{i}", D(10), D("10.00"), D("9.80"), D("1"))
+        b.fill(legs(e, other, Leg.ENTRY)[0].client_order_id, D(10), D(10))
+        run(e, 3)
+        trades.append(other)
+    cancel = b.cancel
+
+    def filled_first(cid: str) -> None:
+        if cid == entry:
+            b.fill(cid, D(58), D(10))
+        else:
+            cancel(cid)
+
+    b.cancel = filled_first
+    for trade in trades:
+        e.request_exit(trade, "operator-flatten")
+    return b, e, t
+
+
+@pytest.mark.parametrize("others", [1, 2])
+def test_a_close_sent_while_another_trades_cancel_waits_gets_no_stop_for_its_shares(
+        store, others):
+    b, e, t = flatten_with_a_late_fill(store, others)
+    for _ in range(20):
+        run(e)
+        assert sells(b, "ABC") <= held(b, "ABC")
+        for o in b.open_orders():
+            if o.order_type is OrderType.MARKET:
+                b.fill(o.client_order_id, o.quantity, D(10))
+    assert sum((x.quantity for x in legs(e, t, Leg.EXIT)), D(0)) == D(98)
+    assert e.trade(t).state is TradeState.CLOSED and b.positions() == []
+    assert_single_sends(b)
+
+
+def test_a_close_refused_while_another_trades_cancel_waits_is_protected_again_at_once(store):
+    b, e, t = flatten_with_a_late_fill(store, 1)
+    place = b.place
+
+    def refuse_the_close(request: OrderRequest):
+        if request.symbol == "ABC" and request.order_type is OrderType.MARKET:
+            b.script("refuse")
+        return place(request)
+
+    b.place = refuse_the_close
+    while not legs(e, t, Leg.EXIT):
+        run(e)
+        assert sells(b, "ABC") <= held(b, "ABC")
+    assert legs(e, t, Leg.EXIT)[0].send_state is SendState.REFUSED
+    assert sells(b, "ABC") == held(b, "ABC") == D(98)
+
+
+def test_a_refused_piece_of_a_close_never_puts_a_stop_on_what_another_piece_sells(store):
+    b, e, t = two_pieces(store)
+    e.request_exit(t, "operator-flatten")
+    while not legs(e, t, Leg.EXIT):
+        run(e)
+    b.script("refuse")
+    while len(legs(e, t, Leg.EXIT)) < 2:
+        run(e)
+    first, second = legs(e, t, Leg.EXIT)
+    assert first.live and second.send_state is SendState.REFUSED
+    for _ in range(5):
+        run(e)
+        assert sells(b, "ABC") <= held(b, "ABC")
+    assert working_stops(b) == second.quantity  # only what no close sells is stopped again
+    b.fill(first.client_order_id, first.quantity, D(10))
+    run(e, 3)
+    assert working_stops(b) == held(b, "ABC") == second.quantity
+
+
+def test_an_entry_cancelled_again_never_puts_a_stop_on_what_a_close_sells(store):
+    """The entry outlives every cancel, its filled shares are being sold, and the operator
+    clears the cancel-failed fence: the entry is cancelled again beside the working close."""
+    b = FakeBroker()
+    e = make(store, b)
+    t = enter(e, "3")
+    entry = legs(e, t, Leg.ENTRY)[0].client_order_id
+    b.fill(entry, D(2), D(10))
+    run(e, 3)
+    cancel = b.cancel
+    b.cancel = lambda cid: None if cid == entry else cancel(cid)  # taken, never effective
+    e.request_exit(t, "operator-flatten")
+    for _ in range(60):
+        if legs(e, t, Leg.EXIT):
+            break
+        run(e)
+    assert legs(e, t, Leg.EXIT) and has(e, Fence.CANCEL_FAILED)
+    e._clear_fence(Fence.CANCEL_FAILED, entry)
+    for _ in range(3):
+        run(e)
+        assert sells(b, "ABC") <= held(b, "ABC")
