@@ -659,7 +659,8 @@ def test_a_card_swiped_away_gets_one_start_again_on_its_start_token(world):
     assert _aps(calls[0])["event"] == "start"
     state = json.loads((world.data / world.cfg.live_activity.state_file).read_text())
     assert state["started_at"] == int(world.now.at.timestamp())
-    assert state["start_tokens"] == [short_hash(START_TOKEN)]  # by hash, never the token
+    # By hash, never the token, with the registration the start again went to.
+    assert state["start_tokens"] == {short_hash(START_TOKEN): int(world.now.at.timestamp()) - wait}
     world.publisher = world.new_publisher()  # also across a restart of the watchdog
     for _ in range(3):
         assert world.look(wait, positions=(POSITION,))[0] is not Event.START
@@ -700,6 +701,8 @@ def test_a_card_swiped_after_ios_gave_a_new_start_token_is_started_again_on_it(c
     state = json.loads((world.data / cfg.live_activity.state_file).read_text())
     assert short_hash(rotated) in state["start_tokens"]
     world.publisher = world.new_publisher()  # known across a restart of the watchdog
+    for _ in range(3):  # the registration it was learned by never starts it, also after that
+        assert world.look(wait, positions=(PENDING,))[0] is not Event.START
     world.now.at += timedelta(hours=1)
     _register(world, PushTokenKind.ACTIVITY_START, rotated, world.now.at)  # swiped, launched
     event, calls = world.look(wait, positions=(PENDING,))
@@ -728,7 +731,36 @@ def test_a_start_again_keeps_the_other_devices_known_and_a_new_activity_has_its_
     rotated = "a7" * 32
     _register(world, PushTokenKind.ACTIVITY_START, rotated, world.now.at)
     assert world.look(positions=(POSITION,))[0] is Event.START  # a new activity
-    assert json.loads(path.read_text())["start_tokens"] == [short_hash(rotated)]
+    assert set(json.loads(path.read_text())["start_tokens"]) == {short_hash(rotated)}
+
+
+def test_a_token_learned_in_one_look_is_not_started_when_another_device_registers(world):
+    """Two devices' new tokens are learned in different looks: the later one starts neither."""
+    _started(world, POSITION)
+    wait = world.cfg.live_activity.restart_after_seconds
+    _register(world, PushTokenKind.ACTIVITY_START, "a7" * 32, world.now.at + timedelta(seconds=4))
+    assert world.look(wait + 4, positions=(POSITION,))[0] is not Event.START
+    world.store.register("second", PushToken(PushTokenKind.ACTIVITY_START, "e5" * 32,
+                                             "development", "bot.tickr.ios", IOS, world.now.at))
+    for _ in range(3):
+        assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+
+
+def test_on_the_update_token_way_a_new_start_token_is_learned_before_its_update_token(world):
+    """Channels off: the app sends iOS's new push-to-start token and then the card's update
+    token. The new token is still learned, so the card swiped away comes back at the first
+    launch that sends it again."""
+    _started(world, POSITION)
+    wait = world.cfg.live_activity.restart_after_seconds
+    rotated = "a7" * 32
+    _register(world, PushTokenKind.ACTIVITY_START, rotated, world.now.at + timedelta(seconds=2))
+    world.look(3, positions=(POSITION,))
+    _register(world, PushTokenKind.ACTIVITY_UPDATE, UPDATE_TOKEN, world.now.at)
+    assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+    world.now.at += timedelta(hours=1)
+    _register(world, PushTokenKind.ACTIVITY_START, rotated, world.now.at)  # swiped, launched
+    event, calls = world.look(wait, positions=(POSITION,))
+    assert event is Event.START and [_token(c) for c in calls] == [rotated]
 
 
 def test_a_state_file_without_start_tokens_reads_as_none_known(world):
@@ -751,7 +783,7 @@ def test_a_malformed_start_tokens_value_reads_as_an_unreadable_state_file(world)
     _started(world, POSITION)
     path = world.data / world.cfg.live_activity.state_file
     state = json.loads(path.read_text())
-    state["start_tokens"] = [1]
+    state["start_tokens"] = {short_hash(START_TOKEN): "1"}
     path.write_text(json.dumps(state))
     world.publisher = world.new_publisher()
     assert not world.publisher.live
@@ -933,7 +965,8 @@ def test_a_restart_goes_only_to_a_current_unexpired_sign_in(cfg, store, environ,
     # Both known to the live activity, so only the device list keeps them from the start again.
     path = world.data / cfg.live_activity.state_file
     state = json.loads(path.read_text())
-    state["start_tokens"] = sorted({*state["start_tokens"], short_hash(other), short_hash(late)})
+    state["start_tokens"] = {**state["start_tokens"], short_hash(other): state["started_at"],
+                             short_hash(late): state["started_at"]}
     path.write_text(json.dumps(state))
     world.publisher = world.new_publisher()
     holders = store.holders

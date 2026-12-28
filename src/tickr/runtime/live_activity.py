@@ -302,11 +302,11 @@ class Sent:
     # Channels of ended activities waiting to be deleted: (environment, channel, end time in unix
     # seconds), deleted at a start `channel_delete_after_seconds` or more after that end.
     retired: tuple[tuple[str, str, int], ...] = ()
-    # The push-to-start tokens (`short_hash`) known to the live activity: those its starts went
-    # to and those seen registered after a start. Only such a token registered again starts it
-    # again (`_restarts`); a token's first registration (the new one iOS gives after a start)
-    # makes it known and starts nothing.
-    start_tokens: frozenset[str] = frozenset()
+    # The push-to-start tokens known to the live activity, `short_hash` -> unix seconds of the
+    # registration it is known by: the one a start went to, or the first one seen after a start
+    # (the new token iOS gives after a start, which starts nothing). Only a later registration
+    # of a known token starts the activity again (`_restarts`), and that one is then kept.
+    start_tokens: dict[str, int] = field(default_factory=dict)
 
 
 # Keys of a content-state that change on their own (every status write, every push), never a
@@ -408,12 +408,13 @@ class Publisher:
             started = raw.get("started_at")
             channels = contract.live_activity_channels(raw.get("channels"))
             retired = _retired(raw.get("retired"))
-            hashes = raw.get("start_tokens", [])
-            if not isinstance(hashes, list) or not all(isinstance(h, str) for h in hashes):
+            known = raw.get("start_tokens", {})
+            if not isinstance(known, dict) or not all(
+                    isinstance(k, str) and type(v) is int for k, v in known.items()):
                 raise ValueError("start_tokens")
             return Sent(bool(raw["active"]), dict(raw["events"]), dict(raw["content"]),
                         int(raw["sent_at"]), None if started is None else int(started),
-                        channels, retired, frozenset(hashes))
+                        channels, retired, dict(known))
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -426,7 +427,7 @@ class Publisher:
             {"version": STATE_VERSION, "active": sent.active, "events": sent.events,
              "content": sent.content, "sent_at": sent.sent_at, "started_at": sent.started_at,
              "channels": sent.channels, "retired": [list(r) for r in sent.retired],
-             "start_tokens": sorted(sent.start_tokens)},
+             "start_tokens": sent.start_tokens},
             sort_keys=True))
 
     def _status(self, now: datetime) -> StatusV1 | None:
@@ -561,11 +562,12 @@ class Publisher:
         self._no_update = None
         started = unix if event is Event.START else (None if sent is None else sent.started_at)
         # `self._sent`, not `sent`: `_restarts` may have added tokens it saw in this look.
-        starts = frozenset() if self._sent is None else self._sent.start_tokens
+        starts = {} if self._sent is None else self._sent.start_tokens
         if event is Event.START:
-            # A start again adds its tokens to the live activity's; a new activity has its own.
-            sent_to = frozenset(short_hash(device.token) for device in devices)
-            starts = starts | sent_to if active else sent_to
+            # A start again keeps its registrations among the live activity's known tokens; a new
+            # activity knows only its own.
+            sent_to = {short_hash(d.token): _unix(d.registered_at) for d in devices}
+            starts = {**starts, **sent_to} if active else sent_to
         self._sent = Sent(event is not Event.END, events,
                           stamped(event, content.jsonable(), unix, self._live), unix, started,
                           channels, retired, starts)
@@ -759,8 +761,11 @@ class Publisher:
         A token's first registration is not taken as one: iOS gives a new push-to-start token
         after a start, which the app sends at once, and a card that listens on a broadcast
         channel has no update token to tell that it shows, so that token would start a showing
-        activity again (and move its renewal). It is made known instead (saved in the state
-        file), so the app sending it again at a later launch with no card starts the activity.
+        activity again (and move its renewal). Each push-to-start token registered after the
+        start is made known by its first registration seen, whatever follows it (saved in the
+        state file with that registration's time), so only the app sending it again at a later
+        launch with no card starts the activity; a registration already known never starts it,
+        also after a restart of the watchdog.
         The wait covers an update token that arrives a few seconds late, so a showing activity
         is never started twice.
 
@@ -775,20 +780,29 @@ class Publisher:
         try:
             stored = {k: t for k, t in self._client.registered().items()
                       if t.bundle_id == self._live.app_bundle_id}
-            waiting = _restartable(list(stored.values()), sent.started_at, unix, wait)
-            if waiting <= self._checked:
-                return []
+        except NotifyError:
+            return []
+        known = dict(sent.start_tokens)
+        for t in stored.values():
+            if (t.kind is PushTokenKind.ACTIVITY_START and short_hash(t.token) not in known
+                    and _unix(t.registered_at) > sent.started_at):
+                known[short_hash(t.token)] = _unix(t.registered_at)  # first seen: starts nothing
+        if known != sent.start_tokens:
+            self._sent = replace(sent, start_tokens=known)
+            self._save(self._sent)
+        waiting = frozenset(
+            (token, at) for token, at in _restartable(list(stored.values()), sent.started_at,
+                                                      unix, wait)
+            if short_hash(token) in known and _unix(at) > known[short_hash(token)])
+        if waiting <= self._checked:
+            return []
+        try:
             held = self._client.held(stored)
         except NotifyError:
             return []
         self._checked = waiting
-        standing = [t for t in held if t.kind is PushTokenKind.ACTIVITY_START
-                    and (t.token, t.registered_at) in waiting]
-        seen = frozenset(short_hash(t.token) for t in standing) - sent.start_tokens
-        if seen:
-            self._sent = replace(sent, start_tokens=sent.start_tokens | seen)
-            self._save(self._sent)
-        return [t for t in standing if short_hash(t.token) in sent.start_tokens]
+        return [t for t in held if t.kind is PushTokenKind.ACTIVITY_START
+                and (t.token, t.registered_at) in waiting]
 
     def _recipients(self, event: Event) -> tuple[list[PushToken], list[str]]:
         """The app's tokens for `event`'s kind (start: push-to-start; update, end: the live
