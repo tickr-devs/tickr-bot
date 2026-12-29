@@ -565,6 +565,13 @@ the start of each such stretch. A loop pass whose market upkeep and strategy too
 The row splits the pass into `market_seconds` (upkeep), `evaluation_seconds` (the strategy) and
 `observers_seconds` (the hand-over to the observers), with how many symbols it evaluated (`evaluations`).
 
+In the pre-market and the post-market no broker stop acts, so there a position counts as covered
+while the bot's own watch of its stop holds, and the bot goes on with discovery, new entries and
+the strategy. It still waits: before the first check after a fill; while there is no usable book;
+while the bid is at or under the stop, or a print was and no newer print is above it; when the
+position's window ended and it was not handed over yet; and for a position handed over to the
+regular session until its broker stop is verified.
+
 Discovery runs on its own thread, one pass at a time, so a slow pass never delays Detail
 polling, stops or commands. Each `discovery` row has the pass's duration in `seconds`; a pass
 that takes longer than a minute skips the next minute's start. The candidates of a minute are

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from baseline import load_baseline
 
 from tickr.api import contract as api
@@ -16,6 +18,8 @@ from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
 from tickr.engine.core import Engine, Leg
+from tickr.risk.timers import WindowKind
+from tickr.risk.watched_stop import WatchQuote
 from tickr.runtime import entries, service
 from tickr.runtime.protection import PROTECTION_LATENCY, LatencyLog, busy
 from tickr.store import Store
@@ -364,3 +368,132 @@ def test_a_malformed_fill_read_row_never_stops_the_loop_or_moves_the_daily_loss(
     rig.run(2)
     assert len(rig.store.journal(service.STOP_TIMING_FAILED)) == 1
 
+
+EXTENDED = [(WindowKind.PRE, 8), (WindowKind.POST, 17)]
+
+
+class TwoSymbols(Rig):
+    """The service with two slots and the extended windows on; the evaluator enters ABC, then
+    XYZ, on its first calls that see them free. `bid` is ABC's book for the watched stop."""
+
+    def __init__(self, tmp_path: Path, monkeypatch, window: WindowKind, hour: int) -> None:
+        monkeypatch.setattr(sys.modules[__name__], "CFG", replace(
+            CFG, risk=replace(CFG.risk, max_open_positions=2),
+            session=replace(CFG.session, premarket_enabled=True, postmarket_enabled=True)))
+        super().__init__(tmp_path)
+        self.now = MONDAY_11.replace(hour=hour)
+        self.window = window
+        self.bid: D | None = D("9.99")
+        self.prints: list[D] = []  # each arrives once, in the next check of the stop
+        self.newest: tuple[D, datetime] | None = None
+        self.engine.watch_quote = self.book
+        self.engine.monotonic = lambda: self.clock
+        self.evaluator.tick = self.evaluate  # type: ignore[method-assign]
+        self.actions[4] = lambda: self.broker.fill(self.engine.orders()[0].client_order_id,
+                                                   D(2), D(10))
+
+    def book(self, symbol: str) -> WatchQuote:
+        if self.bid is None:
+            return WatchQuote(None)
+        at = datetime.fromtimestamp(self.clock, UTC)  # the engine's clock
+        new, self.prints = tuple((price, at) for price in self.prints), []
+        self.newest = new[-1] if new else self.newest
+        return WatchQuote(Quote(symbol, self.bid, self.bid + D("0.01"), D(1), D(1), at, at),
+                          prints=new, newest_print=self.newest)
+
+    def evaluate(self, market) -> None:
+        market.discover()
+        self.evaluator.calls.append(self.passes)
+        held = {t.symbol for t in self.engine.trades()}
+        symbol = next((s for s in ("ABC", "XYZ") if s not in held), None)
+        if symbol is not None:
+            extended = {} if self.window is WindowKind.REGULAR else {
+                "window": self.window, "reserved_usd": D(20)}
+            self.engine.open_trade(symbol, D(2), D(10), D("9.80"), D(1), **extended)
+
+
+@pytest.mark.parametrize("window,hour", [*EXTENDED, (WindowKind.REGULAR, 11)])
+def test_a_protected_position_never_holds_back_another_symbol(tmp_path, monkeypatch, window,
+                                                              hour):
+    rig = TwoSymbols(tmp_path, monkeypatch, window, hour)
+    seen: list[list[tuple[str, str]]] = []
+    rig.actions[10] = lambda: seen.append([(t.symbol, str(t.state)) for t in rig.engine.trades()])
+    rig.run(10)
+    assert [symbol for symbol, _ in seen[0]] == ["ABC", "XYZ"]
+    assert seen[0][0][1] == "open"
+
+
+@pytest.mark.parametrize("window,hour", EXTENDED)
+@pytest.mark.parametrize("bid", [None, D("9.80")])
+def test_an_extended_position_whose_watch_does_not_hold_is_protected_first(
+        tmp_path, monkeypatch, window, hour, bid):
+    rig = TwoSymbols(tmp_path, monkeypatch, window, hour)
+    rig.bid = bid  # no book, or the bid at the stop
+    causes: list[str | None] = []
+    rig.actions[5] = lambda: causes.append(busy(rig.engine))
+    rig.run(5)
+    assert rig.evaluator.calls == [1]
+    assert causes == ["t1: filled 2, verified stop covers 0"]
+
+
+@pytest.mark.parametrize("now", [WindowKind.REGULAR, None])
+def test_an_extended_position_outside_its_window_is_protected_first(tmp_path, monkeypatch, now):
+    rig = TwoSymbols(tmp_path, monkeypatch, WindowKind.PRE, 8)
+    causes: list[str | None] = []
+
+    def look() -> None:
+        causes.append(busy(rig.engine))
+        rig.engine.window_now = lambda: now  # the window ended, not handed over yet
+        causes.append(busy(rig.engine))
+
+    rig.evaluator.tick = lambda market: (  # type: ignore[method-assign]
+        None if rig.engine.trades() else rig.evaluate(market))
+    rig.actions[6] = look
+    rig.run(6)
+    assert causes == [None, "t1: filled 2, verified stop covers 0"]
+
+
+def only_abc(rig: TwoSymbols) -> None:
+    """The evaluator enters ABC and nothing after it."""
+    rig.evaluator.tick = lambda market: (  # type: ignore[method-assign]
+        None if rig.engine.trades() else rig.evaluate(market))
+
+
+@pytest.mark.parametrize("window,hour", EXTENDED)
+def test_a_print_at_the_stop_holds_the_loop_until_a_newer_one_above_it(tmp_path, monkeypatch,
+                                                                       window, hour):
+    rig = TwoSymbols(tmp_path, monkeypatch, window, hour)
+    only_abc(rig)
+    causes: list[str | None] = []
+
+    def look(price: str | None = None) -> None:
+        causes.append(busy(rig.engine))
+        if price is not None:
+            rig.prints.append(D(price))
+
+    rig.actions |= {6: lambda: look("9.80"), 7: look, 8: lambda: look("9.95"), 9: look}
+    rig.run(9)
+    waits = "t1: filled 2, verified stop covers 0"
+    assert causes == [None, waits, waits, None]  # pass 8 brought nothing new
+
+
+def test_a_position_handed_over_to_the_regular_session_waits_for_its_broker_stop(tmp_path,
+                                                                                 monkeypatch):
+    rig = TwoSymbols(tmp_path, monkeypatch, WindowKind.PRE, 8)
+    only_abc(rig)
+    seen: list[tuple[bool, str | None]] = []  # a verified stop, why the loop waits
+
+    def open_regular() -> None:
+        rig.engine.window_now = lambda: WindowKind.REGULAR
+
+    def look() -> None:
+        (trade,) = rig.engine.trades()
+        if trade.trading_window is WindowKind.REGULAR:
+            seen.append((any(rig.engine.protects(o) for o in rig.engine.orders(trade.trade_id)),
+                         busy(rig.engine)))
+
+    rig.actions |= {6: open_regular} | {n: look for n in range(7, 13)}
+    rig.run(12)
+    waits = "t1: filled 2, verified stop covers 0"
+    assert (False, waits) in seen and seen[-1] == (True, None)
+    assert set(seen) == {(False, waits), (True, None)}
