@@ -70,6 +70,7 @@
 # Overrides (names only): TICKR_UNITS_DIR (default /etc/systemd/system), TICKR_SYSTEMCTL
 # (default systemctl), TICKR_DOCKER (default docker), TICKR_ENV_FILE_HOST (default
 # /run/tickr/env), TICKR_SERVICE_USER (default tickr: the units' User=), TICKR_MOUNTPOINT (default mountpoint),
+# TICKR_DEPLOY_HOLD (default /run/tickr-deploying, the path the timed units check),
 # TICKR_REGISTRY_FILE (default /srv/tickr/etc/registry.env). This script never reads the env file,
 # prints the environment or traces the shell (docs/deploy-server.md).
 set -eu
@@ -86,6 +87,7 @@ units_dir=${TICKR_UNITS_DIR:-/etc/systemd/system}
 systemctl=${TICKR_SYSTEMCTL:-systemctl}
 docker=${TICKR_DOCKER:-docker}
 mountpoint=${TICKR_MOUNTPOINT:-mountpoint}
+hold=${TICKR_DEPLOY_HOLD:-/run/tickr-deploying}
 config="$etc/bot.toml"
 compose="$etc/compose.yaml"
 env_file=${TICKR_ENV_FILE_HOST:-/run/tickr/env}
@@ -414,12 +416,22 @@ if [ -n "$watchdog" ]; then
   fi
 fi
 exec 9<&-  # release the compose lock
+# Hold the timed jobs. systemd counts a timer's next start from its last one, also with
+# Persistent=false: when this release moves a start time to a later one that has already passed
+# since then, the timer runs its job right at the reload. While this file is there the timed
+# units skip their start (ConditionPathExists); systemd still counts that start as the last one,
+# so the next is the coming one. The file is removed once the timers run, also when a step fails;
+# a reboot clears /run.
+trap 'rm -rf "$scratch"; rm -f "$hold"' EXIT
+trap 'exit 1' HUP INT TERM
+: > "$hold"
 "$systemctl" daemon-reload
 "$systemctl" enable tickr-preflight.timer tickr-bot.timer tickr-watchdog.timer tickr-nightly-fetch.timer \
   tickr-bot-restart.path tickr-bot-start.path tickr-api.service tickr-chart-feed.service \
   tickr-watchdog.service
 "$systemctl" start tickr-preflight.timer tickr-bot.timer tickr-watchdog.timer tickr-nightly-fetch.timer \
   tickr-bot-restart.path tickr-bot-start.path
+rm -f "$hold"
 "$systemctl" restart tickr-api.service tickr-chart-feed.service
 # (7) The watchdog's start at boot: Docker's own restart at boot can come before the env file
 # exists and is then refused (compose.yaml, "Missing host files"); this unit starts it after

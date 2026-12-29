@@ -241,6 +241,12 @@ every release.
      To run it the same night: `sudo systemctl start tickr-nightly-fetch.service` (it refuses
      inside the bot's trading day).
 
+   A deploy skips these jobs while it reloads the timers (the file `/run/tickr-deploying`, which
+   the timed units check): systemd would otherwise run a job at once when a release moves its
+   start to a later time that has already passed since its last run. If a job's log says
+   `ConditionPathExists=!/run/tickr-deploying was not met` and no deploy runs, a deploy was
+   killed: remove the file.
+
 ### Rendered units (`render-systemd`) and the server deploy
 
 `python -m tickr.runtime --config /app/config/bot.toml render-systemd --image IMAGE --out OUT`

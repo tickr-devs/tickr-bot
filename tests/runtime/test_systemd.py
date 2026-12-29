@@ -468,6 +468,8 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
     # `is-enabled tickr-watchdog.service` answers enabled (WATCHDOG_DISABLED: disabled).
     systemctl.write_text(
         f'#!/bin/sh\necho "$@" >> {tmp_path}/systemctl.log\n'
+        f'[ ! -e {tmp_path}/deploying ] || echo "$1" >> {tmp_path}/held.log\n'
+        '[ "$1" != "${SYSTEMCTL_FAILS:-}" ] || exit 1\n'
         'if [ "$*" = "is-enabled tickr-watchdog.service" ]; then\n'
         '  [ -z "${WATCHDOG_DISABLED:-}" ] || { echo disabled; exit 1; }; echo enabled\n'
         'fi\n', "utf-8")
@@ -490,6 +492,7 @@ def _script_env(units: Path, systemctl: Path, docker: Path, **extra: str) -> dic
     return {"PATH": "/usr/bin:/bin", "TICKR_UNITS_DIR": str(units),
             "TICKR_SYSTEMCTL": str(systemctl), "TICKR_DOCKER": str(docker),
             "TICKR_MOUNTPOINT": str(docker.parent / "mountpoint"),
+            "TICKR_DEPLOY_HOLD": str(docker.parent / "deploying"),
             "TICKR_REGISTRY_FILE": str(docker.parent / "registry.env"),
             "TICKR_SERVICE_USER": pwd.getpwuid(os.getuid()).pw_name, **extra}
 
@@ -700,6 +703,36 @@ def test_deploy_script_installs_the_units_when_flat(tmp_path):
         folder = tmp_path / "data" / name
         assert folder.is_dir() and stat.S_IMODE(folder.stat().st_mode) == 0o700
         assert folder.stat().st_uid == os.getuid()
+
+
+def test_a_deploy_holds_the_timed_jobs_only_while_it_reloads_the_timers(tmp_path):
+    """A moved start time makes systemd run an overdue timer at the reload: the timed units skip
+    a start while the hold file is there, and it is gone before the API restarts."""
+    done = _deploy(tmp_path, flat=True)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "held.log").read_text("utf-8").split() == [
+        "daemon-reload", "enable", "start"]
+    assert not (tmp_path / "deploying").exists()
+
+
+@pytest.mark.parametrize("step", ["daemon-reload", "enable", "start"])
+def test_a_deploy_that_fails_while_reloading_leaves_no_hold(tmp_path, step):
+    done = _deploy(tmp_path, flat=True, SYSTEMCTL_FAILS=step)
+    assert done.returncode != 0
+    assert step in (tmp_path / "held.log").read_text("utf-8").split()
+    assert not (tmp_path / "deploying").exists()
+
+
+def test_every_unit_a_timer_starts_is_held_during_a_deploy(config_path, repo, tmp_path):
+    out = tmp_path / "out"
+    _render(config_path, out)
+    timers = sorted(out.glob("*.timer"))
+    assert timers
+    for timer in timers:
+        unit = timer.with_suffix(".service")
+        assert "ConditionPathExists=!/run/tickr-deploying\n" in unit.read_text("utf-8"), unit
+    script = SCRIPT.read_text("utf-8")
+    assert "hold=${TICKR_DEPLOY_HOLD:-/run/tickr-deploying}" in script
 
 
 def test_deploy_script_keeps_an_existing_token_folder_as_it_is(tmp_path):
