@@ -1361,8 +1361,8 @@ bars_backfill_settle_seconds = 15
 bars_before_lookback_days = 14
 # Massive REST aggregates reads the bot's bars make at once (runtime.massive_bars): a symbol's stream holes when a read
 # first asks for it, and the prior-session histories of the symbols a read has not seen yet. Every listed symbol is
-# read, so these go out in parallel instead of one after another; a pace on Massive's unmetered REST plan, the same as
-# previous_closes_workers, not a measured limit; count, at least 1; read by tickr.runtime.massive_bars.
+# read, so these go out in parallel instead of one after another; a pace for a REST plan
+# without a request limit, the same as previous_closes_workers, not a measured limit; count, at least 1; read by tickr.runtime.massive_bars.
 rest_read_workers = 16
 # Seconds of the stream bar lane's own lag a bars read allows: the bot's bar reads (runtime.massive_market) ask the
 # stream whether every bar received up to this long ago was handed, acknowledged and without an open hole. A short
@@ -1545,7 +1545,7 @@ unfollow_after_seconds = 180
 # tickr.data.previous_closes.
 grouped_daily_path = "/v2/aggs/grouped/locale/us/market/stocks"
 # Minute-aggregates reads made at once by the previous-closes job (about one per traded ticker and session); a pace for
-# one short nightly job on Massive's unmetered REST plan, not a measured limit; read by tickr.data.previous_closes.
+# one short nightly job on a REST plan without a request limit, not a measured limit; read by tickr.data.previous_closes.
 previous_closes_workers = 16
 # Sends in all of one previous-closes read (count) that got no answer or a 429 or 5xx answer: one lost answer among the
 # job's thousands of reads otherwise refuses the whole nightly file (a Friday 20:00 ET run failed on one URLError). Reads
@@ -1604,10 +1604,12 @@ watchdog_start_local = "03:30"
 # force, New York time HH:MM, on days with a session: half an hour before the regular open. One set after this time is first reminded of the next day; read
 # by runtime.watchdog.
 operator_hold_reminder_local = "09:00"
-# Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: at
-# the extended close, when the bot's trading day ends (the job refuses to start inside it); it stops itself before the
-# next pre-market open (config/backtest.toml); read by runtime.jobtimes.
-nightly_fetch_start_local = "20:00"
+# Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays:
+# after the extended close, when the bot's trading day ends (the job refuses to start inside it), and after 20:15 ET, when
+# Massive says it opens the day's bars to a key without a paid stocks plan (HTTP 403 before; docs/backtest.md); it stops
+# itself before the next pre-market open (config/backtest.toml). The same unit first runs the evening's previous-closes
+# job and the disk upkeep (`tickr maintain`), so they start at this time too; read by runtime.jobtimes.
+nightly_fetch_start_local = "20:30"
 # Rolling folder the nightly job keeps (current/ is what the Lab replays: [api] lab_replay_data_dir must point at it),
 # relative to the repo root (/app in the image); read by runtime.systemd (compose values) and runtime.jobtimes.
 nightly_fetch_out = "data/nightly"

@@ -28,8 +28,8 @@ update, and the file is replaced only by a complete one.
 A carried file differs from one built from nothing only for a ticker that joined the universe
 (type or active flag changed) between runs and has not traded in the sessions read since: the
 carried file lacks it until it trades again. Such a ticker has no change to rank until then.
-The 20:00 file is not refreshed by the 03:30 run (already for that day), so a minute bar
-corrected after 20:00 is not picked up.
+The evening run's file is not refreshed by the morning run (already for that day), so a minute
+bar corrected after the evening run is not picked up.
 
 `read(cfg, day)` returns the closes for `day` or refuses by name: `previous_closes_missing`,
 `previous_closes_stale` (a file for another day), `previous_closes_unreadable`. Neither reads
