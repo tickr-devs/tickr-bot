@@ -15,6 +15,7 @@ from tickr import config
 from tickr.api.reasons import gate_reason
 from tickr.broker.webull import Route
 from tickr.cli import main
+from tickr.runtime import jobtimes
 
 ROOT = Path(__file__).resolve().parent.parent
 BOT = ROOT / "config" / "bot.toml"
@@ -1176,3 +1177,10 @@ def test_the_account_list_is_re_read_at_most_once_a_second(tmp_path):
                   BOT.read_text("utf-8"))
     with pytest.raises(config.ConfigError, match="account_relist_seconds must be at least 1"):
         config.load(_copy(tmp_path, text))
+
+
+def test_the_nightly_fetch_starts_after_the_day_is_published():
+    """Massive opens a day's bars to a key without a paid stocks plan at 20:15 ET; a night that
+    asks before is refused with HTTP 403."""
+    nightly = jobtimes.schedule(config.load(ROOT / "config" / "bot.toml").runtime).nightly
+    assert (nightly.hour, nightly.minute) > (20, 15)

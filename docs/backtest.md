@@ -84,8 +84,11 @@ Lab: it replays any fetched day. The fetch steps, `fetch-all` included, store an
 
 `python -m tickr.backtest nightly --out data/nightly --seed data/backtest` keeps a rolling folder
 of the last `[backtest] nightly_window_sessions` sessions for the Lab's replay
-(`[api] lab_replay_data_dir` is its `current/`). Its timer runs it at the extended close, when
-the bot's trading day ends (`tickr-nightly-fetch.timer`, `[runtime] nightly_fetch_*`, docs/operations.md). A night
+(`[api] lab_replay_data_dir` is its `current/`). Its timer runs it half an hour after the
+extended close (`tickr-nightly-fetch.timer`, `[runtime] nightly_fetch_*`, docs/operations.md): the bot's trading day is
+over, and Massive has opened the day's bars, which it does at 20:15 ET for a key without a paid stocks plan (HTTP 403
+before; [Massive knowledge base](https://massive.com/knowledge-base/article/on-the-free-basic-plan-when-can-i-pull-the-previous-trading-days-data)).
+A night started earlier ends with that 403 and keeps what it read. A night
 adds the sessions the folder is missing, oldest first, in steps of at most
 `nightly_max_new_sessions`; each finished step is swapped in, so an interrupted night or a long
 gap is caught up without a hand-run fetch. A step adds only what its sessions bring:
