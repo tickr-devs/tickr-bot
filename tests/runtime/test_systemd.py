@@ -468,6 +468,23 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
     # `is-enabled tickr-watchdog.service` answers enabled (WATCHDOG_DISABLED: disabled).
     systemctl.write_text(
         f'#!/bin/sh\necho "$@" >> {tmp_path}/systemctl.log\n'
+        f'[ ! -e {tmp_path}/deploying ] || echo "$1" >> {tmp_path}/held.log\n'
+        '[ "$1" != "${SYSTEMCTL_FAILS:-}" ] || exit 1\n'
+        '[ "$1" != "${SIGNALLED_AT:-}" ] || kill -s "$SIGNAL" "$PPID"\n'
+        # `show`: systemd checked the start conditions of every unit at 5, and of the units in
+        # CHECKED again once the timers were reloaded; those in SKIPPED did not meet them.
+        # SHOW_FAILS: which `show` fails (before or after the reload, or the ConditionResult one).
+        'if [ "$1" = show ]; then\n'
+        f'  [ -e {tmp_path}/held.log ] && when=after || when=before\n'
+        '  [ "$when" != "${SHOW_FAILS:-}" ] || exit 1\n'
+        '  case "$*" in *"${SHOW_FAILS:-none}"*) exit 1 ;; esac\n'
+        '  for unit; do :; done\n'
+        '  case "$*" in *ConditionResult*)\n'
+        '    case " ${SKIPPED:-} " in *" $unit "*) echo no ;; *) echo yes ;; esac ;;\n'
+        '  *) case " ${CHECKED:-} " in\n'
+        f'    *" $unit "*) [ -e {tmp_path}/held.log ] && echo 9 || echo 5 ;; *) echo 5 ;;\n'
+        '    esac ;;\n'
+        '  esac\nfi\n'
         'if [ "$*" = "is-enabled tickr-watchdog.service" ]; then\n'
         '  [ -z "${WATCHDOG_DISABLED:-}" ] || { echo disabled; exit 1; }; echo enabled\n'
         'fi\n', "utf-8")
@@ -490,6 +507,7 @@ def _script_env(units: Path, systemctl: Path, docker: Path, **extra: str) -> dic
     return {"PATH": "/usr/bin:/bin", "TICKR_UNITS_DIR": str(units),
             "TICKR_SYSTEMCTL": str(systemctl), "TICKR_DOCKER": str(docker),
             "TICKR_MOUNTPOINT": str(docker.parent / "mountpoint"),
+            "TICKR_DEPLOY_HOLD": str(docker.parent / "deploying"),
             "TICKR_REGISTRY_FILE": str(docker.parent / "registry.env"),
             "TICKR_SERVICE_USER": pwd.getpwuid(os.getuid()).pw_name, **extra}
 
@@ -700,6 +718,74 @@ def test_deploy_script_installs_the_units_when_flat(tmp_path):
         folder = tmp_path / "data" / name
         assert folder.is_dir() and stat.S_IMODE(folder.stat().st_mode) == 0o700
         assert folder.stat().st_uid == os.getuid()
+
+
+def test_a_deploy_holds_the_timed_jobs_only_while_it_reloads_the_timers(tmp_path):
+    """A moved start time makes systemd run an overdue timer at the reload: the timed units skip
+    a start while the hold file is there, and it is gone before the API restarts."""
+    done = _deploy(tmp_path, flat=True)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "held.log").read_text("utf-8").split() == [
+        "daemon-reload", "enable", "start"]
+    assert not (tmp_path / "deploying").exists()
+
+
+@pytest.mark.parametrize("step", ["daemon-reload", "enable", "start"])
+def test_a_deploy_that_fails_while_reloading_leaves_no_hold(tmp_path, step):
+    done = _deploy(tmp_path, flat=True, SYSTEMCTL_FAILS=step)
+    assert done.returncode != 0
+    assert step in (tmp_path / "held.log").read_text("utf-8").split()
+    assert not (tmp_path / "deploying").exists()
+
+
+@pytest.mark.parametrize("signal", ["HUP", "INT", "TERM"])
+@pytest.mark.parametrize("step", ["daemon-reload", "start"])
+def test_an_interrupted_deploy_leaves_no_hold(tmp_path, step, signal):
+    done = _deploy(tmp_path, flat=True, SIGNALLED_AT=step, SIGNAL=signal)
+    assert done.returncode == 1, done.stderr
+    held = (tmp_path / "held.log").read_text("utf-8").split()
+    assert held[-1] == step  # it ended there
+    assert not (tmp_path / "deploying").exists()
+
+
+def test_a_deploy_names_the_timed_units_whose_start_it_skipped(tmp_path):
+    """Only a unit whose start came during the hold and was skipped: not one started normally
+    meanwhile, nor one skipped at some earlier time."""
+    bot, nightly, preflight = ("tickr-bot.service", "tickr-nightly-fetch.service",
+                               "tickr-preflight.service")
+    done = _deploy(tmp_path, flat=True, CHECKED=f"{bot} {preflight}",
+                   SKIPPED=f"{bot} {nightly}")
+    assert done.returncode == 0, done.stderr
+    named = re.findall(r"warning: start-skipped: the timer of (\S+) ", done.stderr)
+    assert named == [bot]
+
+
+@pytest.mark.parametrize("fails", ["before", "after", "ConditionResult"])
+def test_a_deploy_says_when_systemd_does_not_tell_whether_a_start_was_skipped(tmp_path, fails):
+    done = _deploy(tmp_path, flat=True, SHOW_FAILS=fails)
+    assert done.returncode == 0, done.stderr
+    named = re.findall(r"warning: start-skip-unknown: .* start of (\S+) was", done.stderr)
+    assert sorted(named) == ["tickr-bot.service", "tickr-nightly-fetch.service",
+                             "tickr-preflight.service", "tickr-watchdog.service"]
+    assert "start-skipped" not in done.stderr and "deployed:" in done.stdout
+
+
+def test_a_deploy_without_a_skipped_start_warns_of_nothing(tmp_path):
+    assert "warning: start-skip" not in _deploy(tmp_path, flat=True).stderr
+
+
+def test_every_unit_a_timer_starts_is_held_during_a_deploy(config_path, repo, tmp_path):
+    out = tmp_path / "out"
+    _render(config_path, out)
+    timers = sorted(out.glob("*.timer"))
+    assert timers
+    for timer in timers:
+        unit = timer.with_suffix(".service")
+        assert "ConditionPathExists=!/run/tickr-deploying\n" in unit.read_text("utf-8"), unit
+    script = SCRIPT.read_text("utf-8")
+    (timed,) = re.findall(r'(?m)^timed="(.*)"$', script)
+    assert sorted(timed.split()) == [t.with_suffix(".service").name for t in timers]
+    assert "hold=${TICKR_DEPLOY_HOLD:-/run/tickr-deploying}" in script
 
 
 def test_deploy_script_keeps_an_existing_token_folder_as_it_is(tmp_path):

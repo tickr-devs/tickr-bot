@@ -14,6 +14,9 @@ Description=Tickr bot
 RequiresMountsFor=/srv/tickr/data
 Requires=docker.service tickr-secrets.service
 After=docker.service tickr-secrets.service
+# A deploy that moves a start time makes systemd run the timer at once; it is skipped then
+# (deploy-server.sh, "Hold the timed jobs").
+ConditionPathExists=!/run/tickr-deploying
 
 [Service]
 Type=oneshot
