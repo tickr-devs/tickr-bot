@@ -473,7 +473,11 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
         '[ "$1" != "${SIGNALLED_AT:-}" ] || kill -s "$SIGNAL" "$PPID"\n'
         # `show`: systemd checked the start conditions of every unit at 5, and of the units in
         # CHECKED again once the timers were reloaded; those in SKIPPED did not meet them.
+        # SHOW_FAILS: which `show` fails (before or after the reload, or the ConditionResult one).
         'if [ "$1" = show ]; then\n'
+        f'  [ -e {tmp_path}/held.log ] && when=after || when=before\n'
+        '  [ "$when" != "${SHOW_FAILS:-}" ] || exit 1\n'
+        '  case "$*" in *"${SHOW_FAILS:-none}"*) exit 1 ;; esac\n'
         '  for unit; do :; done\n'
         '  case "$*" in *ConditionResult*)\n'
         '    case " ${SKIPPED:-} " in *" $unit "*) echo no ;; *) echo yes ;; esac ;;\n'
@@ -754,6 +758,20 @@ def test_a_deploy_names_the_timed_units_whose_start_it_skipped(tmp_path):
     assert done.returncode == 0, done.stderr
     named = re.findall(r"warning: start-skipped: the timer of (\S+) ", done.stderr)
     assert named == [bot]
+
+
+@pytest.mark.parametrize("fails", ["before", "after", "ConditionResult"])
+def test_a_deploy_says_when_systemd_does_not_tell_whether_a_start_was_skipped(tmp_path, fails):
+    done = _deploy(tmp_path, flat=True, SHOW_FAILS=fails)
+    assert done.returncode == 0, done.stderr
+    named = re.findall(r"warning: start-skip-unknown: .* start of (\S+) was", done.stderr)
+    assert sorted(named) == ["tickr-bot.service", "tickr-nightly-fetch.service",
+                             "tickr-preflight.service", "tickr-watchdog.service"]
+    assert "start-skipped" not in done.stderr and "deployed:" in done.stdout
+
+
+def test_a_deploy_without_a_skipped_start_warns_of_nothing(tmp_path):
+    assert "warning: start-skip" not in _deploy(tmp_path, flat=True).stderr
 
 
 def test_every_unit_a_timer_starts_is_held_during_a_deploy(config_path, repo, tmp_path):

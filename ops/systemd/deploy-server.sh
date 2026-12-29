@@ -424,11 +424,12 @@ exec 9<&-  # release the compose lock
 # a reboot clears /run. A start that is really due in these seconds is skipped as well, so the
 # skipped units are named below.
 timed="tickr-preflight.service tickr-bot.service tickr-watchdog.service tickr-nightly-fetch.service"
-checked() { # UNIT: when systemd last checked its start conditions (0: never)
-  "$systemctl" show -p ConditionTimestampMonotonic --value "$1" 2>/dev/null || true
+condition() { # UNIT PROPERTY: systemd's value, or "unknown" when it cannot be read
+  value=$("$systemctl" show -p "$2" --value "$1" 2>/dev/null) || value=""
+  echo "${value:-unknown}"
 }
-before=""
-for unit in $timed; do before="$before $unit=$(checked "$unit")"; done
+before=""  # when systemd last checked each unit's start conditions (0: never)
+for unit in $timed; do before="$before $unit=$(condition "$unit" ConditionTimestampMonotonic)"; done
 trap 'rm -rf "$scratch"; rm -f "$hold"' EXIT
 trap 'exit 1' HUP INT TERM
 : > "$hold"
@@ -440,9 +441,15 @@ trap 'exit 1' HUP INT TERM
   tickr-bot-restart.path tickr-bot-start.path
 rm -f "$hold"
 for unit in $timed; do
-  case "$before " in *" $unit=$(checked "$unit") "*) continue ;; esac  # not started meanwhile
-  if [ "$("$systemctl" show -p ConditionResult --value "$unit" 2>/dev/null || true)" = no ]; then
-    echo "warning: start-skipped: the timer of $unit came due while the deploy reloaded it, and that start was skipped; if its configured time is right now, start it by hand (docs/deploy-server.md, step 9)" >&2
+  after=$(condition "$unit" ConditionTimestampMonotonic)
+  met=$(condition "$unit" ConditionResult)
+  case "$before $after $met " in *"$unit=unknown "* | *" unknown "*)
+    echo "warning: start-skip-unknown: systemd did not say whether a start of $unit was skipped while the deploy reloaded its timer; if its configured time is right now, treat it as missed (docs/deploy-server.md, step 9)" >&2
+    continue ;;
+  esac
+  case "$before " in *" $unit=$after "*) continue ;; esac  # not started meanwhile
+  if [ "$met" = no ]; then
+    echo "warning: start-skipped: the timer of $unit came due while the deploy reloaded it, and that start was skipped; if its configured time is right now, treat it as missed (docs/deploy-server.md, step 9)" >&2
   fi
 done
 "$systemctl" restart tickr-api.service tickr-chart-feed.service
