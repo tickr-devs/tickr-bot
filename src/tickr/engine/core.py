@@ -1727,13 +1727,14 @@ class Engine:
 
     def watch_holds(self, trade: TradeRow) -> bool:
         """The bot-watched stop of an extended trade protects it: its window is open and its last
-        check saw a usable book with the bid above the stop. Never a regular trade, one handed
-        over included: that one still waits for its broker stop."""
+        check saw a usable book with the bid above the stop and no breach is being counted (a
+        print at or under the stop counts until a newer one above it). Never a regular trade,
+        one handed over included: that one still waits for its broker stop."""
         if trade.trading_window is WindowKind.REGULAR or not self.watches_stop(trade):
             return False
         state = self._watches.get(trade.trade_id)
         return (state is not None and state.last_check is not None
-                and state.last_safe == state.last_check)
+                and state.last_safe == state.last_check and state.breach_checks == 0)
 
     def _apply_detail(self, row: OrderRow, detail: OrderDetail, *, resurrected: bool) -> None:
         """Inside a transaction: record a Detail read (or a listed row read like one). A row

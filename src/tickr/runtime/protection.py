@@ -4,8 +4,8 @@
 still working (it may fill at any moment), filled quantity not yet covered by a verified
 stop, or an exit in progress. Outside the regular session no broker stop can exist, so there a
 position is covered while the bot's own watch of its stop holds (`Engine.watch_holds`); a
-missing book or a bid at the stop makes the loop wait again. The engine step, with that watch,
-runs every pass regardless.
+missing book, or a bid or a print at the stop, makes the loop wait again. The engine step,
+with that watch, runs every pass regardless.
 
 `LatencyLog` writes one `protection-latency` journal row per trade that had a fill, derived
 only from journal rows the engine already wrote, so it survives restarts and is never
