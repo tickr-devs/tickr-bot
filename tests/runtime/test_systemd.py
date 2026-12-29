@@ -470,6 +470,17 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
         f'#!/bin/sh\necho "$@" >> {tmp_path}/systemctl.log\n'
         f'[ ! -e {tmp_path}/deploying ] || echo "$1" >> {tmp_path}/held.log\n'
         '[ "$1" != "${SYSTEMCTL_FAILS:-}" ] || exit 1\n'
+        '[ "$1" != "${SIGNALLED_AT:-}" ] || kill -s "$SIGNAL" "$PPID"\n'
+        # `show`: systemd checked the start conditions of every unit at 5, and of the units in
+        # CHECKED again once the timers were reloaded; those in SKIPPED did not meet them.
+        'if [ "$1" = show ]; then\n'
+        '  for unit; do :; done\n'
+        '  case "$*" in *ConditionResult*)\n'
+        '    case " ${SKIPPED:-} " in *" $unit "*) echo no ;; *) echo yes ;; esac ;;\n'
+        '  *) case " ${CHECKED:-} " in\n'
+        f'    *" $unit "*) [ -e {tmp_path}/held.log ] && echo 9 || echo 5 ;; *) echo 5 ;;\n'
+        '    esac ;;\n'
+        '  esac\nfi\n'
         'if [ "$*" = "is-enabled tickr-watchdog.service" ]; then\n'
         '  [ -z "${WATCHDOG_DISABLED:-}" ] || { echo disabled; exit 1; }; echo enabled\n'
         'fi\n', "utf-8")
@@ -723,6 +734,28 @@ def test_a_deploy_that_fails_while_reloading_leaves_no_hold(tmp_path, step):
     assert not (tmp_path / "deploying").exists()
 
 
+@pytest.mark.parametrize("signal", ["HUP", "INT", "TERM"])
+@pytest.mark.parametrize("step", ["daemon-reload", "start"])
+def test_an_interrupted_deploy_leaves_no_hold(tmp_path, step, signal):
+    done = _deploy(tmp_path, flat=True, SIGNALLED_AT=step, SIGNAL=signal)
+    assert done.returncode == 1, done.stderr
+    held = (tmp_path / "held.log").read_text("utf-8").split()
+    assert held[-1] == step  # it ended there
+    assert not (tmp_path / "deploying").exists()
+
+
+def test_a_deploy_names_the_timed_units_whose_start_it_skipped(tmp_path):
+    """Only a unit whose start came during the hold and was skipped: not one started normally
+    meanwhile, nor one skipped at some earlier time."""
+    bot, nightly, preflight = ("tickr-bot.service", "tickr-nightly-fetch.service",
+                               "tickr-preflight.service")
+    done = _deploy(tmp_path, flat=True, CHECKED=f"{bot} {preflight}",
+                   SKIPPED=f"{bot} {nightly}")
+    assert done.returncode == 0, done.stderr
+    named = re.findall(r"warning: start-skipped: the timer of (\S+) ", done.stderr)
+    assert named == [bot]
+
+
 def test_every_unit_a_timer_starts_is_held_during_a_deploy(config_path, repo, tmp_path):
     out = tmp_path / "out"
     _render(config_path, out)
@@ -732,6 +765,8 @@ def test_every_unit_a_timer_starts_is_held_during_a_deploy(config_path, repo, tm
         unit = timer.with_suffix(".service")
         assert "ConditionPathExists=!/run/tickr-deploying\n" in unit.read_text("utf-8"), unit
     script = SCRIPT.read_text("utf-8")
+    (timed,) = re.findall(r'(?m)^timed="(.*)"$', script)
+    assert sorted(timed.split()) == [t.with_suffix(".service").name for t in timers]
     assert "hold=${TICKR_DEPLOY_HOLD:-/run/tickr-deploying}" in script
 
 

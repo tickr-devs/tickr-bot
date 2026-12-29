@@ -421,7 +421,14 @@ exec 9<&-  # release the compose lock
 # since then, the timer runs its job right at the reload. While this file is there the timed
 # units skip their start (ConditionPathExists); systemd still counts that start as the last one,
 # so the next is the coming one. The file is removed once the timers run, also when a step fails;
-# a reboot clears /run.
+# a reboot clears /run. A start that is really due in these seconds is skipped as well, so the
+# skipped units are named below.
+timed="tickr-preflight.service tickr-bot.service tickr-watchdog.service tickr-nightly-fetch.service"
+checked() { # UNIT: when systemd last checked its start conditions (0: never)
+  "$systemctl" show -p ConditionTimestampMonotonic --value "$1" 2>/dev/null || true
+}
+before=""
+for unit in $timed; do before="$before $unit=$(checked "$unit")"; done
 trap 'rm -rf "$scratch"; rm -f "$hold"' EXIT
 trap 'exit 1' HUP INT TERM
 : > "$hold"
@@ -432,6 +439,12 @@ trap 'exit 1' HUP INT TERM
 "$systemctl" start tickr-preflight.timer tickr-bot.timer tickr-watchdog.timer tickr-nightly-fetch.timer \
   tickr-bot-restart.path tickr-bot-start.path
 rm -f "$hold"
+for unit in $timed; do
+  case "$before " in *" $unit=$(checked "$unit") "*) continue ;; esac  # not started meanwhile
+  if [ "$("$systemctl" show -p ConditionResult --value "$unit" 2>/dev/null || true)" = no ]; then
+    echo "warning: start-skipped: the timer of $unit came due while the deploy reloaded it, and that start was skipped; if its configured time is right now, start it by hand (docs/deploy-server.md, step 9)" >&2
+  fi
+done
 "$systemctl" restart tickr-api.service tickr-chart-feed.service
 # (7) The watchdog's start at boot: Docker's own restart at boot can come before the env file
 # exists and is then refused (compose.yaml, "Missing host files"); this unit starts it after

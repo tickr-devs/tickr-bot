@@ -243,7 +243,10 @@ every release.
 
    A deploy skips these jobs while it reloads the timers (the file `/run/tickr-deploying`, which
    the timed units check): systemd would otherwise run a job at once when a release moves its
-   start to a later time that has already passed since its last run. If a job's log says
+   start to a later time that has already passed since its last run. The deploy names every
+   skipped unit (`warning: start-skipped`). When the release moved that unit's start, nothing is
+   to do; when the deploy ran right at the unit's time, that start is missed: treat it as in the
+   list above (preflight and the watchdog: `sudo systemctl start` the unit). If a job's log says
    `ConditionPathExists=!/run/tickr-deploying was not met` and no deploy runs, a deploy was
    killed: remove the file.
 
