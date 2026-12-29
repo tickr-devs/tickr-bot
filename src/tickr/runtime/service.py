@@ -876,8 +876,9 @@ class Service:
 
     def _protect_first(self) -> bool:
         """True when strategy work may run this pass: no entry working, every fill covered by
-        a verified stop, no exit in progress (runtime/protection.py). The first pass of each
-        episode that holds it back is journaled once with its cause."""
+        a verified stop (outside the regular session: by the bot's own watch), no exit in
+        progress (runtime/protection.py). The first pass of each episode that holds it back is
+        journaled once with its cause."""
         cause = busy(self.engine)
         if cause is not None and self._skipping is None and self.evaluator is not None:
             with self.engine.store.transaction():
