@@ -453,7 +453,7 @@ recipient name in both configs. Turn enrollment off in the next deploy.
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
 writes one like the grant key. New values are sealed with the newest; to rotate, append a
-version, run `reseal`, then drop the old entry. The grant signing key: base64 PKCS#8 DER in the variable named by
+version, run `reseal`, then drop the old entry once the mail queued before it is sent (`reseal` leaves mail as it is). The grant signing key: base64 PKCS#8 DER in the variable named by
 `[grant] key_variable`, read once at start, never logged. `new-grant-key --out <file>` writes a
 new one to a 0600 file (never the terminal); `public-key` prints its public half for the bot's
 `[api] web_signin_key_file` (the site's grants) and `remote_signin_key_file` (the apps').
@@ -488,7 +488,7 @@ socket folder, the firewall rules for its uid and the `/auth/v1` route) is tickr
 Every mail this service sends goes through one durable outbox (`src/tickr/auth/mail.py`), queued in
 the transaction of the change it belongs to, so a link and its mail exist together or not at all.
 A mail (recipient, language, the values of its text, a link token among them) is sealed with
-AES-256-GCM under its own outbox key, a fresh nonce each time, the row and the kind as associated
+AES-256-GCM under the data key, a fresh nonce each time, the row and the kind as associated
 data, and erased once sent, dropped or expired. A link mail is tied to the account's security
 version and dropped when that changes; a notice of a change that already happened is still sent.
 The texts are in `src/tickr/auth/mailtext.py`, English and US Spanish, plain text and the site's

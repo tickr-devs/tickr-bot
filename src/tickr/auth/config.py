@@ -181,7 +181,6 @@ class EmailConfig:
     claim_seconds: int
     max_sends: int
     notice_seconds: int
-    outbox_key_variable: str
     sender: str
     ses_region: str
     ses_connect_timeout_seconds: int
@@ -462,7 +461,6 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError(f"[recovery] code_bytes: at least {MIN_CODE_BYTES}")
     seen: dict[str, str] = {}
     for key, name in (("[secrets] data_key_variable", cfg.secrets.data_key_variable),
-                      ("[email] outbox_key_variable", cfg.email.outbox_key_variable),
                       ("[recovery] codes_key_variable", cfg.recovery.codes_key_variable),
                       ("[grant] key_variable", cfg.grant.key_variable),
                       ("[revoke] token_variable", cfg.revoke.token_variable),
