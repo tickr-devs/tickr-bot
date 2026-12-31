@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 from authenticator import OWNER, Authenticator
-from test_live_proof import _bot_rules, _call, _parts
+from test_live_proof import BINDING, _bot_rules, _call, _parts
 
 from tickr.auth import __main__ as cli
 from tickr.auth import grant, server, sync
@@ -35,7 +35,9 @@ def _member(store, setup_required=False):
 def serving(cfg, setup, rsa_key):
     store, _ = setup
     on = replace(cfg, grant=replace(cfg.grant, web_enabled=True),
-                 site=replace(cfg.site, enabled=True))
+                 site=replace(cfg.site, enabled=True), live=replace(cfg.live, enabled=True),
+                 places=replace(cfg.places, enabled=True),
+                 broker=replace(cfg.broker, enabled=True))
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(server.Service.build(
         on, store, grant.signer(rsa_key, on.grant))))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -130,6 +132,36 @@ def test_the_owner_without_a_password_is_not_in_setup(setup, serving):
     store, owner = setup
     assert store.read().password_hash(OWNER) is None
     assert _sign_in(serving[0], owner)[0] == 200
+
+
+@pytest.mark.parametrize(("path", "ask"), [
+    ("/live/proof", {"purpose": "live-on", "binding": BINDING}),
+    ("/places/proof", {"purpose": "device-places", "binding": BINDING}),
+    ("/broker/grant", {"purpose": "broker-key",
+                       "request": {"action": "read", "environment": "sandbox"}})])
+def test_an_owner_in_setup_gets_no_proof_and_no_broker_grant(cfg, setup, serving, path, ask):
+    store, owner = setup
+    port, _ = serving
+    for held, wanted in ((1, 403), (0, 200)):
+        with store.ceremony() as work:
+            work.db.execute("UPDATE accounts SET setup_required = ?", (held,))
+        _, body = _call(port, "/passkey/challenge", {**ask, "client": "tickr-web"})
+        status, answer = _call(port, path, {"credential": owner.assertion(body["challenge"])})
+        assert status == wanted, answer
+        assert held == 0 or answer == {"error": "setup_required"}
+
+
+@pytest.mark.parametrize("command", ["sign-out-everywhere", "disable-account"])
+def test_the_commands_say_what_ends_for_a_member(cfg, setup, monkeypatch, capsys, command):
+    store, _ = setup
+    _member(store)
+    monkeypatch.setattr(cli.config, "load", lambda path: cfg)
+    assert cli.main([command, "--id", MEMBER]) == 0
+    said = capsys.readouterr().out
+    assert "no revoke was sent" in said and "ends its sign-ins" not in said
+    assert store.read().undelivered() == []
+    assert cli.main([command, "--id", OWNER]) == 0
+    assert "the trading API ends its sign-ins" in capsys.readouterr().out
 
 
 def test_a_members_email_never_changes(setup):
