@@ -47,10 +47,11 @@ PROOF_REGISTER = "passkey-proof-passkey-register"
 PROOF_CODES = "passkey-proof-recovery-codes"  # a new set of recovery codes
 LIVE = "passkey-live-on"  # a challenge the site asks for the bot's one Live-on binding
 BROKER = "passkey-broker-key"  # a challenge the site asks for one broker key request
+PLACES = "passkey-device-places"  # one showing of the device list's addresses on the site
 # The names the challenge route takes (config.CHALLENGE_PURPOSES) and the stored purpose.
 PURPOSES = {"sign-in": PURPOSE, "password-set": PROOF_PASSWORD,
             "totp-enroll": PROOF_TOTP, "passkey-register": PROOF_REGISTER, "live-on": LIVE,
-            "recovery-codes": PROOF_CODES, "broker-key": BROKER}
+            "recovery-codes": PROOF_CODES, "broker-key": BROKER, "device-places": PLACES}
 REFUSED = "passkey_refused"  # the public code of every failed check
 BUSY = "busy"  # too many challenges waiting
 LIMITED = "rate_limited"  # the account's failure budget is spent

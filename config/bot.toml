@@ -759,6 +759,14 @@ web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/s
 # Whether the site's page may enter, choose and remove a broker key (POST /broker/key on its live socket, handed to the
 # credentials worker; needs an environment with a credential_state_file); off answers 404; read by the api server.
 web_broker_keys_enabled = false
+# `aud` of the places proof tickr-auth signs after the owner's fresh passkey (config/auth.toml [places] proof_audience): with it
+# the site's page may ask, on its live socket, for one showing of the device list's addresses (POST /devices/places, while
+# /devices is a read route and device_addresses_enabled); "" = the page never may; must differ from every grant audience;
+# read by the api server.
+web_places_proof_audience = "https://api.tickr.bot/places"
+# Longest lifetime (exp - iat) of a places proof the api server accepts, seconds: tickr-auth signs them for 60 (config/auth.toml
+# [places] proof_lifetime_seconds); read by the api server.
+web_places_proof_max_seconds = 60
 # Whether a signed-in device may list its account's devices and sign others out (GET and DELETE /devices,
 # api/devicelist.py); off answers 404. The model, system and app a device reports at sign-in are kept either way; read by
 # the api server at start.

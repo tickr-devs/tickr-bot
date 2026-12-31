@@ -38,6 +38,7 @@ password and TOTP are off.
 | `/auth/v1/passkey/register/start` | `{proof}` | `200 {registration, options}` (WebAuthn creation options) |
 | `/auth/v1/passkey/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 | `/auth/v1/live/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[live] enabled`) |
+| `/auth/v1/places/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[places] enabled`) |
 | `/auth/v1/broker/grant` | `{credential}` | `200 {grant, expires_in, read_grant, read_expires_in}` (site only, `[broker] enabled`; a `read` gets the last two) |
 | `/auth/v1/email/request` | `{email, client}` | `200 {ceremony, expires_in}` (every address alike, `[email] enabled`) |
 | `/auth/v1/email/sign-in` | `{ceremony, code}` | `200 {pending, second_step: "totp", expires_in}` |
@@ -94,6 +95,15 @@ a proof: an RS256 token signed with the grant key but of its own type (header `t
 `[live] proof_lifetime_seconds`. The bot's `signin.check` refuses it as a grant and
 `signin.check_live_proof` refuses every grant. A proof turns nothing on: the bot compares its
 binding with the intent it issued, spends that intent once and decides at its own commit point.
+
+Places proof (off while `[places] enabled` is false; both parts then answer 404): the same
+ceremony for one showing of the device list's addresses. The site asks the bot for a binding
+(`POST /devices/places/challenge` on its live socket), then for a challenge here with
+`{"purpose": "device-places", "client", "binding"}`, and `/places/proof` returns, for the owner
+only and under the same checks, a token of its own type (`typ` `tickr-places-proof+jwt`,
+`token_use` `places-proof`, `purpose` `device-places`, `aud` `[places] proof_audience`, lifetime
+`[places] proof_lifetime_seconds`). The bot's `signin.check_places_proof` accepts only it; the
+grant and Live checks refuse it.
 
 Broker grant (off while `[broker] enabled` is false; both parts then answer 404): the site asks for
 a challenge with `{"purpose": "broker-key", "client", "request"}`. `request` is one of

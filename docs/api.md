@@ -285,7 +285,19 @@ A try spends the challenge whatever its outcome; `409 step_up_expired` for a cha
 unknown, used, expired or another sign-in's, `409 step_up_invalid` for a signature that does
 not verify (a live-on signature never does: its text starts with another purpose), `403
 biometric_required` for a sign-in without a usable step-up key (a browser's has none), `409` for a
-caller that is not a bound sign-in. The site's own way to show them comes with its passkey proof.
+caller that is not a bound sign-in.
+
+The site's page asks on its live socket instead, never over HTTP, and only while `/devices` is in
+`[api] web_read_routes` and `web_places_proof_audience` is set: `POST /devices/places/challenge {}`
+answers `command-challenge-v1` whose `challenge` is a binding (base64url of 32 bytes, no padding).
+The page has the owner confirm it at tickr-auth with a fresh user-verified passkey (challenge
+purpose `device-places`, then `POST /auth/v1/places/proof`), which signs a places proof (`typ
+tickr-places-proof+jwt`, `token_use places-proof`, `purpose device-places`, its own audience, at
+most `web_places_proof_max_seconds`), and sends `POST /devices/places {"proof"}`. The bot checks it
+against the site's issuer and pinned key, the session's account and client and its security version,
+then spends the binding: `200 devices-places-v1` once, `409` for any proof that does not hold and for
+a binding unknown, used, expired or another session's. No grant or Live check accepts a places
+proof, and a places check accepts neither.
 
 The account's onboarding marks (`api/onboarding.py`): `GET /account/onboarding` answers
 `onboarding-v1` `{"tour_seen_at": time or null}`, when the caller's tickr.bot account finished or

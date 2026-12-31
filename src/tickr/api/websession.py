@@ -67,6 +67,9 @@ class WebRules:
     read_routes: frozenset[str]  # GET paths the page's live socket may read and watch
     # where POST /broker/key on that socket goes; None while [api] web_broker_keys_enabled is false
     keys: keyrelay.RelaySettings | None = None
+    # what a places proof must say (POST /devices/places on that socket); None while the page may
+    # not ask ([api] web_places_proof_audience "", or device addresses off)
+    places: signin.LiveRules | None = None
 
 
 def new_device(now: datetime, rules: WebRules, token_bytes: int) -> tuple[Device, str]:

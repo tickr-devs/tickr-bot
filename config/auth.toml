@@ -30,12 +30,12 @@ cors_max_age_seconds = 600
 # Read by the server.
 site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in", "/password/set",
                "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish",
-               "/live/proof", "/broker/grant", "/email/request", "/email/sign-in",
+               "/live/proof", "/broker/grant", "/places/proof", "/email/request", "/email/sign-in",
                "/recovery/register/start", "/recovery/register/finish",
                "/recovery/codes", "/recovery/request", "/methods"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
 site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes",
-                 "broker-key"]
+                 "broker-key", "device-places"]
 
 [store]
 # The service's own data folder, absolute on a server (never the bot's data_dir); relative = to the repo root; read by the store.
@@ -188,6 +188,16 @@ grant_lifetime_seconds = 60
 # the broker's app and to choose the account ([broker_keys] approve_seconds + choose_seconds in config/bot.toml, 600), the time
 # to send the key (grant_lifetime_seconds, 60) and a margin of 60; read by grant.
 read_lifetime_seconds = 720
+
+[places]
+# Whether the site may get a places proof (POST <prefix>/places/proof, challenge purpose "device-places"): one showing of the
+# device list's addresses and places after a fresh passkey; needs [grant] web_enabled; false = both answer 404; read by the server.
+enabled = false
+# `aud` of a places proof: only the bot's POST /devices/places on the site's live socket accepts it (config/bot.toml [api]
+# web_places_proof_audience); differs from every other audience; read by grant.
+proof_audience = "https://api.tickr.bot/places"
+# Seconds a places proof lives (exp - iat); at most [grant] lifetime_seconds; read by grant.
+proof_lifetime_seconds = 60
 
 [email]
 # Whether the emailed sign-in code answers (POST <prefix>/email/request and /email/sign-in); the code is only a first step and a

@@ -221,6 +221,8 @@ DEVICES_ROUTE = "/devices"
 # (devices-places-v1). Off unless [api] devices_enabled and device_addresses_enabled.
 PLACES_CHALLENGE_ROUTE = "/devices/places/challenge"
 PLACES_ROUTE = "/devices/places"
+# Bytes of the site's places binding: tickr-auth takes base64url (no padding) of exactly 32.
+PLACES_BINDING_BYTES = 32
 # GET: the caller's account's onboarding marks (onboarding-v1, api/onboarding.py); POST
 # .../tour-seen sets the tour's once. A caller without a tickr.bot account gets 409.
 ONBOARDING_ROUTE = "/account/onboarding"
@@ -2172,9 +2174,17 @@ class Handler(BaseHTTPRequestHandler):
             if path == CHALLENGE_ROUTE and self.server.remote:
                 self._challenge()
                 return
-            if path in (PLACES_CHALLENGE_ROUTE, PLACES_ROUTE) and self.server.remote \
-                    and not self._live_inner:
-                self._device_places(path)
+            if path in (PLACES_CHALLENGE_ROUTE, PLACES_ROUTE) and self.server.remote:
+                # An app over HTTP; the site's page only on its live socket, which lets the
+                # page send these only while `_web_places` allows (an app's socket never may).
+                if self._live_inner and self.server.settings.web is not None \
+                        and self.device_name.startswith(devices.WEB_PREFIX):
+                    self._web_device_places(path, self.server.settings.web)
+                elif not self._live_inner and not self.device_name.startswith(
+                        devices.WEB_PREFIX):
+                    self._device_places(path)
+                else:
+                    self._error("not_found", f"no resource {path!r}")
                 return
             if path not in COMMAND_ROUTES:
                 if path in GET_ROUTES or path.startswith(DAY_PREFIX):
@@ -3473,6 +3483,58 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, devicelist.places_document(mine, self.server.places,
                                                    settings.places_attribution))
 
+    def _web_device_places(self, path: str, web: websession.WebRules) -> None:
+        """The site's page on its live socket: POST /devices/places/challenge {} answers
+        command-challenge-v1 whose `challenge` is the binding the page has the owner confirm at
+        tickr-auth with a fresh passkey (purpose device-places); POST /devices/places {"proof"}
+        brings the places proof tickr-auth signed for it and answers devices-places-v1, once:
+        the binding is spent by the first proof that names it. 404 while the page may not ask
+        (`_web_places`); 409 for a proof that does not hold, another account's or client's, one
+        older than the session's security version, or a binding unknown, used, expired or another
+        session's. Neither the proof nor the addresses are logged."""
+        rules = web.places
+        settings = self.server.settings
+        if rules is None or not settings.devices_enabled:
+            self._error("not_found", f"no resource {path!r}")
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        fields = frozenset() if path == PLACES_CHALLENGE_ROUTE else frozenset({"proof"})
+        if set(body) != fields or not all(isinstance(v, str) for v in body.values()):
+            self._error("bad_request", "body must be exactly {}" if not fields else
+                        "body must be exactly proof, a text")
+            return
+        now = self.server.clock()
+        with self.server.pair_lock, _pairing_lock(settings):
+            found = self._my_devices()
+            if found is None:
+                return
+            paired, mine = found
+            me = next(d.session for d in paired if d.name == self.device_name)
+            if path == PLACES_CHALLENGE_ROUTE:
+                issued = self.server.place_challenges.issue(self.device_name, now)
+                self._json(200, contract.CommandChallengeV1(issued.text.rstrip("="),
+                                                            issued.expires_at))
+                return
+            try:
+                proof = signin.check_places_proof(body["proof"], web.key, rules, now)
+            except signin.SignInRefused as refused:
+                self._error("conflict", refused.cause)
+                return
+            if me is None or (proof.account, proof.client) != (me.account, me.client) \
+                    or proof.security_version < (me.security_version or 0):
+                self._error("conflict", "the proof is not this browser session's account")
+                return
+            try:
+                binding = proof.binding + "=" * (-len(proof.binding) % 4)
+                self.server.place_challenges.redeem(binding, self.device_name, now)
+            except stepup.StepUpRefused as refused:
+                self._error("conflict", stepup.CAUSE_TEXT[refused.cause])
+                return
+        self._json(200, devicelist.places_document(mine, self.server.places,
+                                                   settings.places_attribution))
+
     def _sign_out_devices(self) -> None:
         """DELETE /devices?id=<row id>: sign that device of the caller's account out; DELETE
         /devices?others=1: every one of them but the caller. 204, or 404 for an id the account
@@ -3956,7 +4018,8 @@ def _web_readable(web: websession.WebRules) -> Callable[[str], bool]:
 def _web_writable(web: websession.WebRules) -> Callable[[str, str], bool]:
     """The writes of the site's page: the owner did something; while the page reads the device
     list, signing the account's other devices out; while it reads the onboarding marks, marking
-    the tour seen; while it is on, a broker key change."""
+    the tour seen; while it is on, a broker key change; while it may, one showing of the device
+    list's places after a fresh passkey."""
     writes = {("POST", websession.ACTIVE_ROUTE)}
     if DEVICES_ROUTE in web.read_routes:
         writes.add(("DELETE", DEVICES_ROUTE))
@@ -3964,6 +4027,8 @@ def _web_writable(web: websession.WebRules) -> Callable[[str, str], bool]:
         writes.add(("POST", TOUR_SEEN_ROUTE))
     if web.keys is not None:
         writes.add(("POST", keyrelay.ROUTE))
+    if web.places is not None and DEVICES_ROUTE in web.read_routes:
+        writes.update({("POST", PLACES_CHALLENGE_ROUTE), ("POST", PLACES_ROUTE)})
     return lambda method, path: (method, path) in writes
 
 
@@ -4163,7 +4228,27 @@ def _web(cfg: Config, app: signin.Rules | None) -> websession.WebRules | None:
         absolute_seconds=api.web_absolute_seconds,
         activity_write_seconds=api.web_activity_write_seconds,
         cors_max_age_seconds=api.web_cors_max_age_seconds,
-        read_routes=frozenset(api.web_read_routes), keys=_key_relay(cfg))
+        read_routes=frozenset(api.web_read_routes), keys=_key_relay(cfg),
+        places=_web_places(cfg, app))
+
+
+def _web_places(cfg: Config, app: signin.Rules) -> signin.LiveRules | None:
+    """What a places proof must say, or None while the site's page may not ask for places."""
+    api = cfg.api
+    if not (api.web_places_proof_audience and api.device_addresses_enabled
+            and DEVICES_ROUTE in api.web_read_routes):
+        return None
+    if api.web_places_proof_audience in (api.web_signin_audience, api.remote_signin_audience):
+        raise ConfigError("[api] web_places_proof_audience must differ from every grant audience")
+    if api.web_places_proof_max_seconds <= 0:
+        raise ConfigError("[api] web_places_proof_max_seconds must be positive")
+    if api.step_up_challenge_bytes != PLACES_BINDING_BYTES:
+        raise ConfigError(f"[api] step_up_challenge_bytes must be {PLACES_BINDING_BYTES} while the "
+                          "site may ask for places: tickr-auth binds exactly that many bytes")
+    return signin.LiveRules(issuer=api.web_signin_issuer, audience=api.web_places_proof_audience,
+                            clients=frozenset(api.web_signin_clients), accounts=app.accounts,
+                            max_lifetime_seconds=api.web_places_proof_max_seconds,
+                            clock_skew_seconds=app.clock_skew_seconds)
 
 
 def _key_relay(cfg: Config) -> keyrelay.RelaySettings | None:
