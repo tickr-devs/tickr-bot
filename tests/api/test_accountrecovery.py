@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import stat
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +25,8 @@ CANCEL = "c" * 43
 OPEN = {"opens_at": "2026-11-14T15:00:00.000Z", "browser": "Safari", "system": "macOS",
         "cancel": CANCEL}
 ROUTE = "/signin/recovery"
+# The body tickr-auth sends (tests/auth/test_notices.py checks that it does).
+NOTICE_FIXTURE = Path(__file__).parents[1] / "fixtures" / "revoke" / "recovery.json"
 
 
 @pytest.fixture
@@ -54,6 +57,13 @@ def state(server, token):
     resp, payload = over_live(server, "GET", ROUTE, token)
     assert resp.status == 200, payload
     return doc(payload)
+
+
+def test_the_notice_is_what_tickr_auth_sends():
+    body = json.loads(NOTICE_FIXTURE.read_text("utf-8"))
+    account, found = accountrecovery.parse_notice(body)
+    assert account == body["account"]
+    assert json.loads(accountrecovery.render({account: found})) == {account: body["recovery"]}
 
 
 def test_a_started_recovery_is_told_once_and_shown_until_it_is_over(
