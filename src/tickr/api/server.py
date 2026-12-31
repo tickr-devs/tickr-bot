@@ -204,7 +204,7 @@ BEARER = "Bearer "
 PRIVATE_FILE_MODE = 0o600  # owner read and write only (POSIX mode bits)
 LOCK_SUFFIX = ".lock"  # the pairing lock file: next to the code file, never holds data
 PAIR_ROUTE = "/pair"  # POST on the remote port only: redeem the one-time pairing code
-# On the remote port only: POST with a tickr.bot sign-in grant buys a device token; DELETE with
+# On the remote port only: POST with an account grant buys a device token; DELETE with
 # a device's token ends that device's session (its token is revoked).
 # Reconciliation causes (api/authsync.py) that end the client's sign-in (401) rather than ask it
 # to try again (503): tickr-auth does not let the account sign in, or the session is not bound to
@@ -2604,9 +2604,9 @@ class Handler(BaseHTTPRequestHandler):
         return token, name, drop_push_tokens(settings, name)
 
     def _sign_in(self) -> None:
-        """POST /session with {"grant": "<tickr.bot grant>", "name": "<device name>"} and an
+        """POST /session with {"grant": "<account grant>", "name": "<device name>"} and an
         optional "step_up_key" (api/stepup.py), alone or with Apple's proof of it,
-        "step_up_attestation" (api/attest.py), on the remote port: a grant tickr.bot signed for
+        "step_up_attestation" (api/attest.py), on the remote port: a grant tickr-auth signed for
         one of `[api] remote_signin_accounts` buys one token pair for the device `name` (added,
         or its earlier tokens and step-up key replaced, its push tokens dropped: the app
         registers again), 200 session-v1, and a `device-session` alert. With a DPoP header
@@ -2672,7 +2672,7 @@ class Handler(BaseHTTPRequestHandler):
                 " and confirmed by Apple" if key.attested else ""))
             if dpop_proof is not None:
                 about += ", bound to its device"
-            self._device_session_alert(f"device {body['name']!r} signed in with tickr.bot "
+            self._device_session_alert(f"device {body['name']!r} signed in with an account grant "
                                        f"(account {account!r}, app {client!r}{about}){left}",
                                        family)
             self._json(200, self._session_answer(issued, key, dpop_proof is not None))
