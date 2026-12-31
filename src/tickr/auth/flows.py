@@ -135,33 +135,44 @@ class Factors:
             raise Refusal(problem, problem)
         signed = passkey.sign_in(self.store, self.cfg.passkey, proof, now=now,
                                  purpose=passkey.PROOF_PASSWORD)
-        try:
-            breached, note = self.passwords.breached(new), "breach check passed"
-        except BreachUnknown as exc:
-            breached, note = False, f"breach check unavailable ({exc.cause})"
-        hashed = None if breached else self.passwords.hash(new)
+        hashed, note = self.new_hash(new, signed.account.id, now)
         with self.store.ceremony() as work:
-            if hashed is None:
-                work.journal(now, "password_refused_breached", signed.account.id, "breached")
-                raise Refusal("password_breached", "breached", signed.account.id)
             proved(work, signed.account, now)
             work.set_password(signed.account.id, hashed, now)
             work.advance(signed.account.id, "password_set", now)
             work.journal(now, "password_set", signed.account.id, note)
+
+    def new_hash(self, new: str, account_id: str, now: datetime) -> tuple[str, str]:
+        """The hash of an acceptable new password that is in no known breach, and the breach
+        check's note for the journal; outside the write lock, since both are slow."""
+        try:
+            breached, note = self.passwords.breached(new), "breach check passed"
+        except BreachUnknown as exc:
+            breached, note = False, f"breach check unavailable ({exc.cause})"
+        if breached:
+            with self.store.ceremony() as work:
+                work.journal(now, "password_refused_breached", account_id, "breached")
+            raise Refusal("password_breached", "breached", account_id)
+        return self.passwords.hash(new), note
 
     def totp_enroll_start(self, proof: Any, now: datetime | None = None) -> dict[str, Any]:
         now = now or datetime.now(UTC)
         signed = passkey.sign_in(self.store, self.cfg.passkey, proof, now=now,
                                  purpose=passkey.PROOF_TOTP)
         secret = secrets.token_bytes(self.cfg.totp.secret_bytes)
-        sealed = self.box.seal(secret, signed.account.id, TOTP_PURPOSE)
         with self.store.ceremony() as work:
             proved(work, signed.account, now)
-            token = self._pending(work, signed.account.id, ENROLL, sealed, now,
-                                  signed.account.security_version)
-            work.journal(now, "totp_enroll_started", signed.account.id, "ok")
+            return self.enrolment(work, signed.account, secret, now)
+
+    def enrolment(self, work: Any, account: Account, secret: bytes,
+                  now: datetime) -> dict[str, Any]:
+        """Open a pending TOTP enrolment of `secret` for an account whose right to enrol was
+        just checked, and what its authenticator app needs."""
+        sealed = self.box.seal(secret, account.id, TOTP_PURPOSE)
+        token = self._pending(work, account.id, ENROLL, sealed, now, account.security_version)
+        work.journal(now, "totp_enroll_started", account.id, "ok")
         return {"enrollment": token, "secret": totp.base32(secret),
-                "uri": totp.uri(secret, signed.account.email, self.cfg.totp),
+                "uri": totp.uri(secret, account.email, self.cfg.totp),
                 "expires_in": self.cfg.pending.seconds}
 
     def totp_enroll_confirm(self, token: object, given: object,
@@ -173,7 +184,8 @@ class Factors:
             if found is None:
                 raise Refusal(CODE_REFUSED, "no pending enrolment")
             account_id, sealed, attempts, version = found
-            if current(work, account_id, version) is None:
+            account = current(work, account_id, version)
+            if account is None:
                 work.end_pending(raw)
                 work.journal(now, "totp_enroll_refused", account_id, "account changed")
                 raise Refusal(CODE_REFUSED, "account changed", account_id)
@@ -193,7 +205,8 @@ class Factors:
                 raise Refusal(CODE_REFUSED, "code refused", account_id)
             work.set_totp(account_id, sealed, step, now)
             work.end_pending(raw)
-            work.advance(account_id, "totp_reset", now)
+            if not account.setup_required:  # else it has no session to end (accountsetup)
+                work.advance(account_id, "totp_reset", now)
             work.journal(now, "totp_enrolled", account_id, "ok")
 
     def _pending(self, work: Any, account_id: str, kind: str, data: bytes | None,

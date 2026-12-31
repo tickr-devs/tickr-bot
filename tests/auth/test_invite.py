@@ -202,23 +202,21 @@ def test_the_site_invites_and_registers_the_first_passkey(serving):
     status, started = _call(port, "/invite/register/start", {"invite": made["invite"]})
     assert status == 200, started
     device = _device(started["options"])
-    assert _call(port, "/invite/register/finish", {
+    status, opened = _call(port, "/invite/register/finish", {
         "registration": started["registration"],
-        "credential": device.registration(started["options"]["challenge"])}) == \
-        (200, {"status": "ok"})
+        "credential": device.registration(started["options"]["challenge"])})
+    assert status == 200 and opened["missing"] == ["password", "totp"], opened
     assert _call(port, "/invite/register/start", {"invite": made["invite"]}) == \
         (401, {"error": "invite_refused"})
     assert _call(port, "/invite/create", {"proof": _owner_proof(port, owner),
                                           "email": EMAIL}) == (409, {"error": "account_exists"})
-    _, body = _call(port, "/passkey/challenge", {"client": "tickr-web"})
-    assert _call(port, "/passkey/sign-in", {"credential": device.assertion(
-        body["challenge"])}) == (403, {"error": "setup_required"})
 
 
 def test_every_invite_route_is_off_with_the_switch(serving):
     start, _, _ = serving
     port = start(enabled=False)
-    for path in ("/invite/create", "/invite/register/start", "/invite/register/finish"):
+    for path in ("/invite/create", "/invite/register/start", "/invite/register/finish",
+                 "/setup/password", "/setup/totp/enroll"):
         assert _call(port, path, {}) == (404, {"error": "not_found"})
     assert _call(port, "/passkey/challenge", {"purpose": "member-invite"})[0] == 404
 

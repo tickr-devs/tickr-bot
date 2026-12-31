@@ -29,7 +29,7 @@ password and TOTP are off.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{purpose}` (a proof for one change) | `200 {challenge, rp_id, timeout_ms, user_verification}` |
-| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
+| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup, while `[invite] enabled`, `200 {setup, missing, email, expires_in}` |
 | `/auth/v1/password/sign-in` | `{email, password, client}` | `200 {pending, second_step: "totp", expires_in}` |
 | `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
 | `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
@@ -48,7 +48,9 @@ password and TOTP are off.
 | `/auth/v1/recovery/request` | `{email, password, code}` | `200 {status: "received"}` (no grant) |
 | `/auth/v1/invite/create` | `{proof, email}` (purpose `member-invite`, the owner) | `200 {account, email, invite, expires_in}` (`[invite] enabled`; the token is shown once) |
 | `/auth/v1/invite/register/start` | `{invite}` | `200 {registration, email, options}` |
-| `/auth/v1/invite/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
+| `/auth/v1/invite/register/finish` | `{registration, credential}` | `200 {setup, missing, email, expires_in}` |
+| `/auth/v1/setup/password` | `{setup, password}` | `200 {missing}` (`[invite] enabled`) |
+| `/auth/v1/setup/totp/enroll` | `{setup}` | `200 {enrollment, secret, uri, expires_in}`, confirmed at `totp/enroll/confirm` |
 | `/auth/v1/methods` | `{}` | `200 {methods}` (always on) |
 
 `methods` lists, by name, the sign-in methods served now: `passkey`, `password` (with the
@@ -229,10 +231,22 @@ key or a places showing. A member's email is the invited one; the store refuses 
 
 An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
 TOTP nothing is signed for it (no grant for an app or the site, no Live or places proof, no broker
-grant), and a right sign-in answers 403 `setup_required`. The write that adds the last of the
-three ends the setup in its own transaction. The mark is written when the account is made, never derived from the factors: an
+grant). A right sign-in answers 403 `setup_required`. While `[invite] enabled`, a right passkey
+sign-in from the site answers a setup token and what is missing instead (`password`, `totp`, in
+the order to ask), so a person who stopped half way goes on. The write that adds the last of
+the three ends the setup in its own transaction. The mark is written when the account is made,
+never derived from the factors: an
 account made by `add-account`, or before schema 13, is not held although it may lack a password
 or TOTP. `add-account` makes owners and admins only.
+
+The setup token (`src/tickr/auth/accountsetup.py`; its routes answer while `[invite] enabled`)
+stands for a fresh passkey proof for the two factors that are still missing, for
+`[pending] setup_seconds` and only while the account is in setup. An account has one: a newer one
+ends it, and so does a security change or the end of the setup. `setup/password` has the same
+length and breach rules as `password/set`; `setup/totp/enroll` opens an enrolment that is
+confirmed like any other. Neither raises the security version: the account has no session to
+end. An unknown, ended or expired token answers 401 `setup_refused`: sign in with the passkey
+again. After the last factor the person signs in with the passkey and gets the grants.
 
 ## Invites
 
@@ -247,7 +261,8 @@ address 400 `email_invalid`.
 `invite/register/start` takes the token in the body and spends nothing: it answers creation options
 with the account's user handle, a fresh challenge and user verification required, and the
 account's email, which the person sees and cannot change. `invite/register/finish` verifies the
-creation and, in the same transaction, stores the account's first passkey and ends the invite.
+creation and, in the same transaction, stores the account's first passkey, ends the invite and opens the
+setup token ("Members and setup").
 A failed registration is one attempt; the invite stays usable for another. An unknown, used,
 ended or expired invite answers 401 `invite_refused`, which counts against the address's failure
 budget. An invite works only for an account in setup that has no passkey, and any security
@@ -264,7 +279,10 @@ transaction, end the account's open ceremonies (pending sign-ins, enrolments, re
 queue one outbox event (event id, account, version, cause). A ceremony records the version it
 started at and is refused if the version moved before it finishes; a passkey proof is checked
 again against the version when its change is written, so a proof never carries past another
-change. Every grant carries the version in claim `sv`, and the bot refuses a session below the
+change. While an account is in setup, `setup/password` and any confirmed TOTP enrolment leave the
+version as it is, since there is no session to end; `password/set` and the rest raise it, which
+ends a setup token too. The end of the setup ends the account's open ceremonies without a new
+version. Every grant carries the version in claim `sv`, and the bot refuses a session below the
 account's floor (docs/api.md, "Revocation floors"). An account the trading API does not list (a
 member) gets the new version but no event.
 
