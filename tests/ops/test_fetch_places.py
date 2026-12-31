@@ -41,6 +41,20 @@ def pinned(tmp_path, raw, month="2026-12"):
     return pin
 
 
+class Response(io.BytesIO):
+    """An HTTP body: `headers`, and `read1` as http.client gives it."""
+
+    def __init__(self, body, length=None, on_read=None):
+        super().__init__(body)
+        self.headers = {"Content-Length": str(len(body) if length is None else length)}
+        self.on_read = on_read
+
+    def read1(self, size=-1):
+        if self.on_read:
+            self.on_read()
+        return super().read1(min(size, 16))
+
+
 class Served:
     """Stands in for urllib: each URL answers bytes, an HTTP status or a network error."""
 
@@ -55,7 +69,9 @@ class Served:
             raise urllib.error.HTTPError(url, answer, "status", {}, None)
         if isinstance(answer, Exception):
             raise answer
-        return io.BytesIO(answer)
+        if isinstance(answer, Response):
+            return answer
+        return Response(answer)
 
 
 def serve(monkeypatch, answers):
@@ -132,3 +148,30 @@ def test_the_repository_pin_names_a_month_and_a_digest():
     month, digest = fp.read_pin()
     assert len(month) == len("YYYY-MM") and month[4] == "-"
     assert len(digest) == 64 and int(digest, 16) >= 0
+
+
+def test_a_source_slower_than_the_deadline_falls_through(tmp_path, monkeypatch):
+    raw = city_file(tmp_path)
+    now = [0.0]
+
+    def tick():
+        now[0] += fp.READ_TIMEOUT_SECONDS  # each small read waits nearly the whole read limit
+
+    monkeypatch.setattr(fp.time, "monotonic", lambda: now[0])
+    serve(monkeypatch, {MIRROR: Response(gzip.compress(raw), on_read=tick),
+                        SOURCE: gzip.compress(raw)})
+    target = tmp_path / "city.mmdb"
+    assert fp.fetch(target, pinned(tmp_path, raw)) == SOURCE
+
+
+@pytest.mark.parametrize("cut", ["length", "no_length"])
+def test_a_body_cut_short_falls_through(tmp_path, monkeypatch, cut):
+    raw = city_file(tmp_path)
+    packed = gzip.compress(raw)
+    short = packed[:len(packed) // 2]
+    mirror = Response(short, length=len(packed))
+    if cut == "no_length":
+        mirror.headers = {}
+    serve(monkeypatch, {MIRROR: mirror, SOURCE: packed})
+    target = tmp_path / "city.mmdb"
+    assert fp.fetch(target, pinned(tmp_path, raw)) == SOURCE
