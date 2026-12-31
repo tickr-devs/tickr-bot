@@ -1,0 +1,60 @@
+# tickr-feed settings: one Massive connection shared by several bots (src/tickr/feedshare,
+# docs/feed-share.md). Every key has a comment: what it is, its unit, who reads it. Secrets never
+# live here: only the NAMES of the environment variables that hold them. Read only by
+# `python -m tickr.feedshare`; the trading bot and its API never read this file.
+
+[server]
+# Whether `serve` runs; false = it refuses to start, and every bot talks to Massive itself; read by the command at start.
+enabled = false
+# Address the service binds; loopback only (the HTTPS proxy in front publishes it); read by the server at start.
+listen_host = "127.0.0.1"
+# TCP port of the service on that address; read by the server at start and by the proxy's config.
+listen_port = 8780
+# The name bots reach it by over HTTPS (their [massive] api_host and stream_host), on port 443, so without a port; put in place
+# of Massive's host in the next-page links of REST answers, since a bot follows a link only to its own api_host; read by the server.
+public_host = "feed.tickr.bot"
+# Seconds a new stream connection may take to send its token before it is closed; read by the server.
+auth_timeout_seconds = 10
+# Largest message a bot may send, bytes (a subscribe request names up to a few thousand symbols); read by the server.
+max_request_bytes = 1048576
+# Stream text that may wait for one bot, bytes (counted as characters; Massive sends ASCII). A bot that reads slower
+# is disconnected and sees a gap, and the others are not delayed. 64 MiB, the bot's own [model] relay_max_waiting_bytes; not measured yet; read by the hub.
+max_waiting_bytes = 67108864
+
+[massive]
+# REST host of Massive; read by the server (REST pass-through).
+api_host = "api.massive.com"
+# WebSocket host of Massive's real-time stream; read by the upstream connection.
+stream_host = "socket.massive.com"
+# Path of the stocks stream on stream_host, and the path bots open here; read by the upstream connection and the server.
+stream_path = "/stocks"
+# NAME of the variable holding the one Massive API key; never sent to a bot; read by the upstream connection and the server.
+api_key_variable = "MASSIVE_API_KEY"
+# REST paths a bot may read, by their beginning: those the bot's code asks for; any other answers 404; read by the server.
+rest_paths = ["/v2/aggs/", "/v2/snapshot/locale/us/markets/stocks/", "/v2/last/nbbo/", "/v2/reference/news",
+              "/v3/reference/", "/v3/trades/", "/v3/quotes/", "/benzinga/"]
+# Seconds one REST request to Massive may take before the bot gets 502; the bot's own [massive] http_timeout_seconds; read by the server.
+rest_timeout_seconds = 120
+# REST requests to Massive at once, all bots together; one more waits its turn. Two bots' [massive] rest_read_workers (16 each); read by the server.
+max_concurrent_rest = 32
+# Largest stream message accepted from Massive, bytes; the bot's own [massive] stream_max_message_bytes; read by the upstream connection.
+max_message_bytes = 16777216
+# Longest wait of one read before the stop flag is checked again, seconds; read by the upstream connection.
+read_wait_seconds = 5
+# Seconds waited after a drop before connecting again: the top of the 10 to 30 s Massive takes to release a dropped
+# connection (its knowledge base, see [massive] stream_release_pause_seconds in bot.toml); read by the upstream connection.
+release_pause_seconds = 30
+# Seconds waited after Massive refused a connection; doubles with each refusal in a row; read by the upstream connection.
+refused_retry_seconds = 60
+# Longest of those pauses, seconds; read by the upstream connection.
+refused_retry_max_seconds = 900
+
+[bots]
+# The bots that may read, one name each (small letters and digits). One stream connection per name, as on a Massive plan:
+# a second one ends the older with max_connections; read by the server.
+names = ["first", "second"]
+# Beginning of the NAME of each bot's token variable, followed by its name in capitals (TICKR_FEED_TOKEN_FIRST). The bot
+# holds the same value as its MASSIVE_API_KEY; read by the server at start.
+token_variable_prefix = "TICKR_FEED_TOKEN_"
+# Shortest token accepted, characters (32 random bytes as hex are 64); a shorter one refuses the start; read by the server at start.
+min_token_chars = 64

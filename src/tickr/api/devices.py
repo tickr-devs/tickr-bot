@@ -5,8 +5,8 @@ The registry is one JSON file under data_dir (`[api] remote_devices_file`, 0600)
 pairing a name again replaces that device's token when the new code is redeemed. A token is
 never stored, logged or printed: only its hex digest is.
 
-A device signed in with tickr.bot (POST /session) also has a `session`: its `sha256` is then a
-short-lived access token's, and the session holds the family id of its refresh tokens, the
+A device signed in with an account grant (POST /session) also has a `session`: its `sha256` is
+then a short-lived access token's, and the session holds the family id of its refresh tokens, the
 current refresh token's digest and the three expiries (access, refresh, the whole session), and
 the step-up public key the sign-in registered, if any (api/stepup.py). A
 paired device (`pair`) has no session and its token does not expire.
@@ -123,7 +123,7 @@ class Device:
     sha256: str  # hex digest of the device's bearer token, never the token
     created_at: datetime
     last_used_at: datetime | None  # last authenticated request, to the minute; None = never
-    session: Session | None = None  # set for a device signed in with tickr.bot
+    session: Session | None = None  # set for a device signed in with an account grant
 
 
 def digest(secret: str) -> str:

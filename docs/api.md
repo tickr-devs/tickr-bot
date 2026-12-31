@@ -274,7 +274,9 @@ proxy, whole (an IPv6 address is not cut to its prefix, a zone is dropped), kept
 registry with the sign-in and nowhere else. They go when the sign-in ends: with its row at a
 sign-out, or, for a sign-in whose refresh token ran out (a browser's past its idle or absolute
 end), at the next request of any device. Turned off, every kept address goes at the next
-request of any device. No address is logged and `GET /devices` never carries one. An app shows them once
+request of any device. A bot from before these fields cannot read a device list that holds an address (every
+device answers `503`), so the way back is: set the switch to false on the same release, restart
+the api, let one request drop the kept addresses, and only then deploy an older release. No address is logged and `GET /devices` never carries one. An app shows them once
 after a fresh step-up: `POST /devices/places/challenge {}` answers `command-challenge-v1` (one
 open per sign-in, `[api] step_up_challenge_seconds`, replacing the earlier one), and `POST
 /devices/places {"challenge", "signature"}`, the challenge signed with the sign-in's step-up key

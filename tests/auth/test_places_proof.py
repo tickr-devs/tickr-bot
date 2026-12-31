@@ -95,6 +95,7 @@ def test_with_places_off_both_routes_are_absent(places):
 def test_the_places_profile_stays_apart(tmp_path, change, match):
     raw = tomllib.loads(CONFIG.read_text("utf-8"))
     raw["grant"]["web_enabled"] = False
+    raw["places"]["enabled"] = False  # needs web_enabled: off so only `change` is under test
     for section, values in change.items():
         raw[section].update(values)
     with pytest.raises(config.ConfigError, match=match):

@@ -116,6 +116,7 @@ def test_no_site_grant_while_off_or_for_an_app(site):
 def test_the_site_profile_stays_apart(tmp_path, change, match):
     raw = tomllib.loads(CONFIG.read_text("utf-8"))
     raw["grant"]["web_enabled"] = False
+    raw["places"]["enabled"] = False  # needs web_enabled: off so only `change` is under test
     for section, values in change.items():
         raw[section].update(values)
     with pytest.raises(config.ConfigError, match=match):
