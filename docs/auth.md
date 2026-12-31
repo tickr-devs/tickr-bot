@@ -441,7 +441,8 @@ recipient name in both configs. Turn enrollment off in the next deploy.
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
 writes one like the grant key. New values are sealed with the newest; to rotate, append a
-version, run `reseal`, then drop the old entry once the mail queued before it is sent (`reseal` leaves mail as it is). The grant signing key: base64 PKCS#8 DER in the variable named by
+version, run `reseal`, then drop the old entry once the mail queued before it is gone (`reseal`
+leaves mail as it is). The grant signing key: base64 PKCS#8 DER in the variable named by
 `[grant] key_variable`, read once at start, never logged. `new-grant-key --out <file>` writes a
 new one to a 0600 file (never the terminal); `public-key` prints its public half for the bot's
 `[api] web_signin_key_file` (the site's grants) and `remote_signin_key_file` (the apps').
