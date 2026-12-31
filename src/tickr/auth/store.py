@@ -514,6 +514,11 @@ class Ceremony:
         if ended:
             self.end_pending_of(account_id)
 
+    def restart_setup(self, account_id: str) -> None:
+        """The account is active and has all its factors to set up again."""
+        self.db.execute("UPDATE accounts SET active = 1, setup_required = 1 WHERE id = ?",
+                        (account_id,))
+
     def disable_account(self, account_id: str) -> bool:
         return self.db.execute("UPDATE accounts SET active = 0 WHERE id = ?",
                                (account_id,)).rowcount == 1

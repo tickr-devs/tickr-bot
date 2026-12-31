@@ -51,6 +51,8 @@ password and TOTP are off.
 | `/auth/v1/invite/register/finish` | `{registration, credential}` | `200 {setup, missing, email, expires_in}` |
 | `/auth/v1/setup/password` | `{setup, password}` | `200 {missing}` (`[invite] enabled`) |
 | `/auth/v1/setup/totp/enroll` | `{setup}` | `200 {enrollment, secret, uri, expires_in}`, confirmed at `totp/enroll/confirm` |
+| `/auth/v1/invite/again` | `{proof, email}` (purpose `member-invite-again`, the owner) | as `invite/create` |
+| `/auth/v1/member/remove` | `{proof, email}` (purpose `member-remove`, the owner) | `200 {status: "ok"}` |
 | `/auth/v1/methods` | `{}` | `200 {methods}` (always on) |
 
 `methods` lists, by name, the sign-in methods served now: `passkey`, `password` (with the
@@ -268,14 +270,23 @@ ended or expired invite answers 401 `invite_refused`, which counts against the a
 budget. An invite works only for an account in setup that has no passkey, and any security
 change of the account ends it. Nothing here signs a grant.
 
+`invite/again` starts a member over, for someone whose link ran out or who lost their factors: in
+one transaction it retires the passkeys, password, TOTP and recovery codes, puts the account back
+in setup, raises the security version and answers a new token, which replaces any older one. The
+account keeps its id, email and user handle. It also brings a removed member back.
+`member/remove` disables the account and raises its version: no sign-in, setup or invite of it
+works from then on. An address that is no member's, the owner's included, answers 404
+`no_such_member` and changes nothing. Neither ends a session the site already opened: the web
+app ends it when it makes the call.
+
 An invite does not take one of the `[pending]` places: it waits for a day, and only the owner can
 make one.
 
 ## Security version and revoke
 
 Each account has a security version. Setting a password, confirming a TOTP enrolment, removing a
-passkey, `sign-out-everywhere` and `disable-account` raise it by one and, in the same
-transaction, end the account's open ceremonies (pending sign-ins, enrolments, registrations) and
+passkey, `invite/again`, `member/remove`, `sign-out-everywhere` and `disable-account` raise it by
+one and, in the same transaction, end the account's open ceremonies (pending sign-ins, enrolments, registrations) and
 queue one outbox event (event id, account, version, cause). A ceremony records the version it
 started at and is refused if the version moved before it finishes; a passkey proof is checked
 again against the version when its change is written, so a proof never carries past another

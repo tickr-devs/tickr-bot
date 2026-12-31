@@ -13,11 +13,11 @@ from http.server import ThreadingHTTPServer
 import pytest
 from authenticator import Authenticator
 from conftest import CONFIG
-from test_factors import _proof
+from test_factors import GOOD, _code, _proof
 from test_factors import factors as factors  # noqa: F401  (the fixture, used by name)
 from test_live_proof import _call
 
-from tickr.auth import config, flows, grant, invite, passkey, server
+from tickr.auth import accountsetup, config, flows, grant, invite, passkey, server
 from tickr.auth.store import INVITE, Account, Refusal
 
 EMAIL = "Member@example.invalid"
@@ -216,9 +216,10 @@ def test_every_invite_route_is_off_with_the_switch(serving):
     start, _, _ = serving
     port = start(enabled=False)
     for path in ("/invite/create", "/invite/register/start", "/invite/register/finish",
-                 "/setup/password", "/setup/totp/enroll"):
+                 "/setup/password", "/setup/totp/enroll", "/invite/again", "/member/remove"):
         assert _call(port, path, {}) == (404, {"error": "not_found"})
-    assert _call(port, "/passkey/challenge", {"purpose": "member-invite"})[0] == 404
+    for purpose in ("member-invite", "member-invite-again", "member-remove"):
+        assert _call(port, "/passkey/challenge", {"purpose": purpose})[0] == 404
 
 
 def test_guessed_invites_spend_the_address_budget(serving, cfg):
@@ -250,3 +251,135 @@ def test_invites_need_every_factor_and_the_site(tmp_path, missing):
     raw[missing[0]][missing[1]] = False
     with pytest.raises(config.ConfigError, match=r"\[invite\] enabled"):
         config.parse(raw, tmp_path)
+
+
+# invite again and remove
+
+def _set_up(factors, cfg, now):
+    """A member with every factor: (account id, device, TOTP secret)."""
+    from test_accountsetup import _joined, _password, _secret
+    f, _, _ = factors
+    account, device, opened = _joined(factors, cfg, now)
+    _password(f, opened, now)
+    started = accountsetup.totp_start(f, opened["setup"], now=now)
+    secret = _secret(started)
+    f.totp_enroll_confirm(started["enrollment"], _code(secret, cfg, now), now=now)
+    return account, device, secret
+
+
+def _again(f, store, cfg, owner, email=EMAIL):
+    return invite.again(f, _proof(store, cfg, owner, passkey.PROOF_INVITE_AGAIN), email)
+
+
+def _remove(f, store, cfg, owner, email=EMAIL):
+    invite.remove(f, _proof(store, cfg, owner, passkey.PROOF_REMOVE), email)
+
+
+def _signs_in(store, cfg, device):
+    challenge = passkey.challenge(store, cfg.passkey)["challenge"]
+    return passkey.sign_in(store, cfg.passkey, device.assertion(challenge)).account
+
+
+def test_inviting_again_retires_every_factor_and_starts_over(factors, cfg):
+    f, store, owner = factors
+    account, device, _ = _set_up(factors, cfg, datetime.now(UTC))
+    handle = store.read().user_handle(account)
+    made = _again(f, store, cfg, owner, EMAIL.upper())
+    assert (made["account"], made["email"]) == (account, EMAIL)
+    held = store.read().account(account)
+    assert held.setup_required and held.security_version == 1
+    assert store.read().password_hash(account) is None and store.read().totp(account) is None
+    with pytest.raises(Refusal, match="unknown credential"):
+        _signs_in(store, cfg, device)
+    started = invite.register_start(f, made["invite"])
+    fresh = _device(started["options"], b"second-credential")
+    assert fresh.handle == handle
+    opened = invite.register_finish(f, started["registration"], fresh.registration(
+        started["options"]["challenge"]))
+    assert opened["missing"] == ["password", "totp"]
+    assert _signs_in(store, cfg, fresh).id == account
+
+
+def test_inviting_again_ends_the_older_link_and_setup(factors, cfg):
+    f, store, owner = factors
+    first = _invited(f, store, cfg, owner)
+    started = invite.register_start(f, first["invite"])
+    second = _again(f, store, cfg, owner)
+    with pytest.raises(Refusal, match="no open invite"):
+        invite.register_start(f, first["invite"])
+    with pytest.raises(Refusal, match="no pending invite registration"):
+        invite.register_finish(f, started["registration"], _device(
+            started["options"]).registration(started["options"]["challenge"]))
+    invite.register_start(f, second["invite"])
+
+
+def test_a_removed_member_gets_in_no_way_until_invited_again(factors, cfg):
+    f, store, owner = factors
+    now = datetime.now(UTC)
+    account, device, secret = _set_up(factors, cfg, now)
+    later = now + timedelta(seconds=cfg.totp.step_seconds)
+    pending = f.password_sign_in(EMAIL, GOOD, now=later)
+    _remove(f, store, cfg, owner)
+    held = store.read().account(account)
+    assert not held.active and held.security_version == 1
+    with pytest.raises(Refusal):
+        f.totp_sign_in(pending, _code(secret, cfg, later), now=later)
+    with pytest.raises(Refusal):
+        f.password_sign_in(EMAIL, GOOD, now=later)
+    with pytest.raises(Refusal, match="may not sign in"):
+        _signs_in(store, cfg, device)
+    invite.register_start(f, _again(f, store, cfg, owner)["invite"])
+    assert store.read().account(account).active
+
+
+@pytest.mark.parametrize("email", ["owner@example.invalid", "admin@example.invalid",
+                                   "nobody@example.invalid", "", None, 7])
+def test_only_a_member_is_invited_again_or_removed(factors, cfg, email):
+    f, store, owner = factors
+    with store.ceremony() as work:
+        work.add_account(Account("2", "admin@example.invalid", "admin", True), datetime.now(UTC))
+    before = store.read().authority()
+    for change, event in ((_again, "invite_again_refused"), (_remove, "member_remove_refused")):
+        with pytest.raises(Refusal) as refused:
+            change(f, store, cfg, owner, email)
+        assert refused.value.code == invite.NO_MEMBER
+        assert _last_journal(store) == (event, "1", "no such member")
+    assert store.read().authority() == before
+
+
+def _last_journal(store):
+    return tuple(store.read().db.execute(
+        "SELECT event, account_id, cause FROM journal ORDER BY id DESC LIMIT 1").fetchone())
+
+
+def test_each_owner_proof_serves_its_own_change_only(factors, cfg):
+    f, store, owner = factors
+    account, device, _ = _set_up(factors, cfg, datetime.now(UTC))
+    proofs = {invite.create: passkey.PROOF_INVITE, invite.again: passkey.PROOF_INVITE_AGAIN,
+              invite.remove: passkey.PROOF_REMOVE}
+    events = {invite.create: "invite_refused", invite.again: "invite_again_refused",
+              invite.remove: "member_remove_refused"}
+    for change, right in proofs.items():
+        for wrong in set(proofs.values()) - {right}:
+            with pytest.raises(Refusal, match="challenge unknown"):
+                change(f, _proof(store, cfg, owner, wrong), EMAIL)
+        with pytest.raises(Refusal, match="not the owner"):  # a member's own proof
+            change(f, _proof(store, cfg, device, right), EMAIL)
+        assert _last_journal(store) == (events[change], account, "not the owner")
+    assert store.read().account(account).security_version == 0
+
+
+def test_the_site_invites_again_and_removes(factors, serving):
+    f, store, owner = factors
+    port = serving[0]()
+    _invited(f, store, f.cfg, owner)
+    status, made = _call(port, "/invite/again", {
+        "proof": _owner_proof(port, owner, "member-invite-again"), "email": EMAIL})
+    assert status == 200 and made["email"] == EMAIL
+    remove = "member-remove"
+    assert _call(port, "/member/remove", {"proof": _owner_proof(port, owner, remove),
+                                          "email": EMAIL}) == (200, {"status": "ok"})
+    assert _call(port, "/invite/register/start", {"invite": made["invite"]})[0] == 401
+    assert _call(port, "/member/remove", {"proof": _owner_proof(port, owner, remove),
+                                          "email": "owner@example.invalid"}) == \
+        (404, {"error": "no_such_member"})
