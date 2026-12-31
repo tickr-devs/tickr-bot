@@ -11,6 +11,14 @@ with user verification, stores it, ends the invite and opens the account's setup
 (tickr.auth.accountsetup) in the same transaction, so of two registrations of one invite one
 succeeds. Any security change of the account ends the invite
 with its other pending rows. Nothing here signs a grant.
+
+`again` (its own owner proof) starts a member over: every factor is retired, the account goes back
+to setup and a new invite replaces any other. It also brings a removed member back. `remove` (its
+own owner proof) disables the account, so it signs in no more. Both raise the security version,
+which ends the account's half-finished ceremonies; the trading API knows no member, so nothing is
+revoked there, and a session the site has open is the site's to end. Both refuse an account that
+is not a member, so neither can touch the owner; `remove` also refuses a member with a bot, whose
+positions and broker key would be left with nobody able to sign in to them.
 """
 
 from __future__ import annotations
@@ -20,9 +28,9 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any
 
-from tickr.auth import accountsetup, flows, passkey
+from tickr.auth import accountsetup, flows, passkey, recovery
 from tickr.auth.flows import Factors
-from tickr.auth.store import INVITE, MEMBER, Account, Refusal, digest
+from tickr.auth.store import INVITE, MEMBER, Account, Ceremony, Refusal, digest
 
 TOKEN_BYTES = flows.PENDING_TOKEN_BYTES  # an invite token: random bytes, base64url in the link
 ACCOUNT_ID_BYTES = 16  # a member's account id: random bytes as hex, never derived from the email
@@ -30,6 +38,12 @@ REGISTER = "invite-register"  # pending kind of the first passkey's registration
 INVITE_REFUSED = "invite_refused"  # an unknown, used, ended or expired invite
 ACCOUNT_EXISTS = "account_exists"
 EMAIL_INVALID = "email_invalid"
+NO_MEMBER = "no_such_member"
+HAS_BOT = "has_bot"
+# The journal's word for each change refused, by the purpose of its proof.
+REFUSED_EVENTS = {passkey.PROOF_INVITE: "invite_refused",
+                  passkey.PROOF_INVITE_AGAIN: "invite_again_refused",
+                  passkey.PROOF_REMOVE: "member_remove_refused"}
 MAX_EMAIL = 254  # characters of an address a mail server takes (RFC 5321 section 4.5.3.1.3)
 # One plain ASCII address: no quotes, spaces, display name or second address (fullmatch).
 EMAIL = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
@@ -51,10 +65,40 @@ def create(factors: Factors, proof: Any, email: object,
                           setup_required=True)
         work.add_account(account, now)
         work.set_user_handle(account.id, secrets.token_bytes(factors.cfg.recovery.handle_bytes))
-        token = _issue(factors, work, account, now)
         work.journal(now, "invited", account.id, "ok")
-    return {"account": account.id, "email": account.email, "invite": token,
-            "expires_in": factors.cfg.invite.invite_seconds}
+        return _issue(factors, work, account, now)
+
+
+def again(factors: Factors, proof: Any, email: object,
+          now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now(UTC)
+    owner = _owner(factors, proof, passkey.PROOF_INVITE_AGAIN, now)
+    with factors.store.ceremony() as work:
+        flows.proved(work, owner, now)
+        member = _member(work, email, owner, passkey.PROOF_INVITE_AGAIN, now)
+        recovery.retire(work, member.id, "invited_again", now)
+        work.restart_setup(member.id)
+        work.journal(now, "invited_again", member.id, "factors retired")
+        return _issue(factors, work, work.account(member.id), now)
+
+
+def remove(factors: Factors, proof: Any, email: object, now: datetime | None = None) -> None:
+    now = now or datetime.now(UTC)
+    owner = _owner(factors, proof, passkey.PROOF_REMOVE, now)
+    with factors.store.ceremony() as work:
+        flows.proved(work, owner, now)
+        member = _member(work, email, owner, passkey.PROOF_REMOVE, now)
+        if factors.cfg.for_account(member.id) is not None:
+            work.journal(now, REFUSED_EVENTS[passkey.PROOF_REMOVE], owner.id, "member has a bot")
+            raise Refusal(HAS_BOT, "member has a bot")
+        close(work, member, now)
+
+
+def close(work: Ceremony, member: Account, now: datetime) -> None:
+    """The removal itself, in the caller's transaction; who may ask for it is checked before."""
+    work.disable_account(member.id)
+    work.advance(member.id, "member_removed", now)
+    work.journal(now, "member_removed", member.id, "ok")
 
 
 def register_start(factors: Factors, token: object,
@@ -106,17 +150,27 @@ def _owner(factors: Factors, proof: Any, purpose: str, now: datetime) -> Account
     signed = passkey.sign_in(factors.store, factors.cfg.passkey, proof, now=now, purpose=purpose)
     if signed.account.role != passkey.LIVE_ROLE:
         with factors.store.ceremony() as work:
-            work.journal(now, "invite_refused", signed.account.id, "not the owner")
+            work.journal(now, REFUSED_EVENTS[purpose], signed.account.id, "not the owner")
         raise Refusal(passkey.REFUSED, "not the owner", signed.account.id)
     return signed.account
 
 
-def _issue(factors: Factors, work: Any, account: Account, now: datetime) -> str:
+def _member(work: Any, email: object, owner: Account, purpose: str, now: datetime) -> Account:
+    """The member with `email`, for the owner whose proof was made for `purpose`."""
+    member = work.account_by_email(email.strip()) if isinstance(email, str) else None
+    if member is None or member.role != MEMBER:
+        work.journal(now, REFUSED_EVENTS[purpose], owner.id, "no such member")
+        raise Refusal(NO_MEMBER, "no such member")
+    return member
+
+
+def _issue(factors: Factors, work: Any, account: Account, now: datetime) -> dict[str, Any]:
     token = secrets.token_bytes(TOKEN_BYTES)
     work.add_pending(token, account.id, INVITE, None,
                      now.timestamp() + factors.cfg.invite.invite_seconds,
                      account.security_version)
-    return passkey.b64url(token)
+    return {"account": account.id, "email": account.email, "invite": passkey.b64url(token),
+            "expires_in": factors.cfg.invite.invite_seconds}
 
 
 def _invited(work: Any, invite: str, now: datetime) -> Account | None:

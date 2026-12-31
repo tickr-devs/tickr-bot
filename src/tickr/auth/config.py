@@ -20,10 +20,12 @@ ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/
           "/email/request",
           "/email/sign-in", "/recovery/register/start", "/recovery/register/finish",
           "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
-          "/invite/register/finish", "/setup/password", "/setup/totp/enroll", "/methods")
+          "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
+          "/invite/again", "/member/remove", "/methods")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
 CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on",
-                      "recovery-codes", "broker-key", "device-places", "member-invite")
+                      "recovery-codes", "broker-key", "device-places", "member-invite",
+                      "member-invite-again", "member-remove")
 
 
 class ConfigError(ValueError):

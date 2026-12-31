@@ -46,6 +46,8 @@ PROOF_TOTP = "passkey-proof-totp-enroll"
 PROOF_REGISTER = "passkey-proof-passkey-register"
 PROOF_CODES = "passkey-proof-recovery-codes"  # a new set of recovery codes
 PROOF_INVITE = "passkey-proof-member-invite"  # the owner invites a person (tickr.auth.invite)
+PROOF_INVITE_AGAIN = "passkey-proof-member-invite-again"
+PROOF_REMOVE = "passkey-proof-member-remove"
 LIVE = "passkey-live-on"  # a challenge the site asks for the bot's one Live-on binding
 BROKER = "passkey-broker-key"  # a challenge the site asks for one broker key request
 PLACES = "passkey-device-places"  # one showing of the device list's addresses on the site
@@ -53,7 +55,9 @@ PLACES = "passkey-device-places"  # one showing of the device list's addresses o
 PURPOSES = {"sign-in": PURPOSE, "password-set": PROOF_PASSWORD,
             "totp-enroll": PROOF_TOTP, "passkey-register": PROOF_REGISTER, "live-on": LIVE,
             "recovery-codes": PROOF_CODES, "broker-key": BROKER, "device-places": PLACES,
-            "member-invite": PROOF_INVITE}
+            "member-invite": PROOF_INVITE, "member-invite-again": PROOF_INVITE_AGAIN,
+            "member-remove": PROOF_REMOVE}
+MEMBER_PROOFS = frozenset({PROOF_INVITE, PROOF_INVITE_AGAIN, PROOF_REMOVE})
 REFUSED = "passkey_refused"  # the public code of every failed check
 BUSY = "busy"  # too many challenges waiting
 LIMITED = "rate_limited"  # the account's failure budget is spent
