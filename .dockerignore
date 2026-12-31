@@ -6,6 +6,8 @@
 !config/
 !strategies/
 !ops/docker/entrypoint.sh
+# Fetches the IP-to-city file at build time (deleted from the image after it ran).
+!ops/docker/fetch-places.py
 # The unit templates (deploy-server.sh runs render-systemd inside the release image) and the
 # deploy script itself, so the server takes it from the image it deploys.
 !ops/systemd/*.template

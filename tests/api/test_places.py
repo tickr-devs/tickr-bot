@@ -270,3 +270,13 @@ def test_an_ended_sign_in_loses_its_addresses_at_the_next_use_of_any_device(on, 
     listed(server, phone)
     assert "198.51.100.9" not in on.devices_path.read_text("utf-8")
     assert "203.0.113.7" in on.devices_path.read_text("utf-8")
+
+
+def test_a_configured_file_that_is_missing_names_no_place_and_no_attribution(tmp_path):
+    book = places.PlaceBook(tmp_path / "missing.mmdb")
+    assert not book.available
+    about = devicelist.app_about(None, None, None, APP_HEADER_VALUE, ISSUED, "203.0.113.7")
+    session = devices.Session("0" * 32, "a" * 64, ISSUED, ISSUED, ISSUED, about=about)
+    answer = devicelist.places_document(devicelist.Mine((("Dana iPhone", session),)), book, "x")
+    assert answer.attribution is None
+    assert answer.places[0].signed_in_from.city is None

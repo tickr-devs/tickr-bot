@@ -151,7 +151,7 @@ def places_document(mine: Mine, book: places.PlaceBook, attribution: str) -> Dev
                                   address(None if about is None else about.signed_in_from),
                                   address(None if about is None else about.last_from)))
     return DevicePlacesV1(places=tuple(rows),
-                          attribution=attribution if book.configured else None)
+                          attribution=attribution if book.available else None)
 
 
 def names(mine: Mine, wanted: str | None, caller: str) -> tuple[str, ...] | None:

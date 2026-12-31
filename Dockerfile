@@ -45,6 +45,11 @@ COPY ops/systemd ./ops/systemd
 # The compose.yaml of this commit: deploy-server.sh refuses a host copy that differs from it.
 COPY ops/docker/compose.yaml ./ops/docker/compose.yaml
 COPY --chmod=0755 ops/docker/entrypoint.sh /usr/local/bin/tickr-entrypoint
+# DB-IP's IP-to-city file, which the device list names places from locally (config/bot.toml
+# [api] device_places_file): this month's, or last month's before it is out. Root-owned and
+# read-only like the code; a new image brings a newer file.
+COPY ops/docker/fetch-places.py /tmp/fetch-places.py
+RUN python /tmp/fetch-places.py /app/geo/dbip-city-lite.mmdb && rm /tmp/fetch-places.py
 
 # Only the data folder is writable by the bot user; code and config stay root-owned.
 # The working directory is the data folder, so a file a library writes to its current

@@ -46,8 +46,9 @@ class PlaceBook:
         self._lock = threading.Lock()
 
     @property
-    def configured(self) -> bool:
-        return self._path is not None
+    def available(self) -> bool:
+        """Whether places can be named: a file is configured and it opens."""
+        return self._open() is not None
 
     def place(self, address: str) -> Place | None:
         """The place of `address`, or None: no file, an unreadable one, an address it does not

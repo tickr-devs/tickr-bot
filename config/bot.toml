@@ -782,9 +782,10 @@ device_sign_out_window_seconds = 600
 # POST /devices/places answers 404; read by the api server at start.
 device_addresses_enabled = false
 # The IP-to-city file (DB-IP "IP to City Lite", MaxMind DB form) the places are named from at read time, relative to the
-# repo root; "" names no place (addresses are still shown). Looked up locally, never sent anywhere (api/places.py); read
-# by the api server.
-device_places_file = ""
+# repo root; "" names no place (addresses are still shown). The server image fetches it at build time
+# (ops/docker/fetch-places.py); where it is missing (a Mac checkout) no place is named. Looked up locally, never sent
+# anywhere (api/places.py); read by the api server.
+device_places_file = "geo/dbip-city-lite.mmdb"
 # The attribution the device list shows beside places named from device_places_file, which DB-IP's Lite licence
 # (CC BY 4.0) asks for; read by the api server and sent in devices-places-v1.
 device_places_attribution = "IP Geolocation by DB-IP (db-ip.com)"
