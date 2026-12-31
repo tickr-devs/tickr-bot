@@ -62,8 +62,8 @@ def approve(cfg: AuthConfig, store: Store, account_id: str,
 
 def retire(work: Any, account_id: str, cause: str, now: datetime) -> int:
     """Retire every factor of the account (passkeys, password, TOTP, recovery codes, open
-    approvals) and raise its security version, which ends its sign-ins and every half-finished
-    ceremony; the new version."""
+    approvals) and raise its security version, which ends every half-finished ceremony and, for
+    an account the trading API knows, its sessions there; the new version."""
     db = work.db
     db.execute("UPDATE recovery_approvals SET state = 'void', ended_at = ? WHERE "
                "account_id = ? AND state = 'open'", (now.isoformat(), account_id))
