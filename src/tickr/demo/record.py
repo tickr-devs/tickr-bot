@@ -65,7 +65,6 @@ from tickr.demo.run import (
     fixture_inputs,
     replay,
     running_lock,
-    sessions,
 )
 from tickr.demo.scenario import Scenario
 from tickr.demo.world import World, ny
@@ -299,8 +298,7 @@ def _from_clock(scenario: Scenario, cfg: config_module.Config, day: date,
     (the API still answering)."""
     config_path = cfg.root / "config" / "bot.toml"
     calendar = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
-    days = sessions(calendar, day, 1 + cfg.market_data.history_sessions)
-    session = Session(config_path, scenario, calendar, day, days[:-1], True)
+    session = Session(config_path, scenario, calendar, day, True)
     world = session.world(scenario.today, scenario.listed, start=scenario.clock)
     server = make_server(replace(settings_from_config(cfg), port=0, config_file=config_path),
                          world.clock)

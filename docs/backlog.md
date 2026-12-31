@@ -44,7 +44,7 @@ later version by priority.
 |---|---|---|
 | **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done |
 | **v2** (next) | The model trades the Sandbox alone, in every session | R33 (R43), R26, R28 and R27 merged and released |
-| **v3** | The owner sets the bot up from the apps | S6 merged in both apps; R30 turned on if R29 passes |
+| **v3** | The owner sets the bot up from the apps | S6 merged in both apps (done); R30 turned on if R29 passes |
 | **v4** | Real money | R23 passed, M2 and M4 to M6 done, T11 and X2 turned on; enabling Production stays an owner decision |
 | **v5** | The product: one cloud bot per user, accounts on tickr.bot | W1 agreed with the owner, W3-W7, W15-W17 and the kept P items built |
 | **v6** | Selling it: legal and business | only if the owner still wants it after v5; O3 (Webull's answer) gates it |
@@ -205,6 +205,11 @@ The bot, its safety and its server:
   a setting that requires retraining applies only with a newly trained model; an open trade finishes under
   the version it was opened with. No generic hot reload.
   Status: done: live tightening merged (old repo #815); the rest of the apply rules come with S4.
+- **S6** App screens. Trading rules: every limit and the trading hours, each changed by itself, with
+  Change history and put back (tickr-ios#290 iPhone and iPad, #291 Mac), and a share of the account
+  beside three limits (tickr-ios#326). A refused entry says whose rule refused it, with the rule's
+  value and how often it did (#387, tickr-ios#494, #495, #496). The site shows the protection in
+  force, read only (tickr-web#67, #71). Status: done. The model's settings are R14's.
 - **M1** Production readiness view: authorization record form, readiness checklist
   (`docs/api-planned.md` section 3), enabling day. Status: merged (old repo #776).
 - **M3** gRPC trade events (faster fill and order updates than polling), if the probe shows they are
@@ -347,14 +352,8 @@ R14 does not hold the version.
 ## v3: Settings from the apps
 
 Goal: the owner configures and runs the bot from the Mac and iPhone apps like a user; no owner
-setting needs a config file. The API side is built (S2, S4); until the screens (S6) ship, settings change only in `config/bot.toml` by pull request,
-whose history is the change history. Order: design first, then macOS, then iOS.
+setting needs a config file. The API side (S2, S4) and the app screens (S6) are built, see v1; R30 is left.
 
-- **S6** App screens. Trading rules (every limit and the trading hours, each changed by itself, with
-  Change history and put back): in review, tickr-ios#290 (iPhone, iPad), #291 (Mac), #326 (a share
-  of the account beside three limits). The site shows the protection in force, read only
-  (tickr-web#67, #71). Not built in the apps: a "platform rule" label with the rule's value on every refusal (the bot sends
-  the values, #387), and a count of entries the platform stopped, by cause. The model's settings are R14's. Status: in progress.
 - **R30** Size by model confidence: a bot setting "size by confidence: off / on,
   from X to Y USD" that scales a position's size with the model's probability. Needs no retraining.
   Both bounds sit inside the platform's position cap (one source of truth for the cap); the setting
@@ -367,7 +366,7 @@ whose history is the change history. Order: design first, then macOS, then iOS.
   `config.load` refuses it on. Left: that wiring, R29, the backtest on stored model answers, and the owner's min and max.
   Moved from v1 (built, switched off) on 2026-11-28.
 
-Exit: S6 merged and shown in both apps; nothing the owner sets needs an edit of a file.
+Exit: S6 merged and shown in both apps (done); R30 turned on if R29 passes; nothing the owner sets needs an edit of a file.
 
 ## v4: Real money
 
@@ -388,10 +387,10 @@ in the app, for the limits set there.
 - **M5** Webull support questions: is there a documented Sandbox calendar endpoint; which real-time
   entitlement applies to Sandbox L1 (old #080). Status: questions doc merged (#814); the owner sends them.
 - **T11** Loss locks: weekly loss ceiling and a stop-out streak lock.
-  Status: merged off; both are owner settings (0 = off), switched on in the apps once S6 ships.
+  Status: merged off; both are owner settings (0 = off), which the owner can switch on in the apps' Trading rules (S6).
   Moved from v1 (built, switched off) on 2026-11-28.
 - **X2** Risk as percent of equity. Status: merged off; the three percents are owner settings (0 = off),
-  switched on in the apps once S6 ships, and size the entry as well as admit it (#334).
+  which the owner can switch on in the apps' Trading rules (S6), and size the entry as well as admit it (#334).
   Moved from v1 (built, switched off) on 2026-11-28.
 - **M6** Before Production: site alerts (about 1.20 USD a month), CloudTrail
   (cents) and GuardDuty (about 3 USD a month) are switched on, each with the owner's yes on its sum;
@@ -489,7 +488,7 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
 - **W3** Hidden full flow that only the owner can use on the public site: sign up, log in (email;
   maybe Google, Apple), what a user sees after sign-up, free tier or trial, paid subscription.
   Status: decided, details in W1.
-- **W4** One account for the site, the Mac app, the iOS app and the user's bot. Status: in progress: the apps sign in with the tickr.bot account (tickr-bot#3, #5, #6, #18; tickr-ios#3), on for the owner's account only; moving the sign-in itself to tickr-auth is in review (#297, #335; tickr-ios#320).
+- **W4** One account for the site, the Mac app, the iOS app and the user's bot. Status: in progress: the apps sign in with the tickr.bot account (tickr-bot#3, #5, #6, #18; tickr-ios#3), on for the owner's account only; the site signs in through tickr-auth (#384, #392), the apps' move there is in draft (#413, tickr-ios#320).
 - **W19** Mail path of the emailed sign-in code. The SES sender and the mail worker are merged in
   tickr-auth (#144) and switched off: `[email] enabled` is refused at load. Left: (1) egress from
   tickr-auth's uid to SES: an interface VPC endpoint for the SES API in the server's zone (about
