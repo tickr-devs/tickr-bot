@@ -578,8 +578,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def _grant(self, signed: passkey.SignedIn) -> Answer:
             """A grant for the account, for the client the ceremony was started for (bound
             at its start, never taken from the finishing request); for an account in setup, a
-            setup token instead when it signed in on the site with its passkey, else a
-            refusal."""
+            setup token instead when it signed in on the site with its passkey while [invite]
+            is on, else a refusal."""
             now = datetime.now(UTC)
             account, client = signed.account, signed.client
             with service.store.ceremony() as work:
