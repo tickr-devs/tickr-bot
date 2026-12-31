@@ -399,6 +399,12 @@ def test_the_site_invites_again_and_removes(factors, serving):
     assert status == 200 and set(gone) == {"status", "receipt"}
     _is_receipt(made, "invite-again", f.cfg, made["account"])
     _is_receipt(gone, "remove", f.cfg, made["account"])
+    # A lost answer: the same removal again answers a receipt of its own.
+    status, repeated = _call(port, "/member/remove", {
+        "proof": _owner_proof(port, owner, remove), "email": EMAIL})
+    assert status == 200
+    _is_receipt(repeated, "remove", f.cfg, made["account"])
+    assert _parts(repeated["receipt"])[1]["jti"] != _parts(gone["receipt"])[1]["jti"]
     assert _call(port, "/invite/register/start", {"invite": made["invite"]})[0] == 401
     assert _call(port, "/member/remove", {"proof": _owner_proof(port, owner, remove),
                                           "email": "owner@example.invalid"}) == \
