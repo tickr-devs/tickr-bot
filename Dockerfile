@@ -33,6 +33,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # The repo layout is kept: config.load() takes the repo root from the config path
 # (/app/config/bot.toml -> /app); strategies/ and config/calendar/ are read from there.
 WORKDIR /app
+# DB-IP's IP-to-city file, which the device list names places from locally (config/bot.toml
+# [api] device_places_file): the month ops/docker/places.pin names, refused unless its SHA-256
+# matches. Before the code, so a code change reuses this layer; root-owned and read-only.
+COPY ops/docker/fetch-places.py ops/docker/places.pin /tmp/places/
+RUN python /tmp/places/fetch-places.py fetch /app/geo/dbip-city-lite.mmdb && rm -r /tmp/places
 COPY pyproject.toml ./
 COPY src ./src
 RUN pip install -e ".[webull]"

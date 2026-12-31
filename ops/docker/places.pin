@@ -1,0 +1,5 @@
+# The IP-to-city file the server image holds (ops/docker/fetch-places.py): DB-IP IP to City Lite
+# of this month, and the SHA-256 of the unpacked .mmdb. Bumped by a commit made with
+# `python ops/docker/fetch-places.py pin YYYY-MM`; places-mirror.yml copies it to a release.
+month = 2026-12
+sha256 = dc396b232a99182db699de768ac8348556b8c6a4c7c5b2bd50620c521560a9dd

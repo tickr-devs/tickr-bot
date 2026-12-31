@@ -86,6 +86,19 @@ sudo /srv/tickr/bin/deploy-server.sh <commit>
 address (the `image_repository` output of `ops/aws/bot`). The address holds the AWS account id,
 so it lives only on the host: never in the repo, and the deploy script never prints it.
 
+### The IP-to-city file in the image
+
+The image holds DB-IP's IP to City Lite file (CC BY 4.0) at `/app/geo/dbip-city-lite.mmdb`, which
+the device list names places from (`[api] device_places_file`). `ops/docker/places.pin` names its
+month and the SHA-256 of the unpacked file; the build (`ops/docker/fetch-places.py fetch`, before
+the code is copied, so code changes reuse the layer) takes it from this repository's release
+`places-<month>` or, while DB-IP still publishes that month, from DB-IP, and fails on any other
+content or when neither serves it. The release is made by `.github/workflows/places-mirror.yml`
+when the pin changes on main (or by hand, Actions > places-mirror), so a pinned month stays
+buildable after DB-IP drops it. A newer file is one commit:
+`python ops/docker/fetch-places.py pin YYYY-MM` (checks the file opens as DBIP-City-Lite and
+rewrites the pin), then a pull request; the mirror runs on its merge.
+
 ## Server files
 
 The server has **no clone of the repo, no virtualenv and no GitHub credential**. Everything

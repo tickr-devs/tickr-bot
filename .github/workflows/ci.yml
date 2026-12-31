@@ -167,6 +167,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t tickr:ci .
+      # The pinned IP-to-city file is in the image and the API's user can open it.
+      - run: |
+          docker run --rm --pull never --network none --entrypoint python tickr:ci -c \
+            "import maxminddb; maxminddb.open_database('/app/geo/dbip-city-lite.mmdb').close()"
       # compose runs the image TICKR_IMAGE names (on the server: the release image, through
       # limits.env), here the one just built; every service runs it.
       - run: |

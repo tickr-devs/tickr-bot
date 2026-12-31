@@ -1,0 +1,42 @@
+name: places-mirror
+# Copies the pinned IP-to-city file (ops/docker/places.pin) from DB-IP to this repository's
+# release places-YYYY-MM, so the server image build can read it after DB-IP stops publishing that
+# month (ops/docker/fetch-places.py). Runs when the pin changes on main, or by hand; does nothing
+# when the release already exists. The file is DB-IP IP to City Lite, CC BY 4.0.
+on:
+  push:
+    branches: [main]
+    paths: [ops/docker/places.pin]
+  workflow_dispatch:
+# Only this job writes: the release and its one asset.
+permissions:
+  contents: write
+concurrency:
+  group: places-mirror
+  cancel-in-progress: false
+jobs:
+  places-file-mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Mirror the pinned month unless it is already there
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          month=$(sed -n 's/^month = //p' ops/docker/places.pin)
+          tag="places-$month"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag already mirrored"
+            exit 0
+          fi
+          name="dbip-city-lite-$month.mmdb.gz"
+          curl -fsS --max-time 600 -A tickr-image-build -o "$name" "https://download.db-ip.com/free/$name"
+          # The checker reads the file with the same maxminddb the bot pins (pyproject.toml, uv.lock).
+          uv run --frozen --no-dev python ops/docker/fetch-places.py check "$name"
+          gh release create "$tag" "$name" --target "$(git rev-parse HEAD)" --latest=false \
+            --title "IP-to-city file $month" \
+            --notes "DB-IP IP to City Lite $month, unchanged. CC BY 4.0: IP Geolocation by DB-IP (db-ip.com). Read by the server image build (ops/docker/places.pin); not a release of the bot."

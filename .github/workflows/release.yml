@@ -46,4 +46,6 @@ jobs:
           fi
           commit=$(git rev-parse HEAD)
           echo "Releasing $next at $commit (previous: ${last:-none})"
-          gh release create "$next" --target "$commit" --title "$next" --generate-notes
+          # The notes start at the last semver tag, never at another tag family (places-*).
+          gh release create "$next" --target "$commit" --title "$next" --generate-notes \
+            ${last:+--notes-start-tag "$last"}
