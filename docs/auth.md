@@ -554,8 +554,16 @@ security version (every sign-in ends) and puts the account back in setup; the pa
 follow with the setup token, as after an invite, and no grant is signed before both are set. A
 setup link not used within `[self_recovery] setup_link_seconds` ends the recovery and changes nothing.
 
+The trading API is told of the recovery of an account it lists (`src/tickr/auth/notices.py`):
+`[self_recovery] notice_url` gets when it opens, the browser and system it was started from and a
+cancel token of its own, then null once it is over, whatever ended it. It raises the owner's alert
+(Telegram and push) and hands the token to a signed-in app after Face ID or Touch ID
+(docs/api.md, "/signin/recovery"). A failed notice is retried with the `[revoke]` waits, apart from the
+revoke outbox, so it holds back no grant. The token is kept sealed with `[email]
+outbox_key_variable` until the end is told; a restart says an open recovery again.
+
 Somebody who reads the mailbox can therefore take the account only if, for the whole wait, nobody
-opens the mail that says so and nobody signs in.
+opens the mail or the notice that says so and nobody signs in.
 
 ## Recovery
 

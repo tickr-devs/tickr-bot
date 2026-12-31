@@ -222,6 +222,7 @@ class SelfRecoveryConfig:
     start_link_seconds: int
     wait_seconds: int
     setup_link_seconds: int
+    notice_url: str
 
 
 @dataclass(frozen=True)
@@ -363,6 +364,15 @@ def _typed(where: str, value: Any, target: Any) -> Any:
     return tuple(value)
 
 
+def _loopback_url(url: str) -> bool:
+    host = urlsplit(url)
+    try:
+        loopback = ipaddress.ip_address(host.hostname or "").is_loopback
+    except ValueError:
+        loopback = False
+    return host.scheme == "http" and loopback and host.port is not None
+
+
 def _check(cfg: AuthConfig) -> None:
     try:
         loopback = ipaddress.ip_address(cfg.server.listen_host).is_loopback
@@ -420,13 +430,10 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError("[password] min_length: above max_length")
     if not cfg.password.breach_check_url.startswith("https://"):
         raise ConfigError("[password] breach_check_url: must be https")
-    revoke_host = urlsplit(cfg.revoke.url)
-    try:
-        revoke_loopback = ipaddress.ip_address(revoke_host.hostname or "").is_loopback
-    except ValueError:
-        revoke_loopback = False
-    if revoke_host.scheme != "http" or not revoke_loopback or revoke_host.port is None:
-        raise ConfigError("[revoke] url: http to a loopback address with its port")
+    for key, url in (("[revoke] url", cfg.revoke.url),
+                     ("[self_recovery] notice_url", cfg.self_recovery.notice_url)):
+        if not _loopback_url(url):
+            raise ConfigError(f"{key}: http to a loopback address with its port")
     if (cfg.passkey.enabled or cfg.password.enabled) and not cfg.revoke.enabled:
         # A grant is never signed while a revoke waits; without the sender none is delivered.
         raise ConfigError("[revoke] enabled: sign-in needs revoke delivery on")

@@ -47,6 +47,7 @@ from tickr.auth import (
     flows,
     grant,
     mail,
+    notices,
     passkey,
     password,
     recovery,
@@ -136,6 +137,10 @@ def main(argv: list[str] | None = None) -> int:
             mailer = sesmail.SesMailer(cfg.email, sesmail.make_client(
                 cfg.email, *sesmail.credentials(cfg.email)))
             sesmail.Worker(cfg.email, service.mails, mailer).start()
+        if cfg.self_recovery.enabled:  # with [email] and [revoke] on, which it needs
+            service.notifier = notices.Notifier(cfg, store, service.mails.box,
+                                                revoker.token_from_environment(cfg.revoke))
+            service.notifier.start()
         if cfg.sync.enabled:
             syncsocket.SnapshotServer(cfg.sync, store).start()
         if cfg.sync.enrollment_enabled:

@@ -77,10 +77,15 @@ def body(event: Event) -> bytes:
 
 def post(rules: RevokeConfig, token: str, event: Event) -> str:
     """Deliver one event: DELIVERED for 204 only, else the outcome to report."""
-    request = urllib.request.Request(rules.url, data=body(event), method="POST", headers={
+    return send(rules.url, body(event), token, rules.timeout_seconds)
+
+
+def send(url: str, data: bytes, token: str, timeout_seconds: float) -> str:
+    """One authenticated post to the trading API's loopback listener, and its outcome."""
+    request = urllib.request.Request(url, data=data, method="POST", headers={
         "Content-Type": "application/json", "Authorization": f"Bearer {token}"})
     try:
-        with _OPENER.open(request, timeout=rules.timeout_seconds) as answer:
+        with _OPENER.open(request, timeout=timeout_seconds) as answer:
             status = answer.status
     except urllib.error.HTTPError as exc:
         exc.close()
