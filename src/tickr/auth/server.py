@@ -355,7 +355,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                                                                client=client,
                                                                binding=binding))
             except Refusal as refusal:
-                raise Answer(STATUS[refusal.code], {"error": refusal.code}) from None
+                raise Answer(STATUS[refusal.code], {"error": refusal.code},
+                             refusal.retry_after) from None
 
         def _passkey_sign_in(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"credential"})
@@ -670,7 +671,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 if failed and refusal.account_id is not None:
                     self._account_failed(factor, refusal.account_id)
                 raise Answer(STATUS.get(refusal.code, HTTPStatus.BAD_REQUEST),
-                             {"error": refusal.code}) from None
+                             {"error": refusal.code}, refusal.retry_after) from None
             except HashBusy:
                 failed = False
                 raise Answer(HTTPStatus.SERVICE_UNAVAILABLE, {"error": passkey.BUSY}) from None

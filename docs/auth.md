@@ -493,16 +493,19 @@ socket folder, the firewall rules for its uid and the `/auth/v1` route) is tickr
 Every mail this service sends goes through one durable outbox (`src/tickr/auth/mail.py`), queued in
 the transaction of the change it belongs to, so a link and its mail exist together or not at all.
 A mail (recipient, language, the values of its text, a link token among them) is sealed with
-AES-256-GCM under the data key, a fresh nonce each time, the row and the kind as associated
-data, and erased once sent, dropped or expired. A link mail is tied to the account's security
-version and dropped when that changes; a notice of a change that already happened is still sent.
-The texts are in `src/tickr/auth/mailtext.py`, English and US Spanish, plain text and the site's
-mail design; images come from the site's un-hashed `/static/web/mail/`.
+AES-256-GCM under the data key, a fresh nonce each time, the row and the kind as associated data,
+and erased once sent, dropped or expired. How long its link works is written from the mail's own
+expiry, and a mail whose text cannot be written is not queued: the change it belongs to is undone. A
+link mail is tied to the account's security version and dropped when that changes; a notice of a
+change that already happened is still sent. The texts are in `src/tickr/auth/mailtext.py`, English
+and US Spanish, plain text and the site's mail design; images come from the site's un-hashed
+`/static/web/mail/`.
 
 A request that asks for a mail is counted when it is made, in a durable log, and refused before
 the address is looked up, so a known and an unknown address are refused alike: per client address
 and per typed address and kind (429 with `Retry-After`), at least `[email] resend_seconds` apart
-for one address and kind (429), in total and while `[email] max_queued_mail` due mails wait (503).
+for one address and kind (429 with `Retry-After`), in total (503 with `Retry-After`) and while
+`[email] max_queued_mail` due mails wait (503 without one: nobody knows when the sender catches up).
 Past an account's own budget nothing is mailed and the answer is unchanged.
 
 The worker claims one mail for `[email] claim_seconds`, checks in the same transaction that it is
@@ -516,8 +519,8 @@ The sender is `src/tickr/auth/sesmail.py`: Amazon SES API v2 through the pinned 
 the credentials from `[email] ses_key_id_variable` / `ses_secret_variable` only, the bundled trust
 store, no ambient proxy, endpoint or config file, one attempt per claim and timeouts inside
 `[email] claim_seconds`. `[email] enabled` is still refused at load: turning mail on is its own
-change, together with the server's egress to SES and the IAM principal; the three variables are
-read only then.
+change, together with the server's egress to SES and the IAM principal; the two SES variables
+are read only then.
 
 ## Forgotten password
 
