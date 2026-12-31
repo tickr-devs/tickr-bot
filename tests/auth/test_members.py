@@ -84,14 +84,14 @@ def test_the_snapshot_never_lets_a_member_or_an_account_in_setup_through(setup):
     assert accounts[OWNER]["eligible"] and accounts[OWNER]["live"]
 
 
-def test_a_change_of_a_member_queues_no_event_the_bot_would_refuse(setup, serving):
+def test_a_change_of_an_account_without_a_bot_holds_nothing_back(setup, serving):
     store, _ = setup
     port, _ = serving
     device = _member(store)
     with store.ceremony() as work:
         assert work.advance(MEMBER, "password_set", NOW) == 1
-    assert store.read().undelivered() == []
-    status, answer = _sign_in(port, device)  # so nothing holds back the next grant
+    assert store.read().revoke_pending(MEMBER)  # until the sender closes it (test_bot_events)
+    status, answer = _sign_in(port, device)
     assert status == 200 and _parts(answer["site_grant"])[1]["sv"] == 1
 
 
@@ -153,16 +153,16 @@ def test_an_owner_in_setup_gets_no_proof_and_no_broker_grant(cfg, setup, serving
 
 
 @pytest.mark.parametrize("command", ["sign-out-everywhere", "disable-account"])
-def test_the_commands_say_what_ends_for_a_member(cfg, setup, monkeypatch, capsys, command):
+def test_the_commands_say_what_ends_for_an_account_without_a_bot(
+        cfg, setup, monkeypatch, capsys, command):
     store, _ = setup
     _member(store)
     monkeypatch.setattr(cli.config, "load", lambda path: cfg)
     assert cli.main([command, "--id", MEMBER]) == 0
     said = capsys.readouterr().out
-    assert "no revoke was sent" in said and "ends its sign-ins" not in said
-    assert store.read().undelivered() == []
+    assert "it has no bot" in said and "ends its sign-ins" not in said
     assert cli.main([command, "--id", OWNER]) == 0
-    assert "the trading API ends its sign-ins" in capsys.readouterr().out
+    assert "trading API ends its sign-ins" in capsys.readouterr().out
 
 
 def test_a_members_email_never_changes(setup):

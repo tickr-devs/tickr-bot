@@ -166,7 +166,7 @@ def test_the_sender_marks_only_acknowledged_events(factors, cfg):  # noqa: F811
         sent.append(event)
         return revoker.DELIVERED if event[1] == OWNER else "HTTP 409"
 
-    sender = revoker.Revoker(cfg.revoke, store, "token", send)
+    sender = revoker.Revoker(cfg.revoke, store, "token", {OWNER, "2"}, {OWNER, "2"}, send)
     assert sender.deliver_due() is False
     assert [e[1] for e in store.read().undelivered()] == ["2"]
     assert store.read().revoke_pending("2") and not store.read().revoke_pending(OWNER)
@@ -184,7 +184,8 @@ def test_a_failing_event_is_reported_once_per_outcome(factors, cfg, capsys):  # 
     with store.ceremony() as work:
         work.advance(OWNER, "password_set", datetime.now(UTC))
     answers = iter(["HTTP 409", "HTTP 409", "URLError", revoker.DELIVERED])
-    sender = revoker.Revoker(cfg.revoke, store, "token", lambda *_: next(answers))
+    sender = revoker.Revoker(cfg.revoke, store, "token", {OWNER}, {OWNER},
+                             lambda *_: next(answers))
     for _ in range(4):
         sender.deliver_due()
     lines = capsys.readouterr().err.splitlines()
@@ -199,7 +200,8 @@ def test_no_error_ends_the_sender(factors, cfg, monkeypatch, capsys):  # noqa: F
     def broken():
         raise RuntimeError("store gone")
 
-    sender = revoker.Revoker(cfg.revoke, store, "token", lambda *_: revoker.DELIVERED)
+    sender = revoker.Revoker(cfg.revoke, store, "token", {OWNER}, {OWNER},
+                             lambda *_: revoker.DELIVERED)
     monkeypatch.setattr(store, "read", broken)
     assert sender.deliver_once() is False
     assert "RuntimeError" in capsys.readouterr().err

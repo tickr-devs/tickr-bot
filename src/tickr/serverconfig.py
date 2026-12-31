@@ -30,14 +30,15 @@ FOLDER = Path("config") / "servers"
 OWN = frozenset({
     "api.remote_signin_accounts", "api.remote_signin_audience", "api.bound_session_origin",
     "api.web_session_enabled", "api.web_signin_audience", "api.web_places_proof_audience",
-    "api.revoke_port", "broker_keys.grant_audience",
+    "api.revoke_port", "api.revoke_pull_url", "broker_keys.grant_audience",
     "massive.api_host", "massive.stream_host",
 })
 # A further server must say these itself: with the first server's value it would take the sign-ins
 # of the first server's user.
 REQUIRED = frozenset({
     "api.remote_signin_accounts", "api.remote_signin_audience", "api.bound_session_origin",
-    "api.web_signin_audience", "api.web_places_proof_audience", "broker_keys.grant_audience",
+    "api.web_signin_audience", "api.web_places_proof_audience", "api.revoke_pull_url",
+    "broker_keys.grant_audience",
 })
 
 # One grant or proof must never pass for another kind.

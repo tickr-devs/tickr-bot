@@ -18,6 +18,12 @@ a wrong token, an account the trading API does not list, a body it refuses) is r
 other, and stderr says so once per event and outcome, as does a delivery after failures. No
 error, from the network or the store, ends the sender's thread. Only the event id, the outcome
 and an exception type reach the log; never the token.
+
+Only the accounts of the bot on this server are posted (`posted`). A bot on another server
+fetches its own events (server._bot_events), so this service needs no way out to it and waits for
+its acknowledgment the same way. An account with no bot has no sign-in anywhere to end: its event
+is marked delivered unsent; should it get a bot later, that bot asks for the newest event of each
+of its accounts when it starts.
 """
 
 from __future__ import annotations
@@ -29,7 +35,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from http import HTTPStatus
 
@@ -66,13 +72,18 @@ class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirects)
 
 
+def as_sent(event: Event) -> dict[str, str | int]:
+    """One event as the trading API reads it: the account's new security version, and the store
+    generation and revision of the change, which the trading API's reconciliation holds the
+    account to."""
+    return {"event_id": event.event_id, "account": event.account,
+            "security_version": event.version, "cause": event.cause,
+            "generation": event.generation, "revision": event.revision}
+
+
 def body(event: Event) -> bytes:
-    """The request body: the account's new security version, and the store generation and
-    revision of the change, which the trading API's reconciliation holds the account to."""
-    return json.dumps({"event_id": event.event_id, "account": event.account,
-                       "security_version": event.version, "cause": event.cause,
-                       "generation": event.generation, "revision": event.revision},
-                      sort_keys=True, separators=(",", ":")).encode("ascii")
+    """The request body of one posted event."""
+    return json.dumps(as_sent(event), sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
 def post(rules: RevokeConfig, token: str, event: Event) -> str:
@@ -96,10 +107,13 @@ class Revoker:
     """One background sender. `wake()` after queuing an event delivers it without waiting."""
 
     def __init__(self, rules: RevokeConfig, store: Store, token: str,
+                 posted: Collection[str], with_bot: Collection[str],
                  send: Callable[[RevokeConfig, str, Event], str] = post) -> None:
         self.rules = rules
         self.store = store
         self.token = token
+        self.posted = posted  # accounts of the bot at `rules.url`
+        self.with_bot = with_bot  # accounts of any bot
         self.send = send
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -123,15 +137,19 @@ class Revoker:
         """Send each account's newest event again (from start, until each got 204); True
         when all have."""
         if self._resend is None:
-            self._resend = self.store.read().newest_events()
+            self._resend = [event for event in self.store.read().newest_events()
+                            if event.account in self.posted]
         self._resend = [event for event in self._resend if not self._deliver(event)]
         return not self._resend
 
     def deliver_due(self) -> bool:
-        """Try every unacknowledged event once, oldest first; True when none is left."""
+        """Try every unacknowledged event posted here once, oldest first; True when none is
+        left."""
         left = False
         for event in self.store.read().undelivered():
-            if self._deliver(event):
+            if event.account in self.with_bot and event.account not in self.posted:
+                continue  # its bot fetches it
+            if event.account not in self.with_bot or self._deliver(event):
                 with self.store.ceremony() as work:
                     work.delivered(event.event_id, datetime.now(UTC))
             else:

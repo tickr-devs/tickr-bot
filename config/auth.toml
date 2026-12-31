@@ -152,6 +152,10 @@ min_key_bits = 3072
 origin = "https://api.tickr.bot"
 # Account ids of the bot's user, the same as its [api] remote_signin_accounts; an account is in one table only; read by the server.
 accounts = ["1"]
+# SHA-256 (hex) of the token this bot fetches its revoke events with (POST <prefix>/bot/events; made on its own server by
+# `python -m tickr.api events-token`, which prints only this digest). "none" for the bot on this server: its events are posted to
+# [revoke] url; every other bot needs one; read by the server and the revoker.
+events_token_sha256 = "none"
 
 [limits]
 # Failed sign-ins per client address inside window_seconds before that address is refused (429); read by the server.
@@ -180,6 +184,8 @@ timeout_seconds = 5
 retry_seconds = 2
 # Longest wait between retries, seconds (the doubling stops here), so a returning trading API is reached within a minute; read by revoker.
 max_retry_seconds = 60
+# Most waiting events one answer to a bot that fetches its own carries; the rest come with its next request; read by the server.
+events_per_answer = 50
 
 [live]
 # Whether the site may get a Live proof (POST <prefix>/live/proof, challenge purpose "live-on"); needs [grant] web_enabled; false = both

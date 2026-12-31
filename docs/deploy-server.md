@@ -183,6 +183,12 @@ then given to `tickr:tickr` with mode 644 and renamed to `bot.toml`. `deploy-ser
 name from `TICKR_SERVER_SUFFIX` in `/srv/tickr/etc/aws.env` and refuses (`config-mismatch`) when
 `bot.toml` is any other text.
 
+Such a server has no tickr-auth: its API fetches its user's sign-outs from the first server's
+(docs/auth.md, "Security version and revoke"). Before its account is listed in
+`config/servers/<name>.toml`, make its token once with the release image (`python -m tickr.api
+events-token`, run as the `api` service) and put the digest it prints into `config/auth.toml`
+`[bots.<name>] events_token_sha256`.
+
 Release one server at a time, the first one first: deploy it, read its checks, then deploy the same
 commit to the next. A server whose bot is not flat refuses by itself and keeps its release; the
 others are not affected. Every release must therefore read what the release before it wrote and

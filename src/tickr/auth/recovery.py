@@ -5,9 +5,9 @@
 verified through the independent channel. In one transaction it retires every factor of the
 account (passkeys, password, TOTP, recovery codes), voids every open ceremony, emailed code and
 older approval, raises the security version (so the trading API ends every session and device
-of the account through the revoke outbox; a member has none there and queues no event) and binds
-one approval to the new version. The approval's secret is returned once to the caller, which
-writes it to a new 0600 file; the store keeps its digest.
+of the account through the revoke outbox; an account without a bot has none there) and binds one
+approval to the new version. The approval's secret is returned once to the caller, which writes it
+to a new 0600 file; the store keeps its digest.
 
 `register_start` (the secret in a POST body) opens a registration bound to the approval, the
 account's own stored user handle, a fresh challenge, the RP and the origin; it spends nothing.

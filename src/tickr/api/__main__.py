@@ -44,7 +44,7 @@ from datetime import date
 from pathlib import Path
 
 from tickr import config as config_module
-from tickr.api import authpoll, authprovision, contract
+from tickr.api import authpoll, authprovision, contract, revokepull
 from tickr.api.devices import DeviceFileError, ReservedName, valid_name
 from tickr.api.revoke import make_revoke_server
 from tickr.api.server import (
@@ -198,6 +198,7 @@ def build_day(settings: ApiSettings, day: date, today: date) -> int:
 
 
 AUTH_SYNC_ENROLL = "auth-sync-enroll"
+EVENTS_TOKEN = "events-token"
 def _claim_advice(exc: authprovision.ProvisionRefused) -> str:
     """What the operator does next, by what the refusal did to tickr-auth's claim."""
     if exc.cause == authprovision.NOT_DURABLE:
@@ -246,12 +247,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="path to bot.toml")
     parser.add_argument("command", nargs="?",
                         choices=("serve", "pair", "devices", "revoke", "pair-simulator",
-                                 "unpair-simulator", BUILD_DAY, AUTH_SYNC_ENROLL),
+                                 "unpair-simulator", BUILD_DAY, AUTH_SYNC_ENROLL,
+                                 EVENTS_TOKEN),
                         default="serve",
                         help="serve the API (default), pair a device, list the paired devices, "
                              "revoke one, or give the iOS Simulator on this Mac its own token "
                              "(unpair-simulator revokes it), or install the first authority "
-                             "checkpoint from tickr-auth (auth-sync-enroll, once)")
+                             "checkpoint from tickr-auth (auth-sync-enroll, once), or make the "
+                             "token this bot fetches its revoke events with (events-token)")
     parser.add_argument("--name", help="the device to pair or revoke (pair, revoke)")
     parser.add_argument("--day", type=date.fromisoformat,
                         help="the past New York date to build (build-day, run by the API)")
@@ -279,6 +282,9 @@ def main(argv: list[str] | None = None) -> int:
             unpair_simulator(settings)
         if args.command == BUILD_DAY:
             return build_day(settings, args.day, args.today)
+        if args.command == EVENTS_TOKEN:
+            print(revokepull.new_token(settings))
+            return 0
         if args.command == AUTH_SYNC_ENROLL:
             return auth_sync_enroll(settings)
     except ReservedName as exc:
@@ -359,6 +365,13 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=revoker.serve_forever, daemon=True).start()
         print(f"tickr api revoke listener on http://{settings.host}:{revoker.server_port}/ "
               "(tickr-auth only, never behind a proxy)", file=sys.stderr)
+    puller = None
+    if settings.revoke_pull is not None:
+        puller = revokepull.Puller(server, settings.revoke_pull,
+                                   alert=lambda text: authority_alert(server, text))
+        puller.start()
+        print(f"tickr api fetches its revoke events every {settings.revoke_pull.seconds} s",
+              file=sys.stderr)
     poller = None
     if server.reconciler is not None and settings.auth_sync is not None:
         poller = authpoll.Poller(server.reconciler, settings.auth_sync,
@@ -376,6 +389,8 @@ def main(argv: list[str] | None = None) -> int:
         pass
     finally:
         ended.set()
+        if puller is not None:
+            puller.stop()
         if poller is not None:
             poller.stop()
         if revoker is not None:

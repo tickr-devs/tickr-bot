@@ -15,7 +15,7 @@ with its other pending rows. Nothing here signs a grant.
 `again` (its own owner proof) starts a member over: every factor is retired, the account goes back
 to setup and a new invite replaces any other. It also brings a removed member back. `remove` (its
 own owner proof) disables the account, so it signs in no more. Both raise the security version,
-which ends the account's half-finished ceremonies; no revoke event of a member is queued, and a
+which ends the account's half-finished ceremonies and, at its bot if it has one, its sign-ins; a
 session the site has open is the site's to end. Both refuse an account that is not a member, so
 neither can touch the owner; `remove` also refuses a member `[bots]` names, whose positions and
 broker key would be left with nobody able to sign in to them. The three return who made the change
