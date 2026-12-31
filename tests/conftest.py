@@ -48,8 +48,9 @@ def watchdog_runs_one_day(monkeypatch):
 TEST_CODE_VERSION = "0123456789abcdef0123456789abcdef01234567"
 
 
-# The pinned sign-in provider keys, files of the checkout ([api] remote_signin_key_file for the
-# apps, web_signin_key_file for the site).
+# The pinned sign-in keys, files of the checkout: tickr.bot's provider key (the apps' issuer
+# before tickr-auth, kept for the way back) and tickr-auth's ([api] remote_signin_key_file and
+# web_signin_key_file).
 SIGNIN_KEY = Path("config") / "signin" / "tickr-bot-provider.pem"
 WEB_SIGNIN_KEY = Path("config") / "signin" / "tickr-auth.pem"
 

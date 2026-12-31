@@ -116,9 +116,9 @@ def test_the_grant_rules_of_these_tests_are_the_shipped_ones(config):
 
 
 def test_broker_grants_follow_the_sites_issuer_not_the_apps(config):
-    site = "https://api.tickr.bot/auth"
-    moved = replace(config, api=replace(config.api, web_signin_issuer=site))
-    assert moved.api.remote_signin_issuer != site
+    site, apps = "https://site-issuer.example", "https://app-issuer.example"
+    moved = replace(config, api=replace(config.api, web_signin_issuer=site,
+                                        remote_signin_issuer=apps))
     built = keyprocess.build(moved, lambda *_: Check())[0][0]
     assert built._worker._rules.issuer == site
     with pytest.raises(ConfigError, match="web_signin_issuer"):

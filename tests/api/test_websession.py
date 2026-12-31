@@ -13,8 +13,10 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
+from tickr import config
 from tickr.api import authpoll, authsocket, authsync, contract, live, revocation, signin, websession
 from tickr.api.revoke import apply
+from tickr.api.server import apps_follow, settings_from_config
 
 from .samples import status
 from .test_authgate import snapshot
@@ -25,7 +27,7 @@ from .test_remote import REMOTE, remote
 from .test_revocation import ACCOUNT, grant, sign_in, stored
 from .test_revocation import provider as provider  # noqa: F401 - fixtures used below
 from .test_revocation import settings as revocation_settings  # noqa: F401
-from .test_server import doc
+from .test_server import ROOT, doc
 from .test_session import alerts as alerts  # noqa: F401
 from .test_session import serve as serve  # noqa: F401
 from .test_session import settings as base_settings  # noqa: F401
@@ -309,6 +311,44 @@ def test_through_one_issuer_a_newer_version_on_either_side_ends_both(settings, s
         ACCOUNT: 2, revocation.floor_key(ACCOUNT, True): 2}
 
 
+def _as_shipped(settings, tmp_path):  # noqa: F811
+    """`settings` with the shipped sign-in rules of the apps and the site (config/bot.toml), only
+    the account, the key and the site's origin swapped for the test's."""
+    shipped = settings_from_config(config.load(ROOT / "config" / "bot.toml", root=tmp_path))
+    assert apps_follow(shipped)  # one issuer: the apps' and the site's versions are one count
+    apps = replace(shipped.signin_rules, accounts=frozenset({ACCOUNT}))
+    site = replace(shipped.web.signin, accounts=frozenset({ACCOUNT}))
+    return replace(settings, signin_rules=apps, web=replace(settings.web, signin=site)), apps, site
+
+
+def _shipped_grant(provider, rules, sv, client):  # noqa: F811
+    return grant(provider, sv=sv, iss=rules.issuer, aud=rules.audience, client_id=client)
+
+
+@pytest.mark.parametrize("ending", ["site sign-in", "revoke"])
+def test_as_shipped_a_version_0_app_sign_in_ends_at_the_first_higher_version(
+        settings, serve, provider, tmp_path, ending):  # noqa: F811
+    """With the shipped config an app signed in at version 0 (as every device signed in through
+    tickr.bot is) is ended by the first site sign-in at a higher version, or by a revoke, and a
+    version-0 grant is refused from then on."""
+    shipped, apps, site = _as_shipped(settings, tmp_path)
+    server = serve(shipped)
+    resp, payload = sign_in(server, _shipped_grant(provider, apps, 0, "tickr-ios"))
+    assert resp.status == 200, payload
+    app_token = doc(payload)["access_token"]
+    if ending == "site sign-in":
+        resp, _ = web(server, "POST", websession.SESSION_ROUTE,
+                      body={"grant": _shipped_grant(provider, site, 1, "tickr-web")})
+        assert resp.status == 200
+    else:
+        apply(server, ACCOUNT, 1)
+    assert remote(server, "GET", "/status", token=app_token)[0].status == 401
+    mac = _shipped_grant(provider, apps, 0, "tickr-mac")
+    assert sign_in(server, mac, "Dana Mac")[0].status == 401
+    mac = _shipped_grant(provider, apps, 1, "tickr-mac")
+    assert sign_in(server, mac, "Dana Mac")[0].status == 200
+
+
 def test_a_revoke_while_web_sessions_are_off_still_ends_a_listed_one(settings, serve,  # noqa: F811
                                                                      provider):
     """A browser session stays on the list while web sessions are switched off; a revoke then
@@ -409,7 +449,8 @@ def test_the_config_keeps_the_cookie_to_read_routes_and_apart_from_the_apps(tmp_
     on = cfg  # on as shipped, with tickr-auth's issuer and pinned key
     assert _web(on, RULES).read_routes == frozenset(cfg.api.web_read_routes)
     web = _web(on, RULES)
-    assert web.signin.issuer == cfg.api.web_signin_issuer != cfg.api.remote_signin_issuer
+    assert web.signin.issuer == cfg.api.web_signin_issuer == cfg.api.remote_signin_issuer
+    assert web.signin.audience != cfg.api.remote_signin_audience  # kept apart by audience
     assert _web(on, RULES).signin.require_version
     assert _web(replace(cfg, api=replace(cfg.api, web_session_enabled=False)), RULES) is None
     with pytest.raises(ConfigError, match="remote_signin_accounts"):

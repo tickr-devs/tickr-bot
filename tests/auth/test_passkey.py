@@ -244,8 +244,8 @@ def test_wrong_host_unknown_client_and_off_switch(service, cfg):
 
 def test_the_grant_rules_match_what_the_bot_accepts():
     """One source per value: the bot's POST /session checks these claims; a grant that
-    differs would be refused there. (`issuer` moves at the cutover, when the bot's
-    remote_signin_issuer and key file switch from tickr.bot to this service.)"""
+    differs would be refused there. The apps sign in here, so the bot pins this service's
+    issuer and key and requires the security version it always signs."""
     import tomllib
     api = tomllib.loads((ROOT / "config" / "bot.toml").read_text("utf-8"))["api"]
     rules = config.load(CONFIG).grant
@@ -253,6 +253,9 @@ def test_the_grant_rules_match_what_the_bot_accepts():
     assert rules.scope == api["remote_signin_scope"]
     assert set(rules.clients) == set(api["remote_signin_clients"])
     assert rules.lifetime_seconds <= api["remote_signin_max_lifetime_seconds"]
+    assert rules.issuer == api["remote_signin_issuer"] == api["web_signin_issuer"]
+    assert api["remote_signin_key_file"] == api["web_signin_key_file"]
+    assert api["remote_signin_require_version"] is True
 
 
 def test_an_unexpected_verifier_error_still_consumes_the_challenge(cfg, setup, monkeypatch):
