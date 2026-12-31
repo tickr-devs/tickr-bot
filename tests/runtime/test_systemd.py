@@ -442,6 +442,8 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
         f'    [ -z "${{ID_FAILS:-}}" ] || exit 1; echo "${{IMAGE_GID:-{os.getgid()}}}" ;;\n'
         f'  *"--entrypoint cat {IMAGE} /app/ops/docker/compose.yaml")\n'
         f'    cat "${{IMAGE_COMPOSE:-{tmp_path}/etc/compose.yaml}}" ;;\n'
+        f'  *"--entrypoint python {IMAGE} -m tickr.serverconfig "*)\n'
+        '    [ -z "${OWN_FAILS:-}" ] || exit 1; echo "# the server\'s copy" ;;\n'
         '  *" render-systemd "*)\n'
         '    [ -d "$out" ] || exit 1\n'
         '    : > "$out/tickr-bot.service"; : > "$out/tickr-bot.timer"\n'
@@ -509,6 +511,7 @@ def _script_env(units: Path, systemctl: Path, docker: Path, **extra: str) -> dic
             "TICKR_MOUNTPOINT": str(docker.parent / "mountpoint"),
             "TICKR_DEPLOY_HOLD": str(docker.parent / "deploying"),
             "TICKR_REGISTRY_FILE": str(docker.parent / "registry.env"),
+            "TICKR_AWS_FILE": str(docker.parent / "aws.env"),
             "TICKR_SERVICE_USER": pwd.getpwuid(os.getuid()).pw_name, **extra}
 
 
@@ -1254,6 +1257,43 @@ def test_deploy_script_runs_every_python_step_in_the_release_image_and_never_pul
     assert "/run/tickr/env" not in migrate  # no credential is needed to migrate
     assert migrate.endswith(f" {IMAGE} -m tickr.runtime --config /app/config/bot.toml "
                             "migrate-database")
+
+
+def _on_server(tmp_path: Path, suffix: str) -> None:
+    (tmp_path / "aws.env").write_text(
+        f"AWS_DEFAULT_REGION=us-east-1\nTICKR_SERVER_SUFFIX={suffix}\n", "utf-8")
+
+
+@pytest.mark.parametrize("suffix,asked", [("", []), ("-second", ["second"])])
+def test_deploy_script_checks_the_config_of_a_further_server_only(tmp_path, suffix, asked):
+    _on_server(tmp_path, suffix)
+    done = _deploy(tmp_path, flat=True)
+    assert done.returncode == 0, done.stderr
+    assert [c.rpartition(" ")[2] for c in _calls(tmp_path)
+            if " tickr.serverconfig " in c] == asked
+
+
+def test_deploy_script_refuses_the_first_servers_config_on_a_further_server(tmp_path):
+    docker, systemctl, units, etc = _fake_server(tmp_path, True)
+    _on_server(tmp_path, "-second")
+    (etc / "bot.toml").write_text("# another server's\n", "utf-8")
+    (tmp_path / "data").mkdir()
+    done = subprocess.run(
+        [str(SCRIPT), COMMIT, str(etc), str(tmp_path / "data")], capture_output=True,
+        text=True, check=False, env=_script_env(units, systemctl, docker))
+    assert done.returncode == 1 and "refused: config-mismatch" in done.stderr
+    _nothing_changed(tmp_path)
+
+
+@pytest.mark.parametrize("suffix,extra,cause", [
+    ("-second", {"OWN_FAILS": "1"}, "config-mismatch"),
+    ("second", {}, "server-unknown"), ("-Second", {}, "server-unknown"),
+    ("-a b", {}, "server-unknown"), ("-a\nTICKR_SERVER_SUFFIX=-b", {}, "server-unknown")])
+def test_deploy_script_refuses_a_server_it_cannot_name(tmp_path, suffix, extra, cause):
+    _on_server(tmp_path, suffix)
+    done = _deploy(tmp_path, flat=True, **extra)
+    assert done.returncode == 1 and f"refused: {cause}" in done.stderr
+    _nothing_changed(tmp_path)
 
 
 def test_deploy_script_needs_no_clone(tmp_path):

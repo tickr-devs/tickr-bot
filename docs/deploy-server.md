@@ -160,6 +160,30 @@ Consistency with the image: `deploy-server.sh` refuses (`compose-mismatch`) unle
 nothing installed); a valid but outdated value is not detected, so copy it from the same commit
 every release.
 
+## A further user's server
+
+Each user's bot has a server of its own (tickr-infra `ops/aws/bot`, one Terraform workspace each)
+and runs the same release. What differs is in `config/servers/<name>.toml`, where `<name>` is the
+workspace: the server's own address in every sign-in audience, its user's account, and the hosts its
+market data comes from. `tickr.serverconfig` refuses any other key there, so a trading rule or a
+limit is the same on every server.
+
+On such a server `bot.toml` is not copied from the commit but printed by the release image:
+
+```sh
+docker run --rm --pull never --cap-drop ALL --security-opt no-new-privileges --network none \
+  --entrypoint python <release image> -m tickr.serverconfig second > /srv/tickr/etc/bot.toml.new
+```
+
+then given to `tickr:tickr` with mode 644 and renamed to `bot.toml`. `deploy-server.sh` reads the
+name from `TICKR_SERVER_SUFFIX` in `/srv/tickr/etc/aws.env` and refuses (`config-mismatch`) when
+`bot.toml` is any other text.
+
+Release one server at a time, the first one first: deploy it, read its checks, then deploy the same
+commit to the next. A server whose bot is not flat refuses by itself and keeps its release; the
+others are not affected. Every release must therefore read what the release before it wrote and
+serve the apps of both.
+
 ## Steps
 
 1. Server: a local disk, Docker Engine with the compose plugin, NTP running
