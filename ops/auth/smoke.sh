@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts a built tickr-auth image the way the server runs it (read-only root, its own user, a
 # fresh store volume) with throwaway keys made inside the container, and checks that it serves:
-# the store is created at the current schema, an off route (emailed codes) answers 404 and a
+# the store is created at the current schema, an off route (invites) answers 404 and a
 # wrong Host 421. Run by CI's auth-image job: ops/auth/smoke.sh <image>. No key leaves the
 # container.
 set -eu
@@ -24,13 +24,13 @@ def ask(host):
     for _ in range(50):
         try:
             conn = http.client.HTTPConnection(cfg.server.listen_host, cfg.server.listen_port, timeout=2)
-            conn.request("POST", cfg.server.path_prefix + "/email/request", b"{}",
+            conn.request("POST", cfg.server.path_prefix + "/invite/create", b"{}",
                          {"Host": host, "Content-Type": "application/json"})
             return conn.getresponse().status
         except OSError:
             time.sleep(0.2)
     sys.exit("tickr-auth did not start: " + open("/tmp/serve.log").read()[-500:])
-assert ask(cfg.server.hosts[0]) == 404, "the emailed-code route should be off as shipped"
+assert ask(cfg.server.hosts[0]) == 404, "the invite routes should be off as shipped"
 assert ask("elsewhere.invalid") == 421, "a wrong Host should be misdirected"
 path = cfg.database_path
 version = sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0]
