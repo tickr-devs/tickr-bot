@@ -1258,6 +1258,39 @@ def test_a_state_from_before_the_summary_and_a_replaced_feed_lose_no_block(cfg, 
     assert len(recorder.shown) == 2 and "198.51.100.2" in recorder.shown[1]
 
 
+@pytest.mark.parametrize("entry", [
+    {}, {"day": None}, {"day": 5, "offset": 0}, {"day": None, "offset": "0"},
+    {"day": None, "offset": True}, {"day": None, "offset": -1}, "x"])
+def test_a_malformed_summary_entry_is_journaled_and_loses_no_new_block(cfg, tmp_path, entry):
+    path = feed(cfg)
+    feed_line(path, "disk-low", "before the first run")
+    guard, recorder = sentinel(cfg, Clock(SUMMARY), tmp_path)
+    guard.relay()
+    guard._state[watchdog.BLOCKED_SUMMARY] = entry
+    _token_blocked(path, "198.51.100.1")
+    guard.check(SUMMARY)
+    (shown,) = [s for s in recorder.shown if "remote-auth-blocked" in s]
+    assert "198.51.100.1" in shown
+    assert [r for r in records(tmp_path / "watchdog.jsonl")
+            if r["record"] == watchdog.STATE_FAILED and r.get("read") == watchdog.BLOCKED_SUMMARY]
+
+
+def test_a_missing_feed_at_the_summary_time_is_nothing_to_sum_up(cfg, tmp_path):
+    path = feed(cfg)
+    feed_line(path, "disk-low", "before the first run")
+    guard, recorder = sentinel(cfg, Clock(SUMMARY), tmp_path)
+    guard.relay()
+    _token_blocked(path, "198.51.100.1")
+    guard.relay()
+    path.unlink()
+    for minute in range(2):
+        guard.check(SUMMARY + timedelta(minutes=minute))
+    assert not [s for s in recorder.shown if "remote-auth-blocked" in s]
+    journal = tmp_path / "watchdog.jsonl"
+    assert not journal.exists() or not [r for r in records(journal)
+                                        if r["record"] == watchdog.STATE_FAILED]
+
+
 def test_a_sign_in_beside_a_token_block_is_relayed_at_once(cfg, tmp_path):
     path = feed(cfg)
     feed_line(path, "disk-low", "before the first run")

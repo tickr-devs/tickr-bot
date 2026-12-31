@@ -624,12 +624,15 @@ class Sentinel:
             self._remember(RELAY_OFFSET, size)  # a first run relays nothing from before it
             self._remember(BLOCKED_SUMMARY, {"day": None, "offset": size})
             return
-        summed = self._state.get(BLOCKED_SUMMARY)
-        if not isinstance(summed, dict):  # a state file from before the summary
+        summed = self._summed()
+        if summed is None:  # a state file from before the summary, or a malformed entry
+            if BLOCKED_SUMMARY in self._state:
+                self.journal.write(STATE_FAILED, {"read": BLOCKED_SUMMARY})
+            summed = (None, offset)
             self._remember(BLOCKED_SUMMARY, {"day": None, "offset": offset})
         if size < offset:
             offset = 0  # the feed was replaced: read it from its start
-            self._remember(BLOCKED_SUMMARY, {**self._state[BLOCKED_SUMMARY], "offset": 0})
+            self._remember(BLOCKED_SUMMARY, {"day": summed[0], "offset": 0})
         if size == offset:
             return
         try:
@@ -660,24 +663,42 @@ class Sentinel:
             self.alert(AlertKind.REMOTE_AUTH_BLOCKED, f"{RELAYED} {blocked[0]}{more}")
         self._remember(RELAY_OFFSET, offset + complete)  # after its alerts, as in `alert_once`
 
+    def _summed(self) -> tuple[str | None, int] | None:
+        """The day last summed up and the feed's bytes summed up; None when the state has no
+        entry or a malformed one."""
+        entry = self._state.get(BLOCKED_SUMMARY)
+        if not isinstance(entry, dict):
+            return None
+        day, offset = entry.get("day"), entry.get("offset")
+        if not (day is None or isinstance(day, str)) or type(offset) is not int or offset < 0:
+            return None
+        return day, offset
+
     def blocked_summary(self, now: datetime) -> None:
         """The day's one alert of the addresses blocked after failed token checks since the last
         summary, at any check after its time; a day without any sends nothing. It reads what
         `relay` already passed, so a line is never both missed and unsaid. A feed that cannot be
         read is journaled and tried at the next check."""
-        summed, end = self._state.get(BLOCKED_SUMMARY), self._state.get(RELAY_OFFSET)
-        if not isinstance(summed, dict) or not isinstance(end, int):
-            return  # no feed yet
+        summed, end = self._summed(), self._state.get(RELAY_OFFSET)
+        if summed is None or type(end) is not int:
+            return  # no feed yet, or `relay` has not set this right (it does once it can read)
+        last_day, start = summed
         local = now.astimezone(NEW_YORK)
         day = local.date().isoformat()
         at = jobtimes.blocked_summary(self.config.runtime)
-        if (local.hour, local.minute) < (at.hour, at.minute) or summed["day"] == day:
+        if (local.hour, local.minute) < (at.hour, at.minute) or last_day == day:
+            return
+        if end <= start:  # nothing new, so nothing to read
+            self._remember(BLOCKED_SUMMARY, {"day": day, "offset": end})
             return
         path = feed_path(self.config.root, self.config.run.data_dir, self.config.alerts)
         try:
             with path.open("rb") as handle:
-                handle.seek(summed["offset"])
-                chunk = handle.read(max(end - summed["offset"], 0))
+                handle.seek(start)
+                chunk = handle.read(end - start)
+        except FileNotFoundError:  # no feed, nothing to sum up, as in `relay`
+            self._remember(BLOCKED_SUMMARY, {"day": day, "offset": start})
+            return
         except OSError as exc:
             self.journal.write(STATE_FAILED, {"feed": type(exc).__name__})
             return
