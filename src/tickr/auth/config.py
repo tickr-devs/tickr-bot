@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, get_type_hints
 from urllib.parse import urlsplit
 
+from tickr.auth.mailtext import MINUTE
+
 # The service's routes under `[server] path_prefix`, all POST (protocol constants; the server's
 # dispatch table must name exactly these).
 ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in",
@@ -20,7 +22,8 @@ ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/
           "/recovery/register/start", "/recovery/register/finish",
           "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
           "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
-          "/invite/again", "/member/remove", "/methods", "/bot/events")
+          "/invite/again", "/member/remove", "/password/reset/request", "/password/reset/code",
+          "/password/reset/finish", "/password/reset/sign-in", "/methods", "/bot/events")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
 CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on",
                       "recovery-codes", "broker-key", "device-places", "member-invite",
@@ -186,6 +189,7 @@ class EmailConfig:
     max_queued_mail: int
     claim_seconds: int
     max_sends: int
+    notice_seconds: int
     sender: str
     ses_region: str
     ses_connect_timeout_seconds: int
@@ -210,6 +214,14 @@ class RecoveryConfig:
 class InviteConfig:
     enabled: bool
     invite_seconds: int
+
+
+@dataclass(frozen=True)
+class ResetConfig:
+    enabled: bool
+    link_seconds: int
+    max_wrong_codes: int
+    password_seconds: int
 
 
 @dataclass(frozen=True)
@@ -257,6 +269,7 @@ class AuthConfig:
     email: EmailConfig
     recovery: RecoveryConfig
     invite: InviteConfig
+    reset: ResetConfig
     sync: SyncConfig
     bots: Mapping[str, BotConfig]  # each user's bot by its server's name
     root: Path  # the repo root: relative paths in [store] are under it
@@ -335,7 +348,8 @@ def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
                 "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig,
                 "revoke": RevokeConfig, "live": LiveConfig, "broker": BrokerConfig,
                 "places": PlacesConfig, "site": SiteConfig, "email": EmailConfig,
-                "recovery": RecoveryConfig, "invite": InviteConfig, "sync": SyncConfig}
+                "recovery": RecoveryConfig, "invite": InviteConfig,
+                "reset": ResetConfig, "sync": SyncConfig}
     extra = sorted(set(raw) - set(sections) - {"bots"})
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -491,6 +505,10 @@ def _check(cfg: AuthConfig) -> None:
     if cfg.email.resend_seconds > cfg.email.request_window_seconds:
         # The wait is read from the request log, which is kept for one window.
         raise ConfigError("[email] resend_seconds: at most request_window_seconds")
+    for where, seconds in (("[email] notice_seconds", cfg.email.notice_seconds),
+                           ("[reset] link_seconds", cfg.reset.link_seconds)):
+        if seconds < MINUTE:  # no mail can be written for less (mailtext)
+            raise ConfigError(f"{where}: at least {MINUTE}")
     if cfg.email.ses_connect_timeout_seconds + cfg.email.ses_read_timeout_seconds \
             >= cfg.email.claim_seconds:
         # One attempt must end inside its claim, or a second sender could take the same mail.
@@ -526,6 +544,10 @@ def _check(cfg: AuthConfig) -> None:
                                    and cfg.totp.enabled and cfg.grant.web_enabled):
         # An invited account gets no grant until it has all three factors, set up on the site.
         raise ConfigError("[invite] enabled: needs [passkey], [password] and [totp] enabled and "
+                          "[grant] web_enabled")
+    if cfg.reset.enabled and not (cfg.email.enabled and cfg.password.enabled
+                                  and cfg.totp.enabled and cfg.grant.web_enabled):
+        raise ConfigError("[reset] enabled: needs [email], [password] and [totp] enabled and "
                           "[grant] web_enabled")
     if not cfg.sync.socket_dir.startswith("/") or cfg.sync.socket_dir.endswith("/"):
         raise ConfigError("[sync] socket_dir: an absolute folder, no trailing /")

@@ -34,7 +34,8 @@ site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/
                "/recovery/register/start", "/recovery/register/finish",
                "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
                "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
-               "/invite/again", "/member/remove", "/methods"]
+               "/invite/again", "/member/remove", "/password/reset/request", "/password/reset/code",
+               "/password/reset/finish", "/password/reset/sign-in", "/methods"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
 site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes",
                  "broker-key", "device-places", "member-invite", "member-invite-again", "member-remove"]
@@ -254,6 +255,8 @@ max_queued_mail = 64
 claim_seconds = 60
 # Attempts to hand one mail to the provider, the first included; after that it is dropped; read by mail.
 max_sends = 3
+# Seconds a security notice (a password that changed) stays worth sending while the sender is broken; then it is dropped; at least 60; read by reset.
+notice_seconds = 86400
 # The From address of every mail; the SES principal may send from this exact address only; read by sesmail.
 sender = "signin@tickr.bot"
 # AWS region of the SES API the mail goes through (its endpoint is email.<region>.amazonaws.com); read by sesmail.
@@ -294,6 +297,17 @@ codes_key_variable = "TICKR_AUTH_RECOVERY_CODE_KEY"
 enabled = false
 # Seconds an invite's link stays usable for the account's first passkey (one day); read by invite.
 invite_seconds = 86400
+
+[reset]
+# Whether a forgotten password can be replaced from the site with an emailed link and an authenticator code (POST <prefix>/password/reset/*);
+# needs [email], [password] and [totp] enabled and [grant] web_enabled; false = all answer 404; read by the server.
+enabled = false
+# Seconds a reset link stays usable (one hour; its mail says how long); at least 60; read by reset.
+link_seconds = 3600
+# Wrong authenticator codes before a reset link is void; the account's own budget ([limits] failures_per_account) counts them too; read by reset.
+max_wrong_codes = 5
+# Seconds the step after a right code stays usable: choosing the new password (15 minutes); read by reset.
+password_seconds = 900
 
 [sync]
 # Whether the authority snapshot is served to the trading API on a Unix socket (syncsocket.py); false = no socket is made;
