@@ -29,9 +29,9 @@ password and TOTP are off.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{purpose}` (a proof for one change) | `200 {challenge, rp_id, timeout_ms, user_verification}` |
-| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup, while `[invite] enabled`, `200 {setup, missing, email, expires_in}` |
+| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email, bot}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup, while `[invite] enabled`, `200 {setup, missing, email, expires_in}` |
 | `/auth/v1/password/sign-in` | `{email, password, client}` | `200 {pending, second_step: "totp", expires_in}` |
-| `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
+| `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email, bot}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
 | `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
 | `/auth/v1/totp/enroll` | `{proof}` | `200 {enrollment, secret, uri, expires_in}` |
 | `/auth/v1/totp/enroll/confirm` | `{enrollment, code}` | `200 {status: "ok"}` |
@@ -115,12 +115,20 @@ only and under the same checks, a token of its own type (`typ` `tickr-places-pro
 `[places] proof_lifetime_seconds`). The bot's `signin.check_places_proof` accepts only it; the
 grant and Live checks refuse it.
 
+Which bot: each user's bot has a server and an address of its own, and `config/auth.toml` `[bots]`
+names every bot's origin and its accounts. A sign-in answers the account's bot as `bot` (its origin),
+and everything signed for a bot (the grants, the Live and places proofs, the broker grants) carries an
+audience that begins with that origin, so no other user's bot accepts it, even one that lists the same
+account. An account in no table has no bot: while `[site] enabled`, the site gets `bot: null` and only the
+site grant. An app, and the site while `[site]` is off, get `403 {error: "no_bot"}`, as do the Live, places
+and broker routes; it counts against no failure budget.
+
 Site grant (off while `[site] enabled` is false; the answer then carries only the web grant):
 every sign-in that ends in a grant for a `[grant] web_clients` client (passkey, or password and
 TOTP) also carries `site_grant`, so one sign-in opens both the bot's web session and the tickr.bot
 web app's own session. It is a token of its own type (`typ` `tickr-site-grant+jwt`, `token_use`
 `site-session`, no `scope`) with `aud` `[site] grant_audience`, `sub`, the account's `email`,
-`client_id`, `sv`, its own `jti` and a lifetime of `[site] grant_lifetime_seconds`, answered as
+`bot` (its bot's origin, null without one: where the web app's pages may connect), `client_id`, `sv`, its own `jti` and a lifetime of `[site] grant_lifetime_seconds`, answered as
 `site_expires_in`. The web app
 checks it with the pinned grant key and opens its session for the account with that email; the
 bot accepts it at no route (`signin.check`, the Live and places checks and the credentials worker's
@@ -227,11 +235,13 @@ locked past its timeout) answers 503 `busy`; only its type name reaches stderr.
 
 ## Members and setup
 
-An account has a role. `owner` and `admin` are accounts of the trading API; a `member` is an
-invited person who signs in here and to the site and has no access to the trading API: the
-snapshot says `eligible: false`, the bot does not list the account, so it answers a member's grant
-with 401, and no revoke event of a member is queued (the bot would refuse it, and an
-undelivered event holds back every grant of its account). Only the owner confirms Live, a broker
+An account has a role. `owner` and `admin` are accounts of the trading API on this server; a
+`member` is an invited person who signs in here and to the site and has no access to that trading
+API: the snapshot says `eligible: false`, and no revoke event of a member is queued (the bot would
+refuse it, and an undelivered event holds back every grant of its account). An invite puts nobody
+in `[bots]`, so a member has no bot and gets no grant for one until the config names the account;
+from then on it gets the grants of its own bot like any other account, still without revoke
+events. Only the owner confirms Live, a broker
 key or a places showing. A member's email is the invited one; the store refuses to change it.
 
 An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
@@ -279,7 +289,8 @@ in setup, raises the security version and answers a new token, which replaces an
 account keeps its id, email and user handle. It also brings a removed member back.
 `member/remove` disables the account and raises its version: no sign-in, setup or invite of it
 works from then on. An address that is no member's, the owner's included, answers 404
-`no_such_member` and changes nothing. Neither ends a session the site already opened: the web
+`no_such_member` and changes nothing. A member `[bots]` gives a bot is not removed (409 `has_bot`):
+its positions and broker key would be left with nobody able to sign in to them. Neither ends a session the site already opened: the web
 app ends it when it makes the call.
 
 The three answers carry a `receipt` for the web app, which does its own part of the change (its
@@ -305,8 +316,8 @@ change. While an account is in setup, `setup/password` and any confirmed TOTP en
 version as it is, since there is no session to end; `password/set` and the rest raise it, which
 ends a setup token too. The end of the setup ends the account's open ceremonies without a new
 version. Every grant carries the version in claim `sv`, and the bot refuses a session below the
-account's floor (docs/api.md, "Revocation floors"). An account the trading API does not list (a
-member) gets the new version but no event.
+account's floor (docs/api.md, "Revocation floors"). A member, whether `[bots]`
+names it or not, gets the new version but no event.
 
 The sender (`[revoke]`, `src/tickr/auth/revoker.py`) posts each undelivered event to the trading
 API's loopback `POST /internal/revoke` with the bearer token in `[revoke] token_variable`, and

@@ -6,7 +6,8 @@ from __future__ import annotations
 import ipaddress
 import re
 import tomllib
-from dataclasses import dataclass, fields
+from collections.abc import Mapping
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, get_type_hints
 from urllib.parse import urlsplit
@@ -125,6 +126,12 @@ class GrantConfig:
         """The grant audience of `client`: the site's grants are redeemed only at the bot's
         web session route, the apps' only at POST /session."""
         return self.web_audience if client in self.web_clients else self.audience
+
+
+@dataclass(frozen=True)
+class BotConfig:
+    origin: str
+    accounts: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -260,7 +267,29 @@ class AuthConfig:
     invite: InviteConfig
     reset: ResetConfig
     sync: SyncConfig
+    bots: Mapping[str, BotConfig]  # each user's bot by its server's name
     root: Path  # the repo root: relative paths in [store] are under it
+
+    def for_account(self, account_id: str) -> tuple[AuthConfig, str] | None:
+        """The settings `at` the account's own bot, and that bot's origin; None when the account
+        has no bot."""
+        origin = next((b.origin for b in self.bots.values() if account_id in b.accounts), None)
+        return None if origin is None else (self.at(origin), origin)
+
+    def at(self, origin: str) -> AuthConfig:
+        """These settings with every audience a bot checks at the bot of `origin`. The audiences
+        in the file are those of the bot at [grant] audience; another bot's differ only in the
+        origin they begin with, so nothing signed for one bot is accepted by another."""
+        def own(audience: str) -> str:
+            return origin + audience.removeprefix(self.grant.audience)
+
+        return replace(
+            self,
+            grant=replace(self.grant, audience=origin, web_audience=own(self.grant.web_audience)),
+            live=replace(self.live, proof_audience=own(self.live.proof_audience)),
+            broker=replace(self.broker, grant_audience=own(self.broker.grant_audience)),
+            places=replace(self.places, proof_audience=own(self.places.proof_audience)),
+        )
 
     @property
     def data_dir(self) -> Path:
@@ -282,6 +311,8 @@ SUN_PATH_MAX = 107  # bytes of a Unix socket path (sockaddr_un.sun_path, 108 wit
 DEPLOYMENT = re.compile(r"[0-9a-f]{32}")  # a deployment id: 16 random bytes as hex (fullmatch)
 NO_DEPLOYMENT = "none"  # [sync] deployment while no deployment id is installed
 RECIPIENT = re.compile(r"[a-z]{1,32}")  # a recipient name (fullmatch)
+ORIGIN = re.compile(r"https://[a-z0-9.-]+")  # a bot's public address (fullmatch)
+SERVER = re.compile(r"[a-z][a-z0-9-]*")  # a server's name, as in config/servers (fullmatch)
 REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]")  # an AWS region name, e.g. us-east-1 (fullmatch)
 
 
@@ -302,10 +333,15 @@ def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
                 "places": PlacesConfig, "site": SiteConfig, "email": EmailConfig,
                 "recovery": RecoveryConfig, "invite": InviteConfig,
                 "reset": ResetConfig, "sync": SyncConfig}
-    extra = sorted(set(raw) - set(sections))
+    extra = sorted(set(raw) - set(sections) - {"bots"})
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
     built = {name: _section(name, raw.get(name), cls) for name, cls in sections.items()}
+    bots = raw.get("bots")
+    if not isinstance(bots, dict) or not bots:
+        raise ConfigError("missing section [bots]")
+    built["bots"] = {name: _section(f"bots.{name}", table, BotConfig)
+                     for name, table in bots.items()}
     cfg = AuthConfig(root=root, **built)
     _check(cfg)
     return cfg
@@ -344,6 +380,28 @@ def _typed(where: str, value: Any, target: Any) -> Any:
             or not all(isinstance(v, str) and v for v in value):
         raise ConfigError(f"{where}: expected a non-empty list of strings")
     return tuple(value)
+
+
+def _check_bots(cfg: AuthConfig) -> None:
+    for name, bot in cfg.bots.items():
+        if not SERVER.fullmatch(name):
+            raise ConfigError("[bots]: a server's name is lowercase letters, digits and dashes")
+        if not ORIGIN.fullmatch(bot.origin):
+            raise ConfigError(f"[bots.{name}] origin: an https origin, no port and no path")
+    origins = [bot.origin for bot in cfg.bots.values()]
+    if len(set(origins)) != len(origins):
+        raise ConfigError("[bots]: two bots have one origin")
+    accounts = [account for bot in cfg.bots.values() for account in bot.accounts]
+    if len(set(accounts)) != len(accounts):
+        raise ConfigError("[bots]: an account is listed twice")
+    if cfg.grant.audience not in origins:
+        raise ConfigError("[grant] audience: must be the origin of one of [bots]")
+    for where, audience in (("[grant] web_audience", cfg.grant.web_audience),
+                            ("[live] proof_audience", cfg.live.proof_audience),
+                            ("[broker] grant_audience", cfg.broker.grant_audience),
+                            ("[places] proof_audience", cfg.places.proof_audience)):
+        if not audience.startswith(cfg.grant.audience + "/"):
+            raise ConfigError(f"{where}: must be a path under [grant] audience")
 
 
 def _check(cfg: AuthConfig) -> None:
@@ -397,6 +455,7 @@ def _check(cfg: AuthConfig) -> None:
                           "needs web_enabled")
     if cfg.site.grant_lifetime_seconds > cfg.grant.lifetime_seconds:
         raise ConfigError("[site] grant_lifetime_seconds: at most [grant] lifetime_seconds")
+    _check_bots(cfg)
     if cfg.passkey.origin != f"https://{cfg.passkey.rp_id}":
         raise ConfigError("[passkey] origin: must be https://<rp_id>")
     if cfg.password.min_length > cfg.password.max_length:
