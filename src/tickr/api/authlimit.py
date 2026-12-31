@@ -41,7 +41,15 @@ LIST_SEPARATOR = ","  # X-Forwarded-For entries (RFC 7239 section 7.4, protocol 
 MIN_RETRY_AFTER_SECONDS = 1  # Retry-After is a whole number of seconds, at least one
 # How the alert of a full table starts (api/server.py); the watchdog's relay never groups it.
 TABLE_FULL = "every new address refused on the remote port"
+TOKEN_ROUTE_KIND = "token"  # the budget names in the block log line and the alert
+PAIR_ROUTE_KIND = "pair"
 BAD_FORWARDED_FOR = "X-Forwarded-For from the proxy does not end in an IP address"
+
+
+def failed_checks(kind: str) -> str:
+    """How the alert of a blocked address ends (api/server.py): the budget it used up. The
+    watchdog tells by it the token budget's blocks, which it sums up once a day."""
+    return f"failed {kind} checks"
 
 
 class BadForwardedFor(ValueError):

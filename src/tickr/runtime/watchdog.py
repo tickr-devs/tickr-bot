@@ -76,10 +76,11 @@ continuously: its timer starts it at `watchdog_start_local`):
   copy the watchdog's own alert adds to the feed is never relayed.
   A line that names the sign-in it is about (`device`: the family of one that just signed in)
   is pushed to every app but the tokens that sign-in registered, which needs no notification
-  of what it did itself; a later sign-in under the same name is still pushed to. Blocked
-  addresses found in one check go out as one alert that counts them, so a scan from many
-  addresses sends at most one message per check; a full table ("every new address refused") is
-  its own alert.
+  of what it did itself; a later sign-in under the same name is still pushed to. Addresses
+  blocked after failed token checks (internet scanners) wait for one summary a day, at
+  `[runtime] blocked_addresses_summary_local` (New York time), read from the feed's lines since
+  the last one. Those blocked after failed pairing or sign-in codes go out at once, one alert per
+  check that counts them; a full table ("every new address refused") is its own alert, at once.
 Every broker check, every "bot down" finding and every alert is one JSON line on stdout (the
 job log) and in `<data_dir>/<watchdog_journal_file>`.
 """
@@ -88,6 +89,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -388,12 +390,20 @@ class Journal:
 
 
 RELAY_OFFSET = "relay_offset"  # state-file key: bytes of the alerts feed already relayed
+# State-file key: {"day": the New York day last summed up, "offset": bytes of the feed summed up}.
+BLOCKED_SUMMARY = "blocked_summary"
 RELAYED = "RELAYED from the API:"  # marks the watchdog's copy, so it is never relayed again
 
 
 # The API's alerts the watchdog relays from the feed (the API holds no Telegram credential).
 RELAYED_KINDS = (AlertKind.DEVICE_SESSION, AlertKind.AUTH_AUTHORITY, AlertKind.REMOTE_AUTH_BLOCKED,
                  AlertKind.RISK_COMMAND_USED, AlertKind.API_CREDENTIALS_UNEXPECTED)
+
+
+# A block's text as the API writes it (server.py, `auth_blocked`), for the token budget only.
+BLOCKED_ADDRESS = re.compile(
+    rf"address (\S+) refused .* {authlimit.failed_checks(authlimit.TOKEN_ROUTE_KIND)}"
+    r"(?: \(at .*\))?$")
 
 
 def _relayed_text(raw: bytes, kind: AlertKind = AlertKind.DEVICE_SESSION,
@@ -416,6 +426,15 @@ def _relayed_text(raw: bytes, kind: AlertKind = AlertKind.DEVICE_SESSION,
     # The API's time keeps two same-text sign-ins apart (the alerter drops a repeat of a text).
     return (f"{text} (at {at})" if isinstance(at, str) else text,
             device if isinstance(device, str) else None)
+
+
+def _token_block(raw: bytes) -> str | None:
+    """The text of a feed line saying an address used up the token budget; None for any other
+    line, so a wording this does not know is relayed at once instead of waiting."""
+    relayed = _relayed_text(raw, AlertKind.REMOTE_AUTH_BLOCKED)
+    if relayed is None or BLOCKED_ADDRESS.match(relayed[0]) is None:
+        return None
+    return relayed[0]
 
 
 def mark_running(path: Path, now: datetime, journal: Journal, sentinel: Sentinel) -> None:
@@ -556,6 +575,7 @@ class Sentinel:
         self.disk(now)
         self.operator_hold(now)
         self.relay()
+        self.blocked_summary(now)
         self.broker_key(now)
         if environment_moved(self.config):
             raise Moved(ENVIRONMENT_MOVED)
@@ -586,9 +606,10 @@ class Sentinel:
 
     def relay(self) -> None:
         """Alert again, under its own kind, each line of a `RELAYED_KINDS` kind the API added to
-        the alerts feed since the last check. The lines of single blocked addresses go out as one
-        alert, the first one's text and a count of the rest (the feed and api.log hold them
-        all); a full table's line is always its own. A feed that cannot be read is journaled
+        the alerts feed since the last check. Addresses blocked by the token budget wait for
+        `blocked_summary`. The lines of other single blocked addresses go out as one alert, the
+        first one's text and a count of the rest (the feed and api.log hold them all); a full
+        table's line is always its own. A feed that cannot be read is journaled
         and tried at the next check."""
         path = feed_path(self.config.root, self.config.run.data_dir, self.config.alerts)
         try:
@@ -601,9 +622,17 @@ class Sentinel:
         offset = self._state.get(RELAY_OFFSET)
         if not isinstance(offset, int) or isinstance(offset, bool):
             self._remember(RELAY_OFFSET, size)  # a first run relays nothing from before it
+            self._remember(BLOCKED_SUMMARY, {"day": None, "offset": size})
             return
+        summed = self._summed()
+        if summed is None:  # a state file from before the summary, or a malformed entry
+            if BLOCKED_SUMMARY in self._state:
+                self.journal.write(STATE_FAILED, {"read": BLOCKED_SUMMARY})
+            summed = (None, offset)
+            self._remember(BLOCKED_SUMMARY, {"day": None, "offset": offset})
         if size < offset:
             offset = 0  # the feed was replaced: read it from its start
+            self._remember(BLOCKED_SUMMARY, {"day": summed[0], "offset": 0})
         if size == offset:
             return
         try:
@@ -616,6 +645,8 @@ class Sentinel:
         complete = chunk.rfind(b"\n") + 1  # a line still being written waits for the next check
         blocked: list[str] = []
         for raw in chunk[:complete].splitlines():
+            if _token_block(raw) is not None:
+                continue
             for kind in RELAYED_KINDS:
                 relayed = _relayed_text(raw, kind)
                 if relayed is None:
@@ -631,6 +662,54 @@ class Sentinel:
             more = f"; {len(blocked) - 1} more since the last check" if len(blocked) > 1 else ""
             self.alert(AlertKind.REMOTE_AUTH_BLOCKED, f"{RELAYED} {blocked[0]}{more}")
         self._remember(RELAY_OFFSET, offset + complete)  # after its alerts, as in `alert_once`
+
+    def _summed(self) -> tuple[str | None, int] | None:
+        """The day last summed up and the feed's bytes summed up; None when the state has no
+        entry or a malformed one."""
+        entry = self._state.get(BLOCKED_SUMMARY)
+        if not isinstance(entry, dict):
+            return None
+        day, offset = entry.get("day"), entry.get("offset")
+        if not (day is None or isinstance(day, str)) or type(offset) is not int or offset < 0:
+            return None
+        return day, offset
+
+    def blocked_summary(self, now: datetime) -> None:
+        """The day's one alert of the addresses blocked after failed token checks since the last
+        summary, at any check after its time; a day without any sends nothing. It reads what
+        `relay` already passed, so a line is never both missed and unsaid. A feed that cannot be
+        read is journaled and tried at the next check."""
+        summed, end = self._summed(), self._state.get(RELAY_OFFSET)
+        if summed is None or type(end) is not int:
+            return  # no feed yet, or `relay` has not set this right (it does once it can read)
+        last_day, start = summed
+        local = now.astimezone(NEW_YORK)
+        day = local.date().isoformat()
+        at = jobtimes.blocked_summary(self.config.runtime)
+        if (local.hour, local.minute) < (at.hour, at.minute) or last_day == day:
+            return
+        if end <= start:  # nothing new, so nothing to read
+            self._remember(BLOCKED_SUMMARY, {"day": day, "offset": end})
+            return
+        path = feed_path(self.config.root, self.config.run.data_dir, self.config.alerts)
+        try:
+            with path.open("rb") as handle:
+                handle.seek(start)
+                chunk = handle.read(end - start)
+        except FileNotFoundError:  # no feed, nothing to sum up, as in `relay`
+            self._remember(BLOCKED_SUMMARY, {"day": day, "offset": start})
+            return
+        except OSError as exc:
+            self.journal.write(STATE_FAILED, {"feed": type(exc).__name__})
+            return
+        blocks = [text for raw in chunk.splitlines() if (text := _token_block(raw)) is not None]
+        if blocks:
+            addresses = {match[1] for text in blocks if (match := BLOCKED_ADDRESS.match(text))}
+            self.alert(AlertKind.REMOTE_AUTH_BLOCKED,
+                       f"{RELAYED} once-a-day summary: blocks after failed token checks "
+                       f"{len(blocks)}, addresses {len(addresses)}. First: {blocks[0]}. Nothing to "
+                       "do: each was refused. All are in data/alerts.jsonl")
+        self._remember(BLOCKED_SUMMARY, {"day": day, "offset": end})  # after it, as `alert_once`
 
     # --- the bot ---------------------------------------------------------------------------
 
