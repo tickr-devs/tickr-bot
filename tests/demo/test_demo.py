@@ -27,6 +27,7 @@ from tickr.api import contract as api
 from tickr.api.server import make_server, settings_from_config
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.data.base import BarSpan, ScreenerKind
+from tickr.data.history import HistoryReader, HistorySettings
 from tickr.demo import run as demo
 from tickr.demo.scenario import (
     STOP_UNVERIFIED,
@@ -50,6 +51,7 @@ from tickr.demo.world import (
     daily_history,
     day_bars,
     ny,
+    session_minutes,
     textured,
     weekdays_before,
 )
@@ -181,25 +183,44 @@ def _wall_bars(world, symbols):
                 for b in world.history.get(s, []) + world.today[s]] for s in symbols}
 
 
+def _split(bars: list, lengths: list[int]) -> list[list]:
+    """`bars` cut into days of `lengths` bars; every bar is in one of them."""
+    ends = [sum(lengths[:k + 1]) for k in range(len(lengths))]
+    assert ends[-1] == len(bars)
+    return [bars[end - n:end] for end, n in zip(ends, lengths, strict=True)]
+
+
 def test_demo_day_bars_do_not_depend_on_the_date():
     """The texture is seeded without the calendar date: a build replays the same bars whatever
     day it runs on (summer or winter time), so whether the demo day is flat at `clock` cannot
-    change from one date to the next."""
+    change from one date to the next. A half day among the history sessions (2026-11-27) has the
+    bars of a full one up to its early close."""
     calendar = SessionCalendar.load(ROOT / "config" / "calendar")
     scenario = load(ROOT / "config" / "demo.toml")
-    history = config.load(ROOT / "config" / "bot.toml").market_data.history_sessions
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    history = cfg.market_data.history_sessions
     symbols = [p.symbol for p in scenario.today]
     seen = []
     for today in (date(2026, 7, 15), date(2026, 11, 30), date(2026, 12, 1)):
-        days = demo.sessions(calendar, today, 1 + history)
-        session = demo.Session(ROOT / "config" / "bot.toml", scenario, calendar, days[-1],
-                               days[:-1])
-        seen.append(_wall_bars(session.world(scenario.today), symbols))
-    assert seen[0] == seen[1] == seen[2]
+        day = demo.sessions(calendar, today, 1)[0]
+        session = demo.Session(ROOT / "config" / "bot.toml", scenario, calendar, day,
+                               demo.history_days(calendar, day, cfg))
+        lengths = [session_minutes(calendar.day(d)) for d in (*session.history_days, day)]
+        bars = _wall_bars(session.world(scenario.today), symbols)
+        seen.append({s: _split(bars[s], lengths) for s in symbols})
+    full = seen[0]
+    assert {len(d) for d in full[symbols[0]]} == {390}
+    short = 0
+    for other in seen[1:]:
+        for s in symbols:
+            assert other[s][-1] == full[s][-1]
+            for ours, theirs in zip(other[s], full[s], strict=True):
+                assert ours == theirs[:len(ours)]
+                short += len(ours) < len(theirs)
+    assert short == 2 * len(symbols)  # 2026-11-27, before both later dates
     # Each history day still gets its own texture.
-    first = seen[0][symbols[0]]
-    per_day = len(first) // (history + 1)
-    assert history > 1 and first[:per_day] != first[per_day:2 * per_day]
+    first = full[symbols[0]]
+    assert history > 1 and first[0] != first[1]
 
 
 def test_sessions_skip_weekends():
@@ -215,14 +236,35 @@ def test_sessions_skip_half_days():
         date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 30)]
 
 
+@pytest.mark.parametrize("today", [
+    date(2026, 11, 30), date(2026, 12, 28), date(2026, 12, 31), date(2027, 1, 4)])
+def test_the_bot_gets_its_whole_bar_history_after_a_half_day(today):
+    """The days with bars in the simulated exchange are the ones the bot's history reader asks
+    for: after a half day (2026-11-27, 2026-12-24) it is one of them, with its short session."""
+    calendar = SessionCalendar.load(ROOT / "config" / "calendar")
+    scenario = load(ROOT / "config" / "demo.toml")
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    count = cfg.market_data.history_sessions
+    session = demo.Session(ROOT / "config" / "bot.toml", scenario, calendar, today,
+                           demo.history_days(calendar, today, cfg))
+    world = session.world(scenario.today[:1])
+    symbol = scenario.today[0].symbol
+    read = HistoryReader(world.feed, calendar, HistorySettings.from_config(cfg),
+                         None).prior_sessions([symbol], today, count)
+    assert not read.refused and read.error is None
+    days = [calendar.day(d) for d in read.found[symbol].sessions]
+    assert any(d.half_day for d in days)
+    assert [len(read.found[symbol].bars_of(d.ny_date)) for d in days] == [
+        session_minutes(d) for d in days]
+
+
 def test_every_date_of_the_calendar_gives_sessions_the_scenario_fits():
     """Every date the calendar files cover (after enough sessions to look back on) picks a demo
     day and past sessions whose legs, `clock` and `live_until` lie inside their sessions: the
     demo builds on any date, half days and holidays included."""
     calendar = SessionCalendar.load(ROOT / "config" / "calendar")
     scenario = load(ROOT / "config" / "demo.toml")
-    history = config.load(ROOT / "config" / "bot.toml").market_data.history_sessions
-    days_per_build = len(scenario.past) + 1 + history
+    days_per_build = len(scenario.past) + 1
     first = date(2026, 2, 1)  # enough 2026 sessions before it; the calendar starts in 2026
     last = date(2027, 12, 31)  # the last date the calendar files cover
     checked: set[tuple[date, int]] = set()
@@ -230,7 +272,7 @@ def test_every_date_of_the_calendar_gives_sessions_the_scenario_fits():
     while day <= last:
         days = demo.sessions(calendar, day, days_per_build)
         for n, plans in enumerate((*scenario.past, scenario.today)):
-            session = days[history + n]
+            session = days[n]
             if (session, n) in checked:
                 continue
             checked.add((session, n))
