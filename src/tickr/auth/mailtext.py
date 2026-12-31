@@ -122,17 +122,16 @@ KINDS = {
             "On $opens, anyone with this email can set up a new passkey and sign every device "
             "out. If that’s you, do nothing.",
             "It wasn’t me: cancel",
-            "You can also cancel in any signed-in tickr.bot app or on the site, with Face ID, "
-            "Touch ID or your passkey. Signing in with your passkey cancels it too.",
+            "Signing in cancels it too, with your passkey or with your password and the code from "
+            "your authenticator app.",
             "You get this because recovery was started for $email."),
         SPANISH: _Text(
             "Empezó la recuperación de tu cuenta",
             "El $opens, cualquiera que tenga este correo podrá crear una llave de acceso nueva y "
             "cerrar la sesión en todos los dispositivos. Si eres tú, no hagas nada.",
             "No fui yo: cancelar",
-            "También puedes cancelar en cualquier app de tickr.bot con la sesión iniciada o en "
-            "el sitio, con Face ID, Touch ID o tu llave de acceso. Iniciar sesión con tu llave "
-            "de acceso también la cancela.",
+            "Iniciar sesión también la cancela, con tu llave de acceso o con tu contraseña y el "
+            "código de tu app de autenticación.",
             "Recibes esto porque se inició la recuperación de $email.")}),
     RECOVERY_READY: _Kind("key", "/account/recover/setup#$token", {
         ENGLISH: _Text(

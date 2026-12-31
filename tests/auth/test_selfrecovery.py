@@ -11,10 +11,10 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 from authenticator import OWNER
-from test_accountsetup import _password, _totp
+from test_accountsetup import _joined, _password, _totp
 from test_factors import GOOD, _acknowledged, _code, _enrolled, _proof
 from test_factors import factors as factors  # noqa: F401 - the fixture
-from test_invite import _device, _invited
+from test_invite import EMAIL, _device, _invited
 from test_mail import ADDRESS, OUTBOX_BOX, OWNER_EMAIL, Mailer
 from test_site_routes import SITE, _call
 
@@ -58,9 +58,9 @@ def _ask(f, mails, now, email=OWNER_EMAIL):
     selfrecovery.request(f, mails, email, "en", ADDRESS, now=now)
 
 
-def _started(f, mails, now):
+def _started(f, mails, now, email=OWNER_EMAIL):
     """(the start link's token, the cancel link's token) of a recovery started now."""
-    _ask(f, mails, now)
+    _ask(f, mails, now, email)
     (text,) = _sent(mails, now)
     link = _token(text, "recover")
     selfrecovery.start(f, mails, link, FROM, now=now)
@@ -174,6 +174,21 @@ def test_any_old_factor_ends_the_recovery(ready, on, use):
     assert _open_rows(store) == 0 and _sent(mails, _over(on, now)) == []
     assert _refused(lambda: selfrecovery.status(f, link, now=now)) \
         == selfrecovery.RECOVERY_REFUSED
+
+
+def test_finishing_a_setup_ends_the_recovery_started_during_it(ready, on):
+    f, mails, store, device, _, now = ready
+    on = replace(on, invite=replace(on.invite, enabled=True))
+    f = replace(f, cfg=on)
+    account, _, opened = _joined((f, store, device), on, now)
+    _password(f, opened, now)
+    link, _ = _started(f, mails, now, EMAIL)
+    assert selfrecovery.status(f, link, now=now)["state"] == "waiting"
+    _totp(f, on, opened, now)
+    assert _open_rows(store) == 0 and _sent(mails, _over(on, now)) == []
+    lines = [tuple(line) for line in store.read().db.execute(
+        "SELECT event, account_id, cause FROM journal")]
+    assert ("recovery_ended", account, "the setup was finished") in lines
 
 
 def test_a_password_without_its_code_ends_nothing(ready, on):

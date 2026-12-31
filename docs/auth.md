@@ -574,8 +574,8 @@ cancel link goes out at once, and the mail with the setup link is queued for the
 
 Until the setup the account is unchanged: its sign-ins and factors work. The recovery ends, its
 unsent mail with it, when somebody cancels it (either link; no sign-in is asked for, since
-stopping is always safe), at any accepted passkey or authenticator code of the account, and at
-any security change. An unknown, used, ended or expired token is 401 `recovery_refused`, and so
+stopping is always safe), at any accepted passkey or authenticator code of the account, at
+any security change, and at the end of a setup it was started during. An unknown, used, ended or expired token is 401 `recovery_refused`, and so
 is the setup link before the wait is over.
 
 `recovery/setup/start` and `finish` create the new passkey under the account's own user handle.
