@@ -46,12 +46,14 @@ from tickr.auth import (
     config,
     flows,
     grant,
+    mail,
     passkey,
     password,
     recovery,
     revoker,
     secretbox,
     server,
+    sesmail,
     syncsocket,
 )
 from tickr.auth.store import BOT_ROLES, Account, Store, StoreError
@@ -129,6 +131,12 @@ def main(argv: list[str] | None = None) -> int:
                                               revoker.token_from_environment(cfg.revoke),
                                               cfg.posted_accounts, cfg.bot_accounts)
             service.revoker.start()
+        if cfg.email.enabled:
+            service.mails = mail.Mails(cfg, store, secretbox.from_environment(
+                cfg.secrets.data_key_variable))
+            mailer = sesmail.SesMailer(cfg.email, sesmail.make_client(
+                cfg.email, *sesmail.credentials(cfg.email)))
+            sesmail.Worker(cfg.email, service.mails, mailer).start()
         if cfg.sync.enabled:
             syncsocket.SnapshotServer(cfg.sync, store).start()
         if cfg.sync.enrollment_enabled:

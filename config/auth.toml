@@ -30,7 +30,7 @@ cors_max_age_seconds = 600
 # Read by the server.
 site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in", "/password/set",
                "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish",
-               "/live/proof", "/broker/grant", "/places/proof", "/email/request", "/email/sign-in",
+               "/live/proof", "/broker/grant", "/places/proof",
                "/recovery/register/start", "/recovery/register/finish",
                "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
                "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
@@ -67,7 +67,7 @@ max_waiting_challenges = 4096
 max_waiting_per_address = 3
 
 [secrets]
-# Environment variable holding the data keys that encrypt TOTP secrets in the store with AES-256-GCM: comma-separated
+# Environment variable holding the data keys that encrypt TOTP secrets and queued mail in the store with AES-256-GCM: comma-separated
 # "<version>:<base64 of 32 random bytes>", newest last; new values are sealed with the newest, older ones still open, so a key
 # rotates by appending a version and re-sealing (`reseal`); never read elsewhere or printed; read by secretbox at start.
 data_key_variable = "TICKR_AUTH_DATA_KEY"
@@ -232,36 +232,29 @@ grant_audience = "https://tickr.bot/site"
 grant_lifetime_seconds = 60
 
 [email]
-# Whether the emailed sign-in code answers (POST <prefix>/email/request and /email/sign-in); the code is only a first step and a
-# TOTP code finishes the sign-in, so it also needs [totp] enabled; false = 404. Refused at load until mail activation (egress and IAM principal) lands; read by the server.
+# Whether this service sends mail (link mails and security notices: the outbox, its worker and SES). Refused at load until
+# mail activation (egress and IAM principal) lands; read by the service at start.
 enabled = false
-# Digits of one emailed code, 6 to 9 (NIST SP 800-63B-4 asks for at least 6); read by emailcode.
-code_digits = 6
-# Seconds an emailed code stays redeemable from its request; at most request_window_seconds; read by emailcode.
-code_seconds = 600
-# Wrong codes before an emailed code is void (its own budget, apart from request and delivery budgets); read by emailcode.
-max_wrong_codes = 5
-# Sliding window of the four request budgets below, seconds (one hour); read by emailcode.
+# Sliding window of the four request budgets below, seconds (one hour); read by mail.
 request_window_seconds = 3600
-# Codes one account may be sent inside request_window_seconds; past it a request answers as usual and sends nothing; read by emailcode.
+# Seconds between two requests of one kind of mail for one typed address (case ignored), known or not; an earlier one is refused
+# (429 with Retry-After); at most request_window_seconds; read by mail.
+resend_seconds = 300
+# Mails one account may be sent on request inside request_window_seconds; past it a request answers as usual and sends nothing; read by mail.
 requests_per_account = 5
-# Code requests for one typed address (case ignored) inside request_window_seconds, known or not; one more is refused (429); read by emailcode.
+# Requests of one kind for one typed address (case ignored) inside request_window_seconds, known or not; one more is refused (429); read by mail.
 requests_per_recipient = 5
-# Code requests from one client address inside request_window_seconds; one more is refused (429); read by emailcode.
+# Mail requests from one client address inside request_window_seconds; one more is refused (429); read by mail.
 requests_per_address = 10
-# Code requests from everyone inside request_window_seconds; one more is refused (503), bounding mail sent per hour; read by emailcode.
+# Mail requests from everyone inside request_window_seconds; one more is refused (503), bounding mail sent per hour; read by mail.
 requests_global = 200
-# Unsent mails waiting at once; a request that would add one more is refused (503); read by emailcode.
+# Unsent due mails waiting at once; a request that would add one more is refused (503); read by mail.
 max_queued_mail = 64
-# Seconds one sender holds a claimed mail before another attempt may take it (an unanswered send is retried with the same code); read by emailcode.
+# Seconds one sender holds a claimed mail before another attempt may take it (an unanswered send is retried with the same mail); read by mail.
 claim_seconds = 60
-# Attempts to hand one mail to the provider, the first included; after that it is dropped and its code stays unusable by mail; read by emailcode.
+# Attempts to hand one mail to the provider, the first included; after that it is dropped; read by mail.
 max_sends = 3
-# Environment variable holding the HMAC keys of code verifiers ("<version>:<base64 of 32 bytes>", newest last, like [secrets]); never printed; read by emailcode.
-verifier_key_variable = "TICKR_AUTH_EMAIL_VERIFIER_KEY"
-# Environment variable holding the AES-256-GCM keys that seal queued mail (same format), apart from the data and verifier keys; never printed; read by emailcode.
-outbox_key_variable = "TICKR_AUTH_EMAIL_OUTBOX_KEY"
-# The From address of every sign-in mail; the SES principal may send from this exact address only; read by sesmail.
+# The From address of every mail; the SES principal may send from this exact address only; read by sesmail.
 sender = "signin@tickr.bot"
 # AWS region of the SES API the mail goes through (its endpoint is email.<region>.amazonaws.com); read by sesmail.
 ses_region = "us-east-1"

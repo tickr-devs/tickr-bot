@@ -11,7 +11,7 @@ Factor changes need a passkey assertion made for that one change (challenge purp
 "password-set", "totp-enroll" or "passkey-register"), in the same request: `set_password`
 (length rule and breach check), TOTP enrolment (`totp_enroll_start` seals a new secret into a
 pending enrolment, `totp_enroll_confirm` stores it once a code from it is right) and passkey
-registration. An emailed code, a recovery code or a password never authorises
+registration. An emailed link, a recovery code or a password never authorises
 one. Each change is journaled.
 """
 
