@@ -16,8 +16,15 @@ PASSWORD_RESET = "password-reset"  # mail kinds; values: token, language
 PASSWORD_CHANGED = "password-changed"  # values: language
 ENGLISH, SPANISH = "en", "es"
 LANGUAGES = (ENGLISH, SPANISH)
+HOUR, MINUTE = 3600, 60  # seconds
+UNITS = {ENGLISH: {HOUR: ("hour", "hours"), MINUTE: ("minute", "minutes")},
+         SPANISH: {HOUR: ("hora", "horas"), MINUTE: ("minuto", "minutos")}}
 FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Helvetica,Arial,sans-serif"
 PAGE = Template(Path(__file__).with_name("mail.html").read_text("utf-8"))
+
+
+class Unwritable(Exception):
+    """No mail can be written from this kind and these values."""
 
 
 @dataclass(frozen=True)
@@ -29,7 +36,8 @@ class Message:
 
 @dataclass(frozen=True)
 class _Text:
-    """One mail in one language. `$email` is the account's address."""
+    """One mail in one language. `$email` is the account's address, `$lasts` how long its link
+    works."""
     heading: str  # also the subject
     content: str
     button: str
@@ -51,7 +59,7 @@ KINDS = {
             "Open the link, enter the code from your authenticator app, and choose a new "
             "password.",
             "Reset password",
-            "This link works once and expires in 1 hour.",
+            "This link works once and expires in $lasts.",
             "Someone asked to reset the password of $email. Not you? Ignore this email: without "
             "your authenticator code nothing changes."),
         SPANISH: _Text(
@@ -59,7 +67,7 @@ KINDS = {
             "Abre el enlace, ingresa el código de tu app de autenticación y elige una "
             "contraseña nueva.",
             "Restablecer contraseña",
-            "Este enlace funciona una sola vez y vence en 1 hora.",
+            "Este enlace funciona una sola vez y vence en $lasts.",
             "Alguien pidió restablecer la contraseña de $email. ¿No fuiste tú? Ignora este "
             "correo: sin el código de tu app de autenticación no cambia nada.")}),
     PASSWORD_CHANGED: _Kind("lock", "/login", {
@@ -80,11 +88,26 @@ KINDS = {
 }
 
 
+def _span(seconds: int, language: str) -> str:
+    """A length of time in whole hours, or else in whole minutes, rounded down: "1 hour"."""
+    unit = MINUTE if seconds % HOUR else HOUR
+    count = seconds // unit
+    return f"{count} {UNITS[language][unit][count != 1]}"
+
+
 def render(kind: str, email: str, values: dict[str, Any], origin: str) -> Message:
-    """The mail of `kind` to `email`; its button opens a page of the site at `origin`."""
+    """The mail of `kind` to `email`; its button opens a page of the site at `origin`. An unknown
+    kind or language, or a value that is missing or no value of its sort, is Unwritable."""
+    try:
+        return _render(kind, email, values, origin)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Unwritable(kind) from exc
+
+
+def _render(kind: str, email: str, values: dict[str, Any], origin: str) -> Message:
     mail = KINDS[kind]
     text = mail.texts[values["language"]]
-    known = {**values, "email": email}
+    known = {**values, "email": email, "lasts": _span(values["lasts"], values["language"])}
     said = {name: Template(getattr(text, name)).substitute(known)
             for name in ("heading", "content", "button", "note", "reason")}
     url = origin + Template(mail.path).substitute(known)
