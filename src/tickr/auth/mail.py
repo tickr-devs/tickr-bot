@@ -7,10 +7,11 @@ of one kind), in total, and while the outbox is full. Every request is counted i
 when it is made, so no delivery retry or restart resets a budget. `account_allowed` is the
 account's own budget: past it a request answers as usual and sends nothing.
 
-`queue` adds one mail in the caller's transaction, so a link and its mail exist together or not
-at all. The mail (recipient, language and the values its text needs, a link token among them) is
-sealed with AES-256-GCM under the data key, a fresh random nonce each time, the row id and the
-kind as associated data, and is erased once sent, dropped or expired. A mail may wait until
+`queue` adds one mail in the caller's transaction, so a link and its mail exist together or not at
+all; a mail its text cannot be written for is refused there (`mailtext.Unwritable`), and the change
+is undone with it. The mail (recipient, language and the values its text needs, a link token among
+them) is sealed with AES-256-GCM under the data key, a fresh random nonce each time, the row id and
+the kind as associated data, and is erased once sent, dropped or expired. A mail may wait until
 `due_at`. One queued at a security version is dropped when the account leaves it
 (`store.Ceremony.advance`); a notice of a change that already happened has none.
 
@@ -102,16 +103,19 @@ class Mails:
               expires_at: float, now: datetime, version: int | None = None,
               due_at: float | None = None) -> None:
         """Add one mail to the account's address. `values` is what `mailtext.render` needs for
-        `kind`; `version` ties the mail to the account's security version."""
+        `kind`, besides how long the mail's link lasts, which is taken from `expires_at`;
+        `version` ties the mail to the account's security version."""
+        at = now.timestamp()
+        due_at = at if due_at is None else due_at
+        values = {**values, "lasts": round(expires_at - due_at)}
+        mailtext.render(kind, account.email, values, self.cfg.server.site_origin)
         row = secrets.token_hex(ROW_ID_BYTES)
         sealed = self.box.seal(json.dumps({"to": account.email, "values": values}).encode(),
                                row, f"{SEAL_PURPOSE}:{kind}")
-        at = now.timestamp()
         work.db.execute("INSERT INTO mails (id, account_id, kind, sealed, version, due_at, "
                         "expires_at, state, claimed_until, sends, created_at) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', NULL, 0, ?)",
-                        (row, account.id, kind, sealed, version,
-                         at if due_at is None else due_at, expires_at, at))
+                        (row, account.id, kind, sealed, version, due_at, expires_at, at))
         work.journal(now, "mail_queued", account.id, kind)
 
     def send_one(self, mailer: Mailer, now: datetime | None = None) -> bool:
@@ -139,7 +143,11 @@ class Mails:
             mail = json.loads(self.box.open(sealed, row_id, f"{SEAL_PURPOSE}:{kind}"))
         except Unsealed:
             return self._finish(row_id, account_id, now, "dropped", "mail does not open")
-        message = mailtext.render(kind, mail["to"], mail["values"], self.cfg.server.site_origin)
+        try:
+            message = mailtext.render(kind, mail["to"], mail["values"],
+                                      self.cfg.server.site_origin)
+        except mailtext.Unwritable:  # queued by a release with other texts
+            return self._finish(row_id, account_id, now, "dropped", "mail has no text")
         try:
             mailer.send(mail["to"], message)
         except MailBroken as exc:

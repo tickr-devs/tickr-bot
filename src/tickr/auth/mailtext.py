@@ -15,13 +15,16 @@ from typing import Any
 
 PASSWORD_RESET = "password-reset"  # mail kinds; values: token, language
 PASSWORD_CHANGED = "password-changed"  # values: language
-RECOVERY_LINK = "recovery-link"  # values: token, language
+RECOVERY_LINK = "recovery-link"  # values: token, wait (seconds), language
 RECOVERY_STARTED = "recovery-started"  # values: token (to cancel), opens_at, language
-RECOVERY_READY = "recovery-ready"  # values: token (to set up), language
+RECOVERY_READY = "recovery-ready"  # values: token (to set up), wait (seconds), language
 RECOVERY_MAILS = (RECOVERY_LINK, RECOVERY_STARTED, RECOVERY_READY)  # end with the recovery
 ENGLISH, SPANISH = "en", "es"
 LANGUAGES = (ENGLISH, SPANISH)
 NOON = 12  # the first hour of PM
+HOUR, MINUTE = 3600, 60  # seconds
+UNITS = {ENGLISH: {HOUR: ("hour", "hours"), MINUTE: ("minute", "minutes")},
+         SPANISH: {HOUR: ("hora", "horas"), MINUTE: ("minuto", "minutos")}}
 FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Helvetica,Arial,sans-serif"
 PAGE = Template(Path(__file__).with_name("mail.html").read_text("utf-8"))
 
@@ -34,6 +37,10 @@ MONTHS = {ENGLISH: ("January", "February", "March", "April", "May", "June", "Jul
                     "septiembre", "octubre", "noviembre", "diciembre")}
 
 
+class Unwritable(Exception):
+    """No mail can be written from this kind and these values."""
+
+
 @dataclass(frozen=True)
 class Message:
     subject: str
@@ -43,7 +50,8 @@ class Message:
 
 @dataclass(frozen=True)
 class _Text:
-    """One mail in one language. `$email` is the account's address."""
+    """One mail in one language. `$email` is the account's address, `$lasts` how long its link
+    works."""
     heading: str  # also the subject
     content: str
     button: str
@@ -65,7 +73,7 @@ KINDS = {
             "Open the link, enter the code from your authenticator app, and choose a new "
             "password.",
             "Reset password",
-            "This link works once and expires in 1 hour.",
+            "This link works once and expires in $lasts.",
             "Someone asked to reset the password of $email. Not you? Ignore this email: without "
             "your authenticator code nothing changes."),
         SPANISH: _Text(
@@ -73,7 +81,7 @@ KINDS = {
             "Abre el enlace, ingresa el código de tu app de autenticación y elige una "
             "contraseña nueva.",
             "Restablecer contraseña",
-            "Este enlace funciona una sola vez y vence en 1 hora.",
+            "Este enlace funciona una sola vez y vence en $lasts.",
             "Alguien pidió restablecer la contraseña de $email. ¿No fuiste tú? Ignora este "
             "correo: sin el código de tu app de autenticación no cambia nada.")}),
     PASSWORD_CHANGED: _Kind("lock", "/login", {
@@ -94,18 +102,18 @@ KINDS = {
     RECOVERY_LINK: _Kind("shield", "/account/recover#$token", {
         ENGLISH: _Text(
             "Start recovering your account",
-            "Open the link to start. Your account opens for a new setup 24 hours later. Until "
+            "Open the link to start. Your account opens for a new setup $wait later. Until "
             "then you can cancel.",
             "Start recovery",
-            "This link works once and expires in 1 hour.",
+            "This link works once and expires in $lasts.",
             "Someone asked to recover the account of $email. Not you? Ignore this email: nothing "
             "starts without the link."),
         SPANISH: _Text(
             "Empieza a recuperar tu cuenta",
-            "Abre el enlace para empezar. Podrás configurar tu cuenta de nuevo 24 horas después. "
+            "Abre el enlace para empezar. Podrás configurar tu cuenta de nuevo $wait después. "
             "Hasta entonces puedes cancelar.",
             "Empezar la recuperación",
-            "Este enlace funciona una sola vez y vence en 1 hora.",
+            "Este enlace funciona una sola vez y vence en $lasts.",
             "Alguien pidió recuperar la cuenta de $email. ¿No fuiste tú? Ignora este correo: sin "
             "el enlace no empieza nada.")}),
     RECOVERY_STARTED: _Kind("shield", "/account/recover/cancel#$token", {
@@ -129,18 +137,19 @@ KINDS = {
     RECOVERY_READY: _Kind("key", "/account/recover/setup#$token", {
         ENGLISH: _Text(
             "Set up your account again",
-            "The 24 hours have passed. Create a new passkey, password and authenticator. Your "
+            "The wait of $wait is over. Create a new passkey, password and authenticator. Your "
             "old ones stop working when you create the new passkey.",
             "Set up again",
-            "This link works once and expires in 24 hours.",
-            "You get this because recovery was started for $email a day ago."),
+            "This link works once and expires in $lasts.",
+            "You get this because recovery was started for $email $wait ago."),
         SPANISH: _Text(
             "Configura tu cuenta de nuevo",
-            "Pasaron las 24 horas. Crea una llave de acceso, una contraseña y un autenticador "
-            "nuevos. Los anteriores dejan de funcionar cuando creas la llave de acceso nueva.",
+            "La espera de $wait terminó. Crea una llave de acceso, una contraseña y un "
+            "autenticador nuevos. Los anteriores dejan de funcionar cuando creas la "
+            "llave de acceso nueva.",
             "Configurar de nuevo",
-            "Este enlace funciona una sola vez y vence en 24 horas.",
-            "Recibes esto porque hace un día se inició la recuperación de $email.")}),
+            "Este enlace funciona una sola vez y vence en $lasts.",
+            "Recibes esto porque hace $wait se inició la recuperación de $email.")}),
 }
 
 
@@ -152,20 +161,37 @@ def _moment(at: datetime, language: str) -> str:
         else f"{day} {at.day} de {month} a las {clock}"
 
 
+def _span(seconds: int, language: str) -> str:
+    """A length of time in whole hours, or else in whole minutes, rounded down: "1 hour"."""
+    unit = MINUTE if seconds % HOUR else HOUR
+    count = seconds // unit
+    return f"{count} {UNITS[language][unit][count != 1]}"
+
+
 def render(kind: str, email: str, values: dict[str, Any], origin: str) -> Message:
-    """The mail of `kind` to `email`; its button opens a page of the site at `origin`."""
+    """The mail of `kind` to `email`; its button opens a page of the site at `origin`. An unknown
+    kind or language, or a value that is missing or no value of its sort, is Unwritable."""
+    try:
+        return _render(kind, email, values, origin)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Unwritable(kind) from exc
+
+
+def _render(kind: str, email: str, values: dict[str, Any], origin: str) -> Message:
     mail = KINDS[kind]
-    text = mail.texts[values["language"]]
-    known = {**values, "email": email}
+    language = values["language"]
+    text = mail.texts[language]
+    known = {**values, "email": email, "lasts": _span(values["lasts"], language)}
     if "opens_at" in values:
-        known["opens"] = _moment(datetime.fromtimestamp(values["opens_at"], UTC),
-                                 values["language"])
+        known["opens"] = _moment(datetime.fromtimestamp(values["opens_at"], UTC), language)
+    if "wait" in values:
+        known["wait"] = _span(values["wait"], language)
     said = {name: Template(getattr(text, name)).substitute(known)
             for name in ("heading", "content", "button", "note", "reason")}
     url = origin + Template(mail.path).substitute(known)
     plain = (f"{said['heading']}\n\n{said['content']}\n\n{said['button']}: {url}\n\n"
              f"{said['note']}\n\n{said['reason']}\ntickr.bot\n")
     page = PAGE.substitute({name: escape(value) for name, value in said.items()},
-                           language=values["language"], url=escape(url), symbol=mail.symbol,
+                           language=language, url=escape(url), symbol=mail.symbol,
                            images=f"{origin}/static/web/mail", font=FONT)
     return Message(said["heading"], plain, page)

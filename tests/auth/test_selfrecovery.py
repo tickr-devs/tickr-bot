@@ -97,6 +97,7 @@ def test_after_the_wait_a_new_setup_replaces_every_old_factor(ready, on):
     assert store.read().account(OWNER) == before  # nothing changes during the wait
     (text,) = _sent(mails, opens)
     assert selfrecovery.status(f, link, now=opens)["state"] == "ready"
+    assert "expires in 24 hours." in text and "24 hours ago" in text
     setup = _token(text, "recover/setup")
     started = selfrecovery.setup_start(f, setup, now=opens)
     assert started["email"] == OWNER_EMAIL and store.read().passkeys_of(OWNER) != []
