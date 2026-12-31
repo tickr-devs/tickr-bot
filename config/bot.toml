@@ -678,6 +678,22 @@ revoke_port = 8771
 # File holding the SHA-256 (hex) of the bearer token tickr-auth presents on revoke_port, relative to data_dir; the
 # token itself is only in tickr-auth's secret; missing = every revoke refused; read by the api server (revoke_port).
 revoke_token_hash_file = "revoke-token-sha256.txt"
+# Where a bot on another server than tickr-auth fetches its revoke events (https, tickr-auth's POST /auth/v1/bot/events), in
+# place of revoke_port; empty = nothing is fetched; read by the api server at start (api/revokepull.py).
+revoke_pull_url = ""
+# File holding the bearer token for revoke_pull_url, relative to data_dir, written 0600 by `python -m tickr.api events-token`,
+# which prints only its SHA-256 for tickr-auth's config; read by the api server before each fetch (revoke_pull_url).
+revoke_pull_token_file = "revoke-pull-token.txt"
+# Seconds between two fetches: the longest a sign-out made at tickr-auth takes to reach this bot; read by the api server
+# (revoke_pull_url).
+revoke_pull_seconds = 5
+# Seconds one fetch may wait for the network before it counts as failed; read by the api server (revoke_pull_url).
+revoke_pull_timeout_seconds = 5
+# Bytes one answer may have (64 KiB); a larger one is refused unparsed; read by the api server (revoke_pull_url).
+revoke_pull_max_bytes = 65536
+# Seconds without one good answer after which the API alerts that sign-outs do not reach this bot; read by the api server
+# (revoke_pull_url).
+revoke_pull_alert_seconds = 300
 # Whether the API reconciles sign-in authority with tickr-auth (api/authsync.py): off = nothing is read, polled or
 # gated by it; read by the api server at start.
 auth_sync_enabled = false

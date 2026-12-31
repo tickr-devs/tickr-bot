@@ -11,8 +11,8 @@
 - `list-passkeys --id <account id>`: each passkey's credential id (base64url), counter and
   last use.
 - `remove-passkey --credential <base64url id>`: withdraw one passkey at once; the account's
-  security version rises, so the trading API ends its sign-ins (`[revoke]`; a member has none
-  there, for this and the commands below).
+  security version rises, so the trading API ends its sign-ins (`[revoke]`; an account
+  without a bot has none, for this and the commands below).
 - `sign-out-everywhere --id <account id>`: raise the account's security version only, ending
   every sign-in of it on the trading API.
 - `disable-account --id <account id>`: the account may no longer sign in; its sign-ins end too.
@@ -128,7 +128,8 @@ def main(argv: list[str] | None = None) -> int:
         service = server.Service.build(cfg, store, signer, factors)
         if cfg.revoke.enabled:
             service.revoker = revoker.Revoker(cfg.revoke, store,
-                                              revoker.token_from_environment(cfg.revoke))
+                                              revoker.token_from_environment(cfg.revoke),
+                                              cfg.posted_accounts, cfg.bot_accounts)
             service.revoker.start()
         if cfg.email.enabled:
             service.mails = mail.Mails(cfg, store, secretbox.from_environment(
@@ -193,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         with os.fdopen(fd, "w", encoding="ascii") as out:
             out.write(secret + "\n")
-        print(f"approved; every factor of {args.id} is retired; {_sign_ins_end(store, args.id)}; "
+        print(f"approved; every factor of {args.id} is retired; {_sign_ins_end(cfg, args.id)}; "
               f"the one-use secret is in {args.out} (0600), valid "
               f"{cfg.recovery.approval_seconds} s")
         return 0
@@ -250,18 +251,17 @@ def main(argv: list[str] | None = None) -> int:
             version = work.advance(args.id, cause, now)
             work.journal(now, cause, args.id, "command")
         print(f"account {args.id} is at security version {version}; "
-              f"{_sign_ins_end(store, args.id)}")
+              f"{_sign_ins_end(cfg, args.id)}")
         return 0
     return 2
 
 
-def _sign_ins_end(store: Store, account_id: str) -> str:
+def _sign_ins_end(cfg: config.AuthConfig, account_id: str) -> str:
     """What a raised security version does to the account's sign-ins, for the operator."""
-    account = store.read().account(account_id)
-    if account is not None and account.role in BOT_ROLES:
-        return "the trading API ends its sign-ins when the revoke reaches it"
-    return ("no revoke was sent, since a member has no sign-in on the trading API; a site session "
-            "it has open is the site's to end")
+    if account_id in cfg.bot_accounts:
+        return "its bot's trading API ends its sign-ins when the revoke reaches it"
+    return ("it has no bot, so there is no sign-in of it to end on one; a site session it has open "
+            "is the site's to end")
 
 
 if __name__ == "__main__":
