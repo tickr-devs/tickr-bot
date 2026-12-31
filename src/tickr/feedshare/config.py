@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any, get_type_hints
 
 NAME = re.compile(r"[a-z][a-z0-9]{0,31}")  # a bot's name in [bots] names (fullmatch)
-HOST = re.compile(r"[a-z0-9.-]+(:[0-9]+)?")  # a host, with a port where it is not 443 (fullmatch)
+# A host without a port (fullmatch): a bot follows a next-page link only when the link's host name,
+# which never holds the port, is its own api_host.
+HOST = re.compile(r"[a-z0-9.-]+")
 
 
 class ConfigError(ValueError):
@@ -128,7 +130,7 @@ def _check(cfg: FeedConfig) -> None:
                         ("[massive] api_host", cfg.massive.api_host),
                         ("[massive] stream_host", cfg.massive.stream_host)):
         if not HOST.fullmatch(host):
-            raise ConfigError(f"{where}: not a host name")
+            raise ConfigError(f"{where}: not a host name without a port")
     if cfg.server.public_host in (cfg.massive.api_host, cfg.massive.stream_host):
         raise ConfigError("[server] public_host: the feed would connect to itself")
     if not cfg.massive.stream_path.startswith("/"):

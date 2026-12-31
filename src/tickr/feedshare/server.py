@@ -148,7 +148,9 @@ class FeedServer:
                     return
                 params = [p.strip() for p in asked[1].split(",") if p.strip()]
                 if asked[0] == "subscribe":
-                    self.hub.subscribe(client, params)
+                    if not self.hub.subscribe(client, params):
+                        log.warning("feed: %s subscribed before it was logged in", name)
+                        return
                 else:
                     self.hub.unsubscribe(client, params)
         except (TimeoutError, ConnectionClosed):

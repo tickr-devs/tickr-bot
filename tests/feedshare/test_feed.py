@@ -4,6 +4,7 @@ and one bot can not harm another."""
 from __future__ import annotations
 
 import dataclasses
+import http.server
 import io
 import json
 import re
@@ -17,7 +18,9 @@ from feedfakes import CONFIG, KEY, TOKENS, Bot, until
 
 from tickr.feedshare import __main__ as command
 from tickr.feedshare import config
+from tickr.feedshare import server as feed_server
 from tickr.feedshare.hub import Client, Hub
+from tickr.feedshare.server import FeedServer
 
 
 def quote(symbol, price=1.5):
@@ -110,6 +113,21 @@ def test_an_upstream_drop_ends_every_bot_and_a_new_login_waits_for_massive(feed,
     assert not back.statuses("auth_success") or len(massive.asked("auth")) == 2
     until(lambda: back.statuses("auth_success"))
     assert len(massive.asked("auth")) == 2
+
+
+def test_a_subscribe_before_the_login_answer_ends_the_connection(cfg):
+    hub = Hub(cfg, lambda *_args, **_kw: pytest.fail("connected"))  # Massive is never reached
+    server = FeedServer(cfg, hub, TOKENS).bind(0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        bot = Bot(server.socket.getsockname()[1], TOKENS["first"])
+        until(lambda: hub.clients)
+        bot.ask("subscribe", "Q.AAPL")
+        assert bot.closed.wait(5)
+        assert not bot.statuses("auth_success")
+        until(lambda: not hub.clients)
+    finally:
+        server.shutdown()
 
 
 def test_a_refusal_of_massive_reaches_the_bots_in_its_words(feed, massive):
@@ -271,6 +289,47 @@ def test_massives_error_status_is_passed_on_and_no_answer_is_a_502(feed):
     assert read(port, "/v2/aggs/ticker/A")[0] == 502
 
 
+def test_a_redirect_is_passed_on_and_the_key_never_follows_it(feed):
+    """Through the real opener: a second server, named by the Location, must see nothing."""
+    port, _, feeder = feed
+    seen = {"first": [], "second": []}
+
+    def answering(name, code, headers):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - the name http.server calls
+                seen[name].append(self.headers.get("Authorization"))
+                self.send_response(code)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        listening = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=listening.serve_forever, daemon=True).start()
+        return listening
+
+    second = answering("second", 200, {})
+    first = answering("first", 302, {"Location": f"http://127.0.0.1:{second.server_port}/x"})
+
+    def to_loopback(request, timeout):
+        assert request.host == "api.massive.com"
+        return feed_server._open(urllib.request.Request(
+            f"http://127.0.0.1:{first.server_port}/", headers=dict(request.header_items())),
+            timeout)
+
+    feeder.opener = to_loopback
+    try:
+        assert read(port, "/v2/aggs/ticker/A")[0] == 302
+    finally:
+        for listening in (first, second):
+            listening.shutdown()
+            listening.server_close()
+    assert seen == {"first": [f"Bearer {KEY}"], "second": []}
+
+
 @pytest.mark.parametrize(("path", "token", "code"), [
     ("/v2/aggs/ticker/A", "wrong", 401), ("/v2/aggs/ticker/A", KEY, 401),
     ("/v1/account", TOKENS["first"], 404), ("/v2/aggs/../../v1/account", TOKENS["first"], 404),
@@ -296,6 +355,7 @@ def test_every_key_has_a_comment_and_the_feed_ships_off():
     ("server", "listen_host", "0.0.0.0", "loopback"),
     ("server", "listen_port", True, "whole number"),
     ("server", "public_host", "api.massive.com", "itself"),
+    ("server", "public_host", "feed.example:8443", "public_host.*without a port"),
     ("massive", "rest_paths", ["/"], "rest_paths"),
     ("massive", "refused_retry_max_seconds", 1, "refused_retry_max_seconds"),
     ("bots", "names", ["first", "first"], "repeats"),
@@ -328,6 +388,11 @@ def test_serve_refuses_while_off_and_a_new_token_is_never_printed(tmp_path, caps
     token = out.read_text().strip()
     assert len(token) == 64 and token not in capsys.readouterr().out
     assert out.stat().st_mode & 0o777 == 0o600
+    for path in (out, tmp_path / "missing" / "token"):  # never overwritten, no folder made
+        assert command.main(["--config", str(CONFIG), "new-token", "--out", str(path)]) == 2
+        refused = capsys.readouterr()
+        assert refused.err.startswith(f"tickr-feed: --out {path}: not written") and not refused.out
+    assert out.read_text().strip() == token
 
 
 # --- the bot's own stream through the feed -------------------------------------------------------

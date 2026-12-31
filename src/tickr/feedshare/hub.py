@@ -170,10 +170,12 @@ class Hub:
         log.info("feed: %s left; at most %d characters waited for it", client.name,
                  client.most_waiting)
 
-    def subscribe(self, client: Client, params: Iterable[str]) -> None:
+    def subscribe(self, client: Client, params: Iterable[str]) -> bool:
+        """False when the bot cannot be served: it asked before `auth_success`, or its
+        connection is no longer the current one. The caller then ends the connection."""
         with self._lock:
             if self.clients.get(client.name) is not client or not client.ready:
-                return
+                return False
             answers, ask = [], []
             for param in dict.fromkeys(params):
                 if not carried(param):
@@ -188,6 +190,7 @@ class Hub:
             if answers:
                 self._give(client, frame(answers))
             self._ask(ask)
+            return True
 
     def unsubscribe(self, client: Client, params: Iterable[str]) -> None:
         with self._lock:

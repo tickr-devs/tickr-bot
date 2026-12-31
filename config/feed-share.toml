@@ -10,7 +10,7 @@ enabled = false
 listen_host = "127.0.0.1"
 # TCP port of the service on that address; read by the server at start and by the proxy's config.
 listen_port = 8780
-# The name bots reach it by over HTTPS (their [massive] api_host and stream_host), with :port when not 443; put in place
+# The name bots reach it by over HTTPS (their [massive] api_host and stream_host), on port 443, so without a port; put in place
 # of Massive's host in the next-page links of REST answers, since a bot follows a link only to its own api_host; read by the server.
 public_host = "feed.tickr.bot"
 # Seconds a new stream connection may take to send its token before it is closed; read by the server.

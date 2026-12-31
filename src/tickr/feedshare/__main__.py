@@ -37,10 +37,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = config.load(args.config)
         if args.command == "new-token":
-            fd = os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, SECRET_FILE_MODE)
-            with os.fdopen(fd, "w") as out:
-                # two hex characters a byte, rounded up to a whole byte
-                out.write(secrets.token_hex((cfg.bots.min_token_chars + 1) // 2) + "\n")
+            try:
+                fd = os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, SECRET_FILE_MODE)
+                with os.fdopen(fd, "w") as out:
+                    # two hex characters a byte, rounded up to a whole byte
+                    out.write(secrets.token_hex((cfg.bots.min_token_chars + 1) // 2) + "\n")
+            except OSError as exc:  # an existing file is never overwritten
+                raise config.ConfigError(f"--out {args.out}: not written "
+                                         f"({exc.strerror or type(exc).__name__})") from exc
             print(f"wrote a new token to {args.out} (0600)")
             return 0
         if not cfg.server.enabled:
