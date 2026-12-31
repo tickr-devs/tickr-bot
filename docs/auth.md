@@ -29,7 +29,7 @@ password and TOTP are off.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{purpose}` (a proof for one change) | `200 {challenge, rp_id, timeout_ms, user_verification}` |
-| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup, while `[invite] enabled`, `200 {setup, missing, email, expires_in}` |
+| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup, while `[invite]` or `[self_recovery]` is enabled, `200 {setup, missing, email, expires_in}` |
 | `/auth/v1/password/sign-in` | `{email, password, client}` | `200 {pending, second_step: "totp", expires_in}` |
 | `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
 | `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
@@ -243,8 +243,8 @@ key or a places showing. A member's email is the invited one; the store refuses 
 
 An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
 TOTP nothing is signed for it (no grant for an app or the site, no Live or places proof, no broker
-grant). A right sign-in answers 403 `setup_required`. While `[invite] enabled`, a right passkey
-sign-in from the site answers a setup token and what is missing instead (`password`, `totp`, in
+grant). A right sign-in answers 403 `setup_required`. While `[invite]`
+or `[self_recovery]` is enabled, a right passkey sign-in from the site answers a setup token and what is missing instead (`password`, `totp`, in
 the order to ask), so a person who stopped half way goes on. The write that adds the last of
 the three ends the setup in its own transaction. The mark is written when the account is made,
 never derived from the factors: an
