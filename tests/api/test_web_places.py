@@ -214,22 +214,19 @@ def config_with(**api):
     return replace(cfg, api=replace(cfg.api, **api))
 
 
-def test_the_config_switch_keeps_the_page_from_asking_as_shipped():
+def test_the_config_switch_decides_whether_the_page_may_ask():
     shipped = config.load(ROOT / "config" / "bot.toml")
-    assert server_module._web_places(shipped, RULES) is None
-    assert server_module._web_places(config_with(device_addresses_enabled=True,
-                                                 web_places_proof_audience=""), RULES) is None
-    assert server_module._web_places(config_with(device_addresses_enabled=True,
-                                                 web_read_routes=[]), RULES) is None
-    rules = server_module._web_places(config_with(
-        device_addresses_enabled=True,
-        web_read_routes=[*shipped.api.web_read_routes, "/devices"]), RULES)
+    assert shipped.api.device_addresses_enabled
+    rules = server_module._web_places(shipped, RULES)
     assert rules is not None
     assert rules.issuer == shipped.api.web_signin_issuer
     assert rules.audience == shipped.api.web_places_proof_audience
     assert rules.clients == frozenset(shipped.api.web_signin_clients)
     assert rules.accounts == RULES.accounts
     assert rules.max_lifetime_seconds == shipped.api.web_places_proof_max_seconds
+    assert server_module._web_places(config_with(device_addresses_enabled=False), RULES) is None
+    assert server_module._web_places(config_with(web_places_proof_audience=""), RULES) is None
+    assert server_module._web_places(config_with(web_read_routes=[]), RULES) is None
 
 
 @pytest.mark.parametrize("change", [
@@ -241,7 +238,6 @@ def test_the_config_switch_refuses_values_that_do_not_hold(change):
         change = {"web_places_proof_audience": shipped.api.web_signin_audience}
     elif change == "same_as_app":
         change = {"web_places_proof_audience": shipped.api.remote_signin_audience}
-    cfg = config_with(device_addresses_enabled=True,
-                      web_read_routes=[*shipped.api.web_read_routes, "/devices"], **change)
+    cfg = config_with(**change)
     with pytest.raises(config.ConfigError):
         server_module._web_places(cfg, RULES)

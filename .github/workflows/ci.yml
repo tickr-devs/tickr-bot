@@ -217,6 +217,18 @@ jobs:
           docker build -f ops/auth/Dockerfile \
             --build-arg TICKR_AUTH_UID=1501 --build-arg TICKR_AUTH_GID=1501 -t tickr-auth:ci .
           ops/auth/smoke.sh tickr-auth:ci
+      # tickr-feed: the bot's image; its compose file must refuse to run without each host variable.
+      - run: |
+          if docker compose -f ops/feedshare/compose.yaml config -q 2>/dev/null; then
+            echo "the tickr-feed compose file accepted missing host variables" >&2
+            exit 1
+          fi
+      - run: docker compose -f ops/feedshare/compose.yaml config -q
+        env:
+          TICKR_FEED_IMAGE: tickr:ci
+          TICKR_FEED_UID: "1503"
+          TICKR_FEED_CONFIG_HOST: /srv/tickr-feed/etc/feed-share.toml
+          TICKR_FEED_ENV_HOST: /run/tickr-feed/env
       - run: |
           if docker compose -f ops/auth/compose.yaml config -q 2>/dev/null; then
             echo "the tickr-auth compose file accepted missing host variables" >&2

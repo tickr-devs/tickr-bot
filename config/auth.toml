@@ -197,7 +197,7 @@ read_lifetime_seconds = 720
 [places]
 # Whether the site may get a places proof (POST <prefix>/places/proof, challenge purpose "device-places"): one showing of the
 # device list's addresses and places after a fresh passkey; needs [grant] web_enabled; false = both answer 404; read by the server.
-enabled = false
+enabled = true
 # `aud` of a places proof: only the bot's POST /devices/places on the site's live socket accepts it (config/bot.toml [api]
 # web_places_proof_audience); differs from every other audience; read by grant.
 proof_audience = "https://api.tickr.bot/places"

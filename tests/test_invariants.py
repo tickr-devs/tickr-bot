@@ -250,6 +250,12 @@ NETWORK_IMPORTERS = {
                        "no proxy, token by variable name only",
     "auth/syncsocket.py": "tickr-auth's snapshot socket: a Unix socket in [sync] socket_dir, "
                           "answered only for the API's uid (SO_PEERCRED); never a network host",
+    "feedshare/hub.py": "tickr-feed's one Massive connection: host from [massive] in "
+                        "config/feed-share.toml, key by variable name only; socket only to shut a "
+                        "stalled bot's connection; a process of its own (checked below)",
+    "feedshare/server.py": "tickr-feed's loopback listener, and its REST reads: only [massive] "
+                           "api_host on the paths config lists, no redirects",
+    "feedshare/__main__.py": "tickr-feed's start: hands websockets' connect to the hub",
     "localsocket.py": "the Unix socket server tickr-auth and the credentials worker share: a path "
                       "from config, answered only for one uid (SO_PEERCRED); never a network host",
     "broker/keysocket.py": "the credentials worker's end of such a socket: one request and one "
@@ -317,6 +323,18 @@ def test_the_bot_never_imports_tickr_auth():
                  if path.relative_to(SRC).parts[0] != "auth"
                  and any(n == "tickr.auth" or n.startswith("tickr.auth.")
                          for n in imports(path))]
+    assert offenders == []
+
+
+def test_the_shared_feed_and_the_bot_do_not_import_each_other():
+    """tickr-feed is a removable process: a bot uses it by its [massive] hosts and key alone."""
+    offenders = []
+    for path in SRC.rglob("*.py"):
+        inside = path.relative_to(SRC).parts[0] == "feedshare"
+        for name in imports(path):
+            of_feed = name == "tickr.feedshare" or name.startswith("tickr.feedshare.")
+            if name.split(".")[0] == "tickr" and of_feed is not inside:
+                offenders.append(f"{path.relative_to(SRC).as_posix()}: {name}")
     assert offenders == []
 
 
