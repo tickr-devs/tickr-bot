@@ -1,4 +1,4 @@
-"""Signing a device in at the remote port with a tickr.bot grant (POST /session), renewing its
+"""Signing a device in at the remote port with an account grant (POST /session), renewing its
 tokens (POST /session/refresh) and signing it out (DELETE /session), against grants signed
 offline with a test key (tests/fixtures/signin/)."""
 
@@ -94,7 +94,7 @@ def test_a_grant_buys_a_token_pair_that_reads_the_bot(settings, serve, alerts):
     assert token not in stored and answer["refresh_token"] not in stored
     assert stat.S_IMODE(settings.devices_path.stat().st_mode) == 0o600
     ((title, text),) = alerts.shown
-    assert title.endswith("device-session") and f"'{NAME}' signed in" in text
+    assert title.endswith("device-session") and f"'{NAME}' signed in with an account grant" in text
     assert token not in text and GRANTS["tokens"]["valid"] not in text
 
 

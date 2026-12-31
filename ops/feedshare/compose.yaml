@@ -1,0 +1,56 @@
+# tickr-feed on a bot server: its own compose project, started and stopped on its own, from the
+# bot's release image. Off until config/feed-share.toml says enabled (docs/feed-share.md).
+#
+# Run with these host variables set (paths, a uid and the image only, no values):
+#   TICKR_FEED_IMAGE        the release image <registry>/tickr-bot:<commit>, already pulled
+#   TICKR_FEED_UID          uid and gid of the server's tickr-feed account (never the bot's)
+#   TICKR_FEED_CONFIG_HOST  absolute path of the feed-share.toml to run with (root-owned)
+#   TICKR_FEED_ENV_HOST     absolute path of its env file (tmpfs, 0600, owned by tickr-feed):
+#                           Massive's key and one token per bot, nothing else
+name: tickr-feed
+
+services:
+  feed:
+    image: ${TICKR_FEED_IMAGE:?the release image to run}
+    # Only an image already on the host runs: compose never pulls and has nothing to build.
+    pull_policy: never
+    command: ["python", "-m", "tickr.feedshare", "--config", "/app/config/feed-share.toml", "serve"]
+    user: "${TICKR_FEED_UID:?uid of the tickr-feed account}:${TICKR_FEED_UID:?uid of the tickr-feed account}"
+    # Host networking, as the bot: the service binds 127.0.0.1 only ([server] listen_host, checked
+    # at start) and Caddy on the host serves its public name.
+    network_mode: host
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    ulimits:
+      core: 0  # a crashed process never writes Massive's key to disk
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TICKR_ENV_FILE: /run/tickr-feed/env
+    volumes:
+      - type: bind
+        source: ${TICKR_FEED_CONFIG_HOST:?absolute path of feed-share.toml}
+        target: /app/config/feed-share.toml
+        read_only: true
+        bind:
+          create_host_path: false  # a missing file refuses the start, never made a folder
+      - type: bind
+        source: ${TICKR_FEED_ENV_HOST:?absolute path of the tickr-feed env file}
+        target: /run/tickr-feed/env
+        read_only: true
+        bind:
+          create_host_path: false  # a missing file refuses the start, never made a folder
+    restart: unless-stopped
+    # Memory cap, MiB: 31 MiB measured with two bots at 10,000 quotes a second. Room for two bots'
+    # full queues ([server] max_waiting_bytes, 64 MiB each) and a few whole-market REST answers.
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"  # rotate the log at 10 MB
+        max-file: "5"    # keep 5 rotated files
