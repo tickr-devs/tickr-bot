@@ -27,7 +27,7 @@ from typing import Any
 
 from tickr.auth import accountsetup, flows, passkey, recovery
 from tickr.auth.flows import Factors
-from tickr.auth.store import INVITE, MEMBER, Account, Refusal, digest
+from tickr.auth.store import INVITE, MEMBER, Account, Ceremony, Refusal, digest
 
 TOKEN_BYTES = flows.PENDING_TOKEN_BYTES  # an invite token: random bytes, base64url in the link
 ACCOUNT_ID_BYTES = 16  # a member's account id: random bytes as hex, never derived from the email
@@ -79,10 +79,14 @@ def remove(factors: Factors, proof: Any, email: object, now: datetime | None = N
     owner = _owner(factors, proof, passkey.PROOF_REMOVE, now)
     with factors.store.ceremony() as work:
         flows.proved(work, owner, now)
-        member = _member(work, email, owner, now)
-        work.disable_account(member.id)
-        work.advance(member.id, "member_removed", now)
-        work.journal(now, "member_removed", member.id, "ok")
+        close(work, _member(work, email, owner, now), now)
+
+
+def close(work: Ceremony, member: Account, now: datetime) -> None:
+    """The removal itself, in the caller's transaction; who may ask for it is checked before."""
+    work.disable_account(member.id)
+    work.advance(member.id, "member_removed", now)
+    work.journal(now, "member_removed", member.id, "ok")
 
 
 def register_start(factors: Factors, token: object,
