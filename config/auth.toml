@@ -249,7 +249,7 @@ max_queued_mail = 64
 claim_seconds = 60
 # Attempts to hand one mail to the provider, the first included; after that it is dropped; read by mail.
 max_sends = 3
-# Seconds a security notice (a password that changed) stays worth sending while the sender is broken; then it is dropped; read by reset.
+# Seconds a security notice (a password that changed) stays worth sending while the sender is broken; then it is dropped; at least 60; read by reset.
 notice_seconds = 86400
 # The From address of every mail; the SES principal may send from this exact address only; read by sesmail.
 sender = "signin@tickr.bot"
@@ -296,7 +296,7 @@ invite_seconds = 86400
 # Whether a forgotten password can be replaced from the site with an emailed link and an authenticator code (POST <prefix>/password/reset/*);
 # needs [email], [password] and [totp] enabled and [grant] web_enabled; false = all answer 404; read by the server.
 enabled = false
-# Seconds a reset link stays usable (one hour, as its mail says); read by reset.
+# Seconds a reset link stays usable (one hour; its mail says how long); at least 60; read by reset.
 link_seconds = 3600
 # Wrong authenticator codes before a reset link is void; the account's own budget ([limits] failures_per_account) counts them too; read by reset.
 max_wrong_codes = 5

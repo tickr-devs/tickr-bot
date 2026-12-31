@@ -8,12 +8,12 @@ account's last TOTP step in the same transaction, so a code never works twice. O
 the caller get the account for a grant: a password alone never yields one.
 
 Factor changes need a passkey assertion made for that one change (challenge purpose
-"password-set", "totp-enroll" or "passkey-register"), in the same request (a forgotten password
-is `reset`): `set_password`
+"password-set", "totp-enroll" or "passkey-register"), in the same request: `set_password`
 (length rule and breach check), TOTP enrolment (`totp_enroll_start` seals a new secret into a
 pending enrolment, `totp_enroll_confirm` stores it once a code from it is right) and passkey
-registration. An emailed link, a recovery code or a password never authorises
-one. Each change is journaled.
+registration. The one exception is a forgotten password (`reset`), which needs the emailed link and
+a TOTP code. An emailed link, a recovery code or a password alone never authorises a change. Each
+change is journaled.
 """
 
 from __future__ import annotations
