@@ -10,12 +10,14 @@ import threading
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tickr import api
 from tickr import config as config_module
 from tickr.api import authlimit, contract
+from tickr.api.server import ApiServer
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK
 from tickr.cli import data_paths
@@ -1190,12 +1192,82 @@ def test_blocked_addresses_of_one_check_are_one_alert(cfg, tmp_path):
     guard, recorder = sentinel(cfg, Clock(AT), tmp_path)
     guard.relay()
     for n in range(3):
-        feed_line(path, "remote-auth-blocked", f"address 198.51.100.{n} refused", at="a")
+        feed_line(path, "remote-auth-blocked",
+                  f"address 198.51.100.{n} refused for 600 s after 5 failed pair checks", at="a")
     guard.relay()
     guard.relay()
     assert recorder.shown == [
-        f"Tickr: remote-auth-blocked | {watchdog.RELAYED} address 198.51.100.0 refused (at a); "
-        "2 more since the last check"]
+        f"Tickr: remote-auth-blocked | {watchdog.RELAYED} address 198.51.100.0 refused for "
+        "600 s after 5 failed pair checks (at a); 2 more since the last check"]
+
+
+def _token_blocked(path: Path, address: str) -> None:
+    """The line the API writes, from its own words, so a change of them is seen here."""
+    said = []
+    limiter = authlimit.AuthLimiter(10, 600, 100)
+    ApiServer.auth_blocked(SimpleNamespace(auth_limits={authlimit.TOKEN_ROUTE_KIND: limiter},
+                                           _report_block=said.append),
+                           authlimit.TOKEN_ROUTE_KIND, address)
+    feed_line(path, "remote-auth-blocked", said[0], at="a")
+
+
+SUMMARY = datetime(2026, 11, 17, 1, 5, tzinfo=UTC)  # 20:05 ET, blocked_addresses_summary_local
+
+
+def test_token_blocks_wait_for_one_summary_a_day(cfg, tmp_path):
+    path = feed(cfg)
+    feed_line(path, "disk-low", "before the first run")
+    shown = []
+
+    def check(at):  # a relaunched watchdog each time: what was summed up is on disk
+        guard, recorder = sentinel(cfg, Clock(at), tmp_path)
+        guard.check(at)
+        shown.extend(s for s in recorder.shown if "remote-auth-blocked" in s)
+
+    check(SUMMARY - timedelta(hours=3))
+    for address in ("198.51.100.1", "198.51.100.2", "198.51.100.1"):
+        _token_blocked(path, address)
+    check(SUMMARY - timedelta(minutes=1))
+    assert shown == []
+    check(SUMMARY)
+    assert len(shown) == 1
+    assert "failed token checks 3, addresses 2. First: address 198.51.100.1 refused" in shown[0]
+    _token_blocked(path, "198.51.100.3")
+    check(SUMMARY + timedelta(minutes=1))
+    assert len(shown) == 1  # the next day's
+    check(SUMMARY + timedelta(days=1))
+    assert len(shown) == 2 and "checks 1, addresses 1. First: address 198.51.100.3" in shown[1]
+    check(SUMMARY + timedelta(days=2))
+    assert len(shown) == 2  # none since: nothing is sent
+
+
+def test_a_state_from_before_the_summary_and_a_replaced_feed_lose_no_block(cfg, tmp_path):
+    path = feed(cfg)
+    feed_line(path, "disk-low", "x" * 500)
+    guard, recorder = sentinel(cfg, Clock(SUMMARY), tmp_path)
+    guard.relay()
+    del guard._state[watchdog.BLOCKED_SUMMARY]
+    _token_blocked(path, "198.51.100.1")
+    guard.relay()
+    guard.blocked_summary(SUMMARY)
+    assert len(recorder.shown) == 1 and "198.51.100.1" in recorder.shown[0]
+    path.write_text("", "utf-8")  # replaced by a shorter file
+    _token_blocked(path, "198.51.100.2")
+    guard.relay()
+    guard.blocked_summary(SUMMARY + timedelta(days=1))
+    assert len(recorder.shown) == 2 and "198.51.100.2" in recorder.shown[1]
+
+
+def test_a_sign_in_beside_a_token_block_is_relayed_at_once(cfg, tmp_path):
+    path = feed(cfg)
+    feed_line(path, "disk-low", "before the first run")
+    guard, recorder = sentinel(cfg, Clock(AT), tmp_path)
+    guard.relay()
+    _token_blocked(path, "198.51.100.1")
+    feed_line(path, "device-session", "device 'mac' signed in", at="a")
+    guard.relay()
+    assert recorder.shown == [
+        f"Tickr: device-session | {watchdog.RELAYED} device 'mac' signed in (at a)"]
 
 
 def test_a_full_table_is_its_own_alert_beside_blocked_addresses(cfg, tmp_path):

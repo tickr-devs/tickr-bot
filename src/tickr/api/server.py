@@ -234,8 +234,8 @@ WEB_READABLE = ("/status", "/account", "/days", "/bars", "/performance", "/journ
 MIN_SECRET_BYTES = 16
 ORIGIN = re.compile(r"^https://[a-z0-9.-]+$")  # a public origin: scheme and host only
 IPV6_BITS = 128  # length of an IPv6 address (protocol constant)
-TOKEN_ROUTE_KIND = "token"  # the budget names in the block log line and the alert
-PAIR_ROUTE_KIND = "pair"
+TOKEN_ROUTE_KIND = authlimit.TOKEN_ROUTE_KIND
+PAIR_ROUTE_KIND = authlimit.PAIR_ROUTE_KIND
 
 
 @dataclass(frozen=True)
@@ -807,7 +807,8 @@ class ApiServer(ThreadingHTTPServer):
         budget. The address is the caller's (never a token or code); `kind` names the budget."""
         limiter = self.auth_limits[kind]
         self._report_block(f"address {key} refused on the remote port for up to "
-                           f"{limiter.window} s after {limiter.failures} failed {kind} checks")
+                           f"{limiter.window} s after {limiter.failures} "
+                           f"{authlimit.failed_checks(kind)}")
 
     def auth_table_full(self, kind: str, refused: bool) -> None:
         """Once per spell: the `kind` table is full of addresses that still count, so new
