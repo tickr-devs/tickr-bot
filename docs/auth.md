@@ -598,8 +598,8 @@ security version (every sign-in ends) and puts the account back in setup; the pa
 follow with the setup token, as after an invite, and no grant is signed before both are set. A
 setup link not used within `[self_recovery] setup_link_seconds` ends the recovery and changes nothing.
 
-The trading API is told of the recovery of an account that `[bots]` names at its own origin,
-`[grant] audience`, and of no other (`src/tickr/auth/notices.py`):
+The trading API is told of the recovery of an account whose revoke events are posted to it, and
+of no other (`src/tickr/auth/notices.py`):
 `[self_recovery] notice_url` gets when it opens, the browser and system it was started from and a
 cancel token of its own, then null once it is over, whatever ended it. It raises the owner's alert
 (Telegram and push) and hands the token to a signed-in app after Face ID or Touch ID

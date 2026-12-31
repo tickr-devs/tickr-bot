@@ -32,10 +32,9 @@ SEAL_PURPOSE = "recovery-notice"
 def keep(work: Ceremony, cfg: AuthConfig, box: SecretBox, account: Account,
          cancel_token: str) -> None:
     """Have the trading API told of the recovery just opened, in the transaction that opens it.
-    It is the bot at [grant] audience: another bot's account, or one with no bot, is unknown to it,
-    and it would refuse the notice for good."""
-    own = cfg.for_account(account.id)
-    if own is not None and own[1] == cfg.grant.audience:
+    It is the bot the revoke events are posted to: another bot's account, or one with no bot, is
+    unknown to it, and it would refuse the notice for good."""
+    if account.id in cfg.posted_accounts:
         work.set_notice(account.id, box.seal(cancel_token.encode("ascii"), account.id,
                                              SEAL_PURPOSE))
 

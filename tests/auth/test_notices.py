@@ -133,9 +133,9 @@ def test_only_an_account_of_the_trading_apis_own_bot_is_told(ready, on, origin, 
     member = Account("9", "member@example.invalid", "member", True)
     bots = dict(on.bots)
     if origin == on.grant.audience:
-        bots["first"] = config.BotConfig(origin, ("1", member.id))
+        bots["first"] = config.BotConfig(origin, ("1", member.id), config.POSTED)
     elif origin is not None:
-        bots["second"] = config.BotConfig(origin, (member.id,))
+        bots["second"] = config.BotConfig(origin, (member.id,), "a" * 64)
     with store.ceremony() as work:
         work.add_account(member, datetime.now(UTC))
         notices.keep(work, replace(on, bots=bots), OUTBOX_BOX, member, "c" * 43)
