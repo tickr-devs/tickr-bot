@@ -775,6 +775,10 @@ devices_enabled = true
 # api/onboarding.py), relative to data_dir: display state shared by the site and the apps, never access, so it is kept
 # here and not in the sign-in store; read and written by the api server.
 onboarding_file = "onboarding.json"
+# File of each tickr.bot account's open recovery as tickr-auth last told it (POST /internal/recovery on revoke_port,
+# GET /signin/recovery, api/accountrecovery.py), relative to data_dir, owner-only: it holds the token that cancels the
+# recovery and decides no access; read and written by the api server.
+account_recovery_file = "account-recovery.json"
 # DELETE /devices calls (sign one device out, or every other one) one sign-in may make per device_sign_out_window_seconds,
 # count; a call over it is refused 429 sign_out_rate_limited with Retry-After. Every call counts, whatever its answer.
 # Counted per calling sign-in, so a stolen sign-in that spends its own calls never blocks the owner's other devices

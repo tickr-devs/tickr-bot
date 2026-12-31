@@ -381,7 +381,8 @@ live-activity-channel-probe`.
 `bot-did-not-start`, `bot-did-not-stop` (added in review), `preflight-failed`, `token-needs-confirmation`,
 `exit-refused`, `observers-stopped`, `strategy-not-loaded` (no entries this run: the active
 strategy or its settings version was refused), `not-flat-after-flatten`, `exit-not-filled`,
-`flatten-after-close`, `market-feed-down`, from the API `api-credentials-unexpected`, `risk-command-used`, `device-session`, `auth-authority`
+`flatten-after-close`, `market-feed-down`, from the API `api-credentials-unexpected`, `risk-command-used`, `device-session`,
+`account-recovery`, `auth-authority`
 and `remote-auth-blocked` (an address used up its failed-authentication budget on the remote port,
 docs/api.md); the API holds no Telegram credential (deploy-server.md, "The API holds no Webull
 credential"), so it writes them to the feed and the watchdog relays them to Telegram and push, marked
@@ -465,6 +466,18 @@ a later sign-in under the same name, and Telegram still get it. The push sender 
 the same kind of line when a signed-in device stopped refreshing and its push tokens are dropped
 ("signed out: it stopped refreshing"): that device gets no alerts until it signs in again; it is
 expected for a device you no longer use, and needs nothing else.
+
+### `account-recovery`
+
+The API raises one when tickr-auth says that a self-service recovery of an account was started
+(`POST /internal/recovery`, docs/api.md): somebody opened the link sent to the account's mailbox.
+It names the account, the browser and system it was started from and when the wait ends. After that
+the mailbox gets a link that sets up a new passkey, and every signed-in device is signed out. If
+that was not you, cancel it before then: in a signed-in app with Face ID or Touch ID, with the
+cancel link in the email, or by signing in with a passkey or the password and code; then change
+the mailbox's password, because somebody else can read it. It cannot be switched off and goes to the
+alerts feed; the watchdog relays it to Telegram and push like `device-session`. The end of a
+recovery raises nothing.
 
 ### `auth-authority`
 

@@ -66,6 +66,7 @@ _CRITICAL = frozenset({
     AlertKind.REMOTE_AUTH_BLOCKED,  # someone is guessing a device token or pairing code
     AlertKind.RISK_COMMAND_USED,  # entries turned back on or the bot started remotely
     AlertKind.DEVICE_SESSION,  # a device signed in or out with an account grant
+    AlertKind.ACCOUNT_RECOVERY,  # an account opens for a new setup unless somebody cancels
     AlertKind.AUTH_AUTHORITY,  # sign-ins refused (or allowed again) by tickr-auth's authority
     AlertKind.STRATEGY_NOT_LOADED,  # entries off for the whole run: never silent
     AlertKind.PROTECTION_CHANGE_IGNORED,  # a settings change the running bot did not take

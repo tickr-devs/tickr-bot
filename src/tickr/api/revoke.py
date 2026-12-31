@@ -1,5 +1,6 @@
-"""The revoke listener: a third loopback port (`[api] revoke_port`, 0 = off) that answers one
-request, POST /internal/revoke, from tickr-auth only. It is never put behind a proxy.
+"""The revoke listener: a third loopback port (`[api] revoke_port`, 0 = off) that answers two
+requests, POST /internal/revoke and POST /internal/recovery, from tickr-auth only. It is never put
+behind a proxy.
 
 tickr-auth sends {"event_id", "account", "security_version", "cause", "generation", "revision"}
 after a security change on the account (`parse_event`), with a bearer token whose SHA-256 is in
@@ -23,6 +24,10 @@ change. While `[api] auth_sync_enabled` is true, every event is also applied to 
 checkpoint (`ApiServer.reconciler`, api/authsync.py) after the floor, and a body without them
 is refused; while it is false they are only checked, and a body without them (from a tickr-auth
 older than this format) is still read.
+
+POST /internal/recovery {"account", "recovery"} (same token, api/accountrecovery.py) tells whether
+a self-service recovery of the account is open: 204 once the state is written; a new one raises
+the `account-recovery` alert first, so a crash in between repeats the alert rather than losing it.
 """
 
 from __future__ import annotations
@@ -36,7 +41,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from tickr.api import authsync, contract, devices, revocation
+from tickr.api import accountrecovery, authsync, contract, devices, revocation
 from tickr.api.server import (
     LOCAL_DEVICE,
     SIMULATOR_DEVICE,
@@ -52,6 +57,7 @@ from tickr.runtime.alerts import AlertKind
 from tickr.runtime.push_tokens import StoreError
 
 ROUTE = "/internal/revoke"
+RECOVERY_ROUTE = "/internal/recovery"
 BEARER = "Bearer "
 FIELDS = frozenset({"event_id", "account", "security_version", "cause", "generation",
                     "revision"})
@@ -95,7 +101,7 @@ class RevokeHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 - http.server's name
         settings = self.server.api.settings
-        if self.path != ROUTE:
+        if self.path not in (ROUTE, RECOVERY_ROUTE):
             self._error(404, "not_found")
             return
         if not ipaddress.ip_address(self.client_address[0]).is_loopback \
@@ -107,6 +113,12 @@ class RevokeHandler(BaseHTTPRequestHandler):
             return
         body = self._body()
         if body is None:
+            return
+        if self.path == RECOVERY_ROUTE:
+            self._recovery(body)
+            return
+        if not parse_event(body, sync=settings.auth_sync is not None):
+            self._error(400, "bad_request")
             return
         if settings.signin_rules is None or body["account"] not in settings.signin_rules.accounts:
             self._error(409, "unknown_account")
@@ -128,11 +140,34 @@ class RevokeHandler(BaseHTTPRequestHandler):
         sys.stderr.write(f"api revoke: event {body['event_id']} ({body['cause']}) applied for "
                          f"account {body['account']!r} at version {body['security_version']}: "
                          f"{len(ended)} sign-in(s) ended\n")
-        if not self._reconcile(body):
-            return
+        if self._reconcile(body):
+            self._done()
+
+    def _done(self) -> None:
         self.send_response(204)
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def _recovery(self, body: Any) -> None:
+        rules = self.server.api.settings.signin_rules
+        try:
+            account, recovery = accountrecovery.parse_notice(body)
+        except accountrecovery.RecoveryFileError:
+            self._error(400, "bad_request")
+            return
+        if rules is None or account not in rules.accounts:
+            self._error(409, "unknown_account")
+            return
+        try:
+            changed = tell_recovery(self.server.api, account, recovery)
+        except OSError as exc:
+            sys.stderr.write(f"api revoke: recovery notice not kept ({type(exc).__name__})\n")
+            self._error(503, "unavailable")
+            return
+        if changed:
+            sys.stderr.write(f"api revoke: a recovery of account {account!r} is "
+                             f"{'open' if recovery is not None else 'over'}\n")
+        self._done()
 
     def _reconcile(self, body: dict[str, Any]) -> bool:
         """Hand the event to the authority checkpoint (api/authsync.py) after the floor: the
@@ -165,7 +200,7 @@ class RevokeHandler(BaseHTTPRequestHandler):
         presented = hashlib.sha256(header[len(BEARER):].encode("utf-8")).hexdigest()
         return hmac.compare_digest(presented, expected)
 
-    def _body(self) -> dict[str, Any] | None:
+    def _body(self) -> Any:
         settings = self.server.api.settings
         if self.headers.get_content_type() != "application/json":
             self._error(415, "unsupported_media_type")
@@ -182,9 +217,8 @@ class RevokeHandler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
         except (ValueError, UnicodeDecodeError):
             body = None
-        if not parse_event(body, sync=settings.auth_sync is not None):
+        if body is None:
             self._error(400, "bad_request")
-            return None
         return body
 
     def _error(self, status: int, code: str) -> None:
@@ -274,13 +308,33 @@ def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
     return ended
 
 
-def _alert(api: ApiServer, text: str) -> None:
-    """One `device-session` alert; a failing alert never undoes the revoke."""
+def tell_recovery(api: ApiServer, account: str,
+                  recovery: accountrecovery.Recovery | None) -> bool:
+    """Keep what tickr-auth says about the account's recovery, alerting a new one; whether it was
+    news. An unreadable file is replaced: tickr-auth is asked for nothing but says all of it."""
+    path = api.settings.recovery_path
+    with api.recovery_lock:
+        try:
+            known = accountrecovery.load(path)
+        except accountrecovery.RecoveryFileError:
+            known = {}
+        new = accountrecovery.told(known, account, recovery)
+        if new is None:
+            return False
+        if recovery is not None:
+            _alert(api, accountrecovery.alert_text(account, recovery),
+                   AlertKind.ACCOUNT_RECOVERY)
+        _write_private(path, accountrecovery.render(new))
+    return True
+
+
+def _alert(api: ApiServer, text: str, kind: AlertKind = AlertKind.DEVICE_SESSION) -> None:
+    """One alert; a failing alert never undoes the change it tells."""
     if api.alerter is None:
         return
     try:
         with api.alert_lock:
-            api.alerter.alert(AlertKind.DEVICE_SESSION, text)
+            api.alerter.alert(kind, text)
             api.alerter.completed()
-    except Exception as exc:  # noqa: BLE001 - the revoke stands whatever the alert does
+    except Exception as exc:  # noqa: BLE001 - the change stands whatever the alert does
         sys.stderr.write(f"api revoke: alert failed ({type(exc).__name__})\n")

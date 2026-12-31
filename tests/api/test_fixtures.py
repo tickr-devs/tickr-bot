@@ -471,6 +471,16 @@ def documents() -> dict[str, object]:
             access_expires_in=900,
             refresh_token="0123456789abcdef0123456789abcdef.example-refresh-not-a-secret_0123",
             refresh_expires_in=2592000, step_up_key=True, refresh_bound=True),
+        # A recovery of the account started a quarter of an hour ago, from a browser that named
+        # itself and from one that did not, and none open.
+        "signin-recovery-v1": contract.SigninRecoveryV1(
+            True, T0 + timedelta(hours=23, minutes=45),
+            contract.RecoveryStartV1("Safari", "macOS")),
+        "signin-recovery-v1.unknown-browser": contract.SigninRecoveryV1(
+            True, T0 + timedelta(hours=23, minutes=45), contract.RecoveryStartV1(None, None)),
+        "signin-recovery-v1.none": contract.SigninRecoveryV1(False, None, None),
+        "signin-recovery-cancel-v1": contract.SigninRecoveryCancelV1(
+            "q3VbExampleCancelTokenOfThirtyTwoRandomByte"),
         "command-challenge-v1": contract.CommandChallengeV1(
             "q2X9vK3mT7pL1sN8wR4yB6dF0hJ5cE2a-_example-not-a-secret", T0 + timedelta(seconds=60)),
         **_broker(),
