@@ -132,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
             service.revoker.start()
         if cfg.email.enabled:
             service.mails = mail.Mails(cfg, store, secretbox.from_environment(
-                cfg.email.outbox_key_variable))
+                cfg.secrets.data_key_variable))
             mailer = sesmail.SesMailer(cfg.email, sesmail.make_client(
                 cfg.email, *sesmail.credentials(cfg.email)))
             sesmail.Worker(cfg.email, service.mails, mailer).start()

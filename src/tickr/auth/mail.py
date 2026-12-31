@@ -9,7 +9,7 @@ account's own budget: past it a request answers as usual and sends nothing.
 
 `queue` adds one mail in the caller's transaction, so a link and its mail exist together or not
 at all. The mail (recipient, language and the values its text needs, a link token among them) is
-sealed with AES-256-GCM under the outbox key, a fresh random nonce each time, the row id and the
+sealed with AES-256-GCM under the data key, a fresh random nonce each time, the row id and the
 kind as associated data, and is erased once sent, dropped or expired. A mail may wait until
 `due_at`. One queued at a security version is dropped when the account leaves it
 (`store.Ceremony.advance`); a notice of a change that already happened has none.
@@ -64,7 +64,7 @@ class Mailer(Protocol):
 class Mails:
     cfg: AuthConfig
     store: Store
-    box: SecretBox  # the outbox keys ([email] outbox_key_variable)
+    box: SecretBox  # the data keys ([secrets] data_key_variable)
 
     def allow(self, work: Any, kind: str, typed: str, address: str, now: datetime) -> None:
         """Count one request of `kind` for a typed address, or refuse it over budget."""
