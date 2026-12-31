@@ -170,6 +170,14 @@ the shared database the first time its bot opens it, after a verified backup
 - Migration v11 (2026-11-25) adds `orders.operator_resolved_at` (an order the operator resolved
   with `tickr resolve-order`): one way as well.
 
+
+## Device addresses before a rollback
+
+While `[api] device_addresses_enabled` is true the device list (`remote-devices.json`) keeps each
+sign-in's address. A release from before those fields refuses that file, and every device then
+answers `503`. To go back: set the switch to false on the running release, restart the api, let
+one request drop the kept addresses (`docs/api.md`, "Device addresses and places"), and only then
+roll back.
 ## Switching the trained model on
 
 The model is off (`[model] enabled = false`). While it is on it decides in the active strategy's
