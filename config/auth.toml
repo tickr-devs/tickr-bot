@@ -33,10 +33,11 @@ site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/
                "/live/proof", "/broker/grant", "/places/proof", "/email/request", "/email/sign-in",
                "/recovery/register/start", "/recovery/register/finish",
                "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
-               "/invite/register/finish", "/setup/password", "/setup/totp/enroll", "/methods"]
+               "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
+               "/invite/again", "/member/remove", "/methods"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
 site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes",
-                 "broker-key", "device-places", "member-invite"]
+                 "broker-key", "device-places", "member-invite", "member-invite-again", "member-remove"]
 
 [store]
 # The service's own data folder, absolute on a server (never the bot's data_dir); relative = to the repo root; read by the store.
@@ -278,7 +279,8 @@ code_bytes = 16
 codes_key_variable = "TICKR_AUTH_RECOVERY_CODE_KEY"
 
 [invite]
-# Whether the owner may invite a person (POST <prefix>/invite/*, challenge purpose "member-invite"); needs [passkey], [password] and
+# Whether the owner may invite, invite again and remove a person (POST <prefix>/invite/*, /setup/* and /member/remove, challenge
+# purposes "member-invite", "member-invite-again" and "member-remove"); needs [passkey], [password] and
 # [totp] enabled and [grant] web_enabled; false = all answer 404; read by the server.
 enabled = false
 # Seconds an invite's link stays usable for the account's first passkey (one day); read by invite.

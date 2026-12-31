@@ -64,7 +64,8 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           SETUP_REQUIRED: HTTPStatus.FORBIDDEN,
           invite.INVITE_REFUSED: HTTPStatus.UNAUTHORIZED,
           accountsetup.SETUP_REFUSED: HTTPStatus.UNAUTHORIZED,
-          invite.ACCOUNT_EXISTS: HTTPStatus.CONFLICT}
+          invite.ACCOUNT_EXISTS: HTTPStatus.CONFLICT,
+          invite.NO_MEMBER: HTTPStatus.NOT_FOUND}
 # Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
 # with the owner's address) can never block another (the owner's passkey).
 FACTORS = ("passkey", "password", "totp", "email")
@@ -271,6 +272,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/invite/register/finish": (invite_on, self._invite_finish),
                 "/setup/password": (invite_on, self._setup_password),
                 "/setup/totp/enroll": (invite_on, self._setup_totp),
+                "/invite/again": (invite_on, self._invite_again),
+                "/member/remove": (invite_on, self._member_remove),
                 "/methods": (True, self._methods),
             }
 
@@ -329,7 +332,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 # A sign-in names its app or site here, at the start; a factor proof names none.
                 wanted = self._client_ok(client) and set(body) - {"purpose", "client"} == set()
             else:
-                if purpose == passkey.PROOF_INVITE and not cfg.invite.enabled:
+                if purpose in passkey.MEMBER_PROOFS and not cfg.invite.enabled:
                     raise Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"})
                 wanted = set(body) - {"purpose"} == set()
             if purpose is None or not wanted:
@@ -429,6 +432,19 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self._shape(body, {"proof", "email"})
             return self._guarded(address, lambda: Answer(
                 HTTPStatus.OK, invite.create(service.factors, body["proof"], body["email"])))
+
+        def _invite_again(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"proof", "email"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, invite.again(service.factors, body["proof"], body["email"])))
+
+        def _member_remove(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"proof", "email"})
+
+            def run() -> Answer:
+                invite.remove(service.factors, body["proof"], body["email"])
+                return Answer(HTTPStatus.OK, {"status": "ok"})
+            return self._guarded(address, run)
 
         def _invite_start(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"invite"})

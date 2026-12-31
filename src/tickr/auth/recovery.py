@@ -52,18 +52,25 @@ def approve(cfg: AuthConfig, store: Store, account_id: str,
             handle = secrets.token_bytes(cfg.recovery.handle_bytes)
             work.set_user_handle(account_id, handle)
         db = work.db
-        db.execute("UPDATE recovery_approvals SET state = 'void', ended_at = ? WHERE "
-                   "account_id = ? AND state = 'open'", (now.isoformat(), account_id))
-        db.execute("DELETE FROM passkeys WHERE account_id = ?", (account_id,))
-        db.execute("DELETE FROM passwords WHERE account_id = ?", (account_id,))
-        db.execute("DELETE FROM totp WHERE account_id = ?", (account_id,))
-        recoverycodes.void(work, account_id, now)
-        version = work.advance(account_id, "recovery_approved", now)
+        version = retire(work, account_id, "recovery_approved", now)
         db.execute("INSERT INTO recovery_approvals VALUES (?, ?, ?, ?, 'open', ?, NULL)",
                    (digest(secret), account_id, version,
                     now.timestamp() + cfg.recovery.approval_seconds, now.isoformat()))
         work.journal(now, "recovery_approved", account_id, "factors retired")
     return passkey.b64url(secret)
+
+
+def retire(work: Any, account_id: str, cause: str, now: datetime) -> int:
+    """Retire every factor of the account (passkeys, password, TOTP, recovery codes, open
+    approvals) and raise its security version, which ends its sign-ins and every half-finished
+    ceremony; the new version."""
+    db = work.db
+    db.execute("UPDATE recovery_approvals SET state = 'void', ended_at = ? WHERE "
+               "account_id = ? AND state = 'open'", (now.isoformat(), account_id))
+    for table in ("passkeys", "passwords", "totp"):
+        db.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
+    recoverycodes.void(work, account_id, now)
+    return work.advance(account_id, cause, now)
 
 
 def register_start(factors: Factors, secret: object,
