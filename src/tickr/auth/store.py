@@ -550,10 +550,10 @@ class Ceremony:
         return _account(self.db.execute(f"SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?",
                                         (account_id,)).fetchone())
 
-    def _factor_added(self, account_id: str) -> None:
-        """End the account's setup, and every half-finished ceremony of it, once it has a passkey,
-        a password and TOTP; called by every write that adds one of them, so no path can add
-        the last one and leave setup on."""
+    def _factor_added(self, account_id: str, now: datetime) -> None:
+        """End the account's setup, with every half-finished ceremony and recovery of it, once it
+        has a passkey, a password and TOTP; called by every write that adds one of them, so no
+        path can add the last one and leave setup on."""
         ended = self.db.execute("UPDATE accounts SET setup_required = 0 WHERE id = ? AND "
                         "setup_required = 1 AND "
                         "EXISTS (SELECT 1 FROM passkeys WHERE account_id = accounts.id) AND "
@@ -561,6 +561,7 @@ class Ceremony:
                         "EXISTS (SELECT 1 FROM totp WHERE account_id = accounts.id)",
                         (account_id,)).rowcount
         if ended:
+            self.end_recovery(account_id, now, "the setup was finished")
             self.end_pending_of(account_id)
 
     def restart_setup(self, account_id: str) -> None:
@@ -660,7 +661,7 @@ class Ceremony:
         self.db.execute("INSERT INTO passkeys VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
                         (key.credential_id, key.account_id, key.user_handle, key.public_key,
                          key.sign_count, int(key.backup_eligible), now.isoformat()))
-        self._factor_added(key.account_id)
+        self._factor_added(key.account_id, now)
 
     def user_handle(self, account_id: str) -> bytes | None:
         row = self.db.execute("SELECT user_handle FROM accounts WHERE id = ?",
@@ -702,7 +703,7 @@ class Ceremony:
         self.db.execute("INSERT INTO passwords VALUES (?, ?, ?) ON CONFLICT(account_id) DO "
                         "UPDATE SET hash = excluded.hash, changed_at = excluded.changed_at",
                         (account_id, hashed, now.isoformat()))
-        self._factor_added(account_id)
+        self._factor_added(account_id, now)
 
     def account_by_email(self, email: str) -> Account | None:
         return _account(self.db.execute(f"SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE "
@@ -718,7 +719,7 @@ class Ceremony:
                         "UPDATE SET secret = excluded.secret, last_step = excluded.last_step, "
                         "created_at = excluded.created_at",
                         (account_id, sealed, step, now.isoformat()))
-        self._factor_added(account_id)
+        self._factor_added(account_id, now)
 
     def used_totp_step(self, account_id: str, step: int) -> None:
         self.db.execute("UPDATE totp SET last_step = MAX(last_step, ?) WHERE account_id = ?",

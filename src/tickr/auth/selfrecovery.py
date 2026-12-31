@@ -1,7 +1,6 @@
 """Every factor lost, or everything but the mailbox (docs/auth.md, "Self-service recovery"): an
 emailed link starts a recovery, the account opens for a new setup after `[self_recovery]
-wait_seconds`, and until then everyone who holds the mailbox, a signed-in device or an old factor
-can stop it.
+wait_seconds`, and until then everyone who holds the mailbox or an old factor can stop it.
 
 `request` answers the same way for every address and mails a start link. `start` opens the
 account's one recovery and mails a cancel link at once and the setup link for the end of the wait.
