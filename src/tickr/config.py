@@ -333,6 +333,7 @@ class ApiConfig:
     web_places_proof_max_seconds: int
     devices_enabled: bool
     onboarding_file: str
+    account_recovery_file: str
     device_sign_out_limit: int
     device_sign_out_window_seconds: int
     device_addresses_enabled: bool
