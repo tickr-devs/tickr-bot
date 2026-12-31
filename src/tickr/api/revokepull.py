@@ -43,7 +43,11 @@ BACK = "security changes of the account reach this bot again"
 
 
 class FetchError(Exception):
-    """No good answer; the text is the outcome (never the token)."""
+    """No good answer, and why: `outcome` is one of this module's texts, never the token."""
+
+    def __init__(self, outcome: str) -> None:
+        super().__init__(outcome)
+        self.outcome = outcome
 
 
 class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
@@ -124,7 +128,7 @@ class Puller:
                     or not all(revoke.parse_event(event, sync=sync) for event in events):
                 raise FetchError(UNREADABLE)
         except FetchError as exc:
-            self._outcome(str(exc))
+            self._outcome(exc.outcome)
             return False
         self._applied = []
         causes = set()
