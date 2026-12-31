@@ -145,6 +145,7 @@ def setup_finish(factors: Factors, token: object, credential: Any,
     with factors.store.ceremony() as work:
         found = work.pending(raw, REGISTER, now.timestamp()) if raw else None
         if found is None:
+            work.journal(now, "recovery_refused", None, f"no open {REGISTER}")
             raise Refusal(passkey.REFUSED, "no pending recovery registration")
         work.end_pending(raw)  # one attempt per registration; the link stays for another
         data = json.loads(found[1])

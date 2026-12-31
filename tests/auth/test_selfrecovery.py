@@ -234,6 +234,11 @@ def test_a_refused_new_passkey_leaves_the_account_and_the_link_as_they_were(read
         f, started["registration"], _device(started["options"]).registration(other),
         now=opens)) == passkey.REFUSED
     assert (store.read().account(OWNER), store.read().passkeys_of(OWNER)) == before
+    assert _refused(lambda: selfrecovery.setup_finish(  # one attempt per registration
+        f, started["registration"], {}, now=opens)) == passkey.REFUSED
+    line = store.read().db.execute(
+        "SELECT event, cause FROM journal ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert tuple(line) == ("recovery_refused", f"no open {selfrecovery.REGISTER}")
     selfrecovery.setup_start(f, setup, now=opens)
 
 
