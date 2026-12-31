@@ -2,7 +2,7 @@
 /internal/recovery, api/accountrecovery.py there), so that it alerts the owner and every signed-in
 app can cancel it.
 
-`selfrecovery.start` keeps one row per account the trading API lists (`notices`), with a cancel
+`selfrecovery.start` keeps one row per account of the trading API's bot (`notices`), with a cancel
 token of its own, sealed. What is said follows the store, never a queue: while the recovery's
 pending row lives the notice says when it opens, where it was started and that token; once it is
 gone, whatever ended it, the notice says null and the row goes. Said again after a restart, which
@@ -24,14 +24,18 @@ from typing import Any
 from tickr.auth import revoker
 from tickr.auth.config import AuthConfig
 from tickr.auth.secretbox import SecretBox
-from tickr.auth.store import BOT_ROLES, RECOVERY, Account, Ceremony, Store
+from tickr.auth.store import RECOVERY, Account, Ceremony, Store
 
 SEAL_PURPOSE = "recovery-notice"
 
 
-def keep(work: Ceremony, box: SecretBox, account: Account, cancel_token: str) -> None:
-    """Have the trading API told of the recovery just opened, in the transaction that opens it."""
-    if account.role in BOT_ROLES:
+def keep(work: Ceremony, cfg: AuthConfig, box: SecretBox, account: Account,
+         cancel_token: str) -> None:
+    """Have the trading API told of the recovery just opened, in the transaction that opens it.
+    It is the bot at [grant] audience: another bot's account, or one with no bot, is unknown to it,
+    and it would refuse the notice for good."""
+    own = cfg.for_account(account.id)
+    if own is not None and own[1] == cfg.grant.audience:
         work.set_notice(account.id, box.seal(cancel_token.encode("ascii"), account.id,
                                              SEAL_PURPOSE))
 

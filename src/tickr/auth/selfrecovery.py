@@ -87,7 +87,8 @@ def start(factors: Factors, mails: Mails, token: object, started_from: dict[str,
         cancel_token = _open(work, account, RECOVERY_CANCEL, {}, until)
         setup_token = _open(work, account, RECOVERY_SETUP, {"opens_at": opens_at}, until)
         # A cancel token of its own for the signed-in apps, handed over by the trading API.
-        notices.keep(work, mails.box, account, _open(work, account, RECOVERY_CANCEL, {}, until))
+        notices.keep(work, factors.cfg, mails.box, account,
+                     _open(work, account, RECOVERY_CANCEL, {}, until))
         version = account.security_version
         mails.queue(work, account, mailtext.RECOVERY_STARTED,
                     {"token": cancel_token, "opens_at": opens_at, "language": language},

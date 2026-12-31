@@ -15,10 +15,11 @@ with its other pending rows. Nothing here signs a grant.
 `again` (its own owner proof) starts a member over: every factor is retired, the account goes back
 to setup and a new invite replaces any other. It also brings a removed member back. `remove` (its
 own owner proof) disables the account, so it signs in no more. Both raise the security version,
-which ends the account's half-finished ceremonies; the trading API knows no member, so nothing is
-revoked there, and a session the site has open is the site's to end. Both refuse an account that
-is not a member, so neither can touch the owner. The three return who made the change (`by`, the
-owner's email) for the receipt the server signs.
+which ends the account's half-finished ceremonies; no revoke event of a member is queued, and a
+session the site has open is the site's to end. Both refuse an account that is not a member, so
+neither can touch the owner; `remove` also refuses a member `[bots]` names, whose positions and
+broker key would be left with nobody able to sign in to them. The three return who made the change
+(`by`, the owner's email) for the receipt the server signs.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ INVITE_REFUSED = "invite_refused"  # an unknown, used, ended or expired invite
 ACCOUNT_EXISTS = "account_exists"
 EMAIL_INVALID = "email_invalid"
 NO_MEMBER = "no_such_member"
+HAS_BOT = "has_bot"
 # The journal's word for each change refused, by the purpose of its proof.
 REFUSED_EVENTS = {passkey.PROOF_INVITE: "invite_refused",
                   passkey.PROOF_INVITE_AGAIN: "invite_again_refused",
@@ -88,6 +90,9 @@ def remove(factors: Factors, proof: Any, email: object,
     with factors.store.ceremony() as work:
         flows.proved(work, owner, now)
         member = _member(work, email, owner, passkey.PROOF_REMOVE, now)
+        if factors.cfg.for_account(member.id) is not None:
+            work.journal(now, REFUSED_EVENTS[passkey.PROOF_REMOVE], owner.id, "member has a bot")
+            raise Refusal(HAS_BOT, "member has a bot")
         close(work, member, now)
         return {"account": member.id, "email": member.email, "by": owner.email}
 

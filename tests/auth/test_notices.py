@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,7 +17,7 @@ from test_selfrecovery import FROM, _over, _started
 from test_selfrecovery import on as on  # noqa: F401 - fixtures
 from test_selfrecovery import ready as ready  # noqa: F401
 
-from tickr.auth import notices, revoker, selfrecovery
+from tickr.auth import config, notices, revoker, selfrecovery
 from tickr.auth.store import Account, Refusal
 
 TOKEN = "service-token"
@@ -125,13 +126,20 @@ def test_a_recovery_opened_before_the_last_ones_end_was_told(ready, on):  # noqa
     assert first != second
 
 
-def test_an_account_the_trading_api_does_not_list_is_not_told(ready):  # noqa: F811
+@pytest.mark.parametrize(("origin", "told"), [
+    (None, False), ("https://other.example.invalid", False), ("https://api.tickr.bot", True)])
+def test_only_an_account_of_the_trading_apis_own_bot_is_told(ready, on, origin, told):  # noqa: F811
     store = ready[2]
     member = Account("9", "member@example.invalid", "member", True)
+    bots = dict(on.bots)
+    if origin == on.grant.audience:
+        bots["first"] = config.BotConfig(origin, ("1", member.id))
+    elif origin is not None:
+        bots["second"] = config.BotConfig(origin, (member.id,))
     with store.ceremony() as work:
         work.add_account(member, datetime.now(UTC))
-        notices.keep(work, OUTBOX_BOX, member, "c" * 43)
-    assert store.read().notices() == []
+        notices.keep(work, replace(on, bots=bots), OUTBOX_BOX, member, "c" * 43)
+    assert [account for account, _ in store.read().notices()] == ([member.id] if told else [])
 
 
 def test_the_notice_is_posted_with_the_service_token():
