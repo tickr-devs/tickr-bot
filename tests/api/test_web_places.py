@@ -214,9 +214,11 @@ def config_with(**api):
     return replace(cfg, api=replace(cfg.api, **api))
 
 
-def test_the_config_switch_keeps_the_page_from_asking_as_shipped():
+def test_the_config_switch_decides_whether_the_page_may_ask():
     shipped = config.load(ROOT / "config" / "bot.toml")
-    assert server_module._web_places(shipped, RULES) is None
+    assert shipped.api.device_addresses_enabled
+    assert server_module._web_places(shipped, RULES) is not None
+    assert server_module._web_places(config_with(device_addresses_enabled=False), RULES) is None
     assert server_module._web_places(config_with(device_addresses_enabled=True,
                                                  web_places_proof_audience=""), RULES) is None
     assert server_module._web_places(config_with(device_addresses_enabled=True,
