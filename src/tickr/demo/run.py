@@ -36,7 +36,7 @@ import tarfile
 import tempfile
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Protocol
@@ -257,11 +257,16 @@ class Session:
     scenario: Scenario
     calendar: SessionCalendar
     day: date
-    history_days: list[date]
     chart: bool = False  # the demo day: D charts get [market] chart_days older days
     # Sessions between this one and the demo day (0: the demo day); with the place of each
     # history day it seeds the bars' texture, so no bar depends on the calendar date.
     sessions_before: int = 0
+    # The days before `day` with bars, never a caller's choice (`history_days`).
+    history_days: list[date] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.history_days = history_days(self.calendar, self.day,
+                                         config_module.load(self.config_path))
 
     def world(self, plans: tuple[SymbolPlan, ...],
               listed: tuple[tuple[str, str], ...] = (), start: str | None = None) -> World:
@@ -385,8 +390,8 @@ def replay(repo: Path, scenario: Scenario, today: date,
     days = sessions(calendar, today, len(scenario.past) + 1)
     for n, plans in enumerate((*scenario.past, scenario.today)):
         demo_day = n == len(scenario.past)
-        session = Session(config_path, scenario, calendar, days[n],
-                          history_days(calendar, days[n], cfg), demo_day, len(scenario.past) - n)
+        session = Session(config_path, scenario, calendar, days[n], demo_day,
+                          len(scenario.past) - n)
         world = session.world(plans, scenario.listed if demo_day else ())
         if demo_day:
             return cfg, session.day, _demo_day(session, world, cfg, log)
@@ -649,7 +654,7 @@ def _start_live(repo: Path, scenario: Scenario, played: Scenario, today: date,
     cfg = config_module.load(config_path)
     day = date.fromisoformat(str(fixture.manifest["demo_day"]))
     calendar = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
-    session = Session(config_path, played, calendar, day, history_days(calendar, day, cfg), True)
+    session = Session(config_path, played, calendar, day, True)
     world = session.world(played.today, played.listed, start=played.clock)
     try:  # bound first: requests queue on the port and are answered in a second or two
         # GET /config shows the demo's copy; the Lab replay stays off as before.

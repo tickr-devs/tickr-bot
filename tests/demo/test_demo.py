@@ -203,8 +203,7 @@ def test_demo_day_bars_do_not_depend_on_the_date():
     seen = []
     for today in (date(2026, 7, 15), date(2026, 11, 30), date(2026, 12, 1)):
         day = demo.sessions(calendar, today, 1)[0]
-        session = demo.Session(ROOT / "config" / "bot.toml", scenario, calendar, day,
-                               demo.history_days(calendar, day, cfg))
+        session = demo.Session(ROOT / "config" / "bot.toml", scenario, calendar, day)
         lengths = [session_minutes(calendar.day(d)) for d in (*session.history_days, day)]
         bars = _wall_bars(session.world(scenario.today), symbols)
         seen.append({s: _split(bars[s], lengths) for s in symbols})
@@ -245,8 +244,7 @@ def test_the_bot_gets_its_whole_bar_history_after_a_half_day(today):
     scenario = load(ROOT / "config" / "demo.toml")
     cfg = config.load(ROOT / "config" / "bot.toml")
     count = cfg.market_data.history_sessions
-    session = demo.Session(ROOT / "config" / "bot.toml", scenario, calendar, today,
-                           demo.history_days(calendar, today, cfg))
+    session = demo.Session(ROOT / "config" / "bot.toml", scenario, calendar, today)
     world = session.world(scenario.today[:1])
     symbol = scenario.today[0].symbol
     read = HistoryReader(world.feed, calendar, HistorySettings.from_config(cfg),
@@ -293,6 +291,9 @@ def test_folder_is_separate_and_only_a_demo_folder_is_replaced(tmp_path):
     real = config.load(root / "config" / "bot.toml").api
     assert cfg.api.port == real.demo_port
     assert cfg.api.demo_port == 0  # the demo's API forwards nowhere, never to itself
+    # No trade events: building their source loads the real broker's adapter.
+    assert config.load(root / "config" / "bot.toml").orders.trade_event_wakes
+    assert not cfg.orders.trade_event_wakes
     assert cfg.strategy.observers == scenario.observers
     assert (cfg.root / cfg.run.data_dir).is_relative_to(root / scenario.root_dir)
     assert config.trading_gate(cfg).open
