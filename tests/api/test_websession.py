@@ -409,7 +409,8 @@ def test_the_config_keeps_the_cookie_to_read_routes_and_apart_from_the_apps(tmp_
     on = cfg  # on as shipped, with tickr-auth's issuer and pinned key
     assert _web(on, RULES).read_routes == frozenset(cfg.api.web_read_routes)
     web = _web(on, RULES)
-    assert web.signin.issuer == cfg.api.web_signin_issuer != cfg.api.remote_signin_issuer
+    assert web.signin.issuer == cfg.api.web_signin_issuer == cfg.api.remote_signin_issuer
+    assert web.signin.audience != cfg.api.remote_signin_audience  # kept apart by audience
     assert _web(on, RULES).signin.require_version
     assert _web(replace(cfg, api=replace(cfg.api, web_session_enabled=False)), RULES) is None
     with pytest.raises(ConfigError, match="remote_signin_accounts"):
