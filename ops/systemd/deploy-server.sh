@@ -198,11 +198,12 @@ fi
 rm -f "$image_compose"
 
 # A further user's server runs the release's bot.toml with its own values (config/servers). The
-# first server has no suffix, and its aws.env may be older than the variable.
+# first server has no suffix, and its aws.env may be older than the variable. The file itself is on
+# every server: without it this one cannot be told from the first.
 aws_file=${TICKR_AWS_FILE:-/srv/tickr/etc/aws.env}
 suffix=""
-if [ -e "$aws_file" ] && ! suffix=$(sed -n 's/^TICKR_SERVER_SUFFIX=//p' "$aws_file"); then
-  echo "refused: server-unknown: $aws_file is unreadable; nothing was changed" >&2
+if [ ! -f "$aws_file" ] || ! suffix=$(sed -n 's/^TICKR_SERVER_SUFFIX=//p' "$aws_file"); then
+  echo "refused: server-unknown: $aws_file is missing or unreadable (the server's bootstrap writes it); nothing was changed" >&2
   exit 1
 fi
 if [ -n "$suffix" ]; then

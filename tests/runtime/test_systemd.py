@@ -502,6 +502,8 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
     for name in ("bot.toml", "compose.yaml"):
         (etc / name).chmod(0o644)
     (tmp_path / "registry.env").write_text(f"TICKR_IMAGE_REPOSITORY={REGISTRY}\n", "utf-8")
+    if not (tmp_path / "aws.env").exists():  # the first server's; `_on_server` wrote another's
+        (tmp_path / "aws.env").write_text("AWS_DEFAULT_REGION=us-east-1\n", "utf-8")
     return docker, systemctl, units, etc
 
 
@@ -1293,6 +1295,12 @@ def test_deploy_script_refuses_a_server_it_cannot_name(tmp_path, suffix, extra, 
     _on_server(tmp_path, suffix)
     done = _deploy(tmp_path, flat=True, **extra)
     assert done.returncode == 1 and f"refused: {cause}" in done.stderr
+    _nothing_changed(tmp_path)
+
+
+def test_deploy_script_refuses_a_server_without_its_aws_file(tmp_path):
+    done = _deploy(tmp_path, flat=True, TICKR_AWS_FILE=str(tmp_path / "lost.env"))
+    assert done.returncode == 1 and "refused: server-unknown" in done.stderr
     _nothing_changed(tmp_path)
 
 

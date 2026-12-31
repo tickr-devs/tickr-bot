@@ -20,6 +20,7 @@ import tomllib
 from pathlib import Path
 
 from tickr import overrides
+from tickr.api.server import settings_from_config
 from tickr.config import ConfigError, loads
 from tickr.settings_schema import flatten
 from tickr.version import CODE_ROOT
@@ -39,30 +40,58 @@ REQUIRED = frozenset({
     "api.web_signin_audience", "api.web_places_proof_audience", "broker_keys.grant_audience",
 })
 
+# One grant or proof must never pass for another kind.
+AUDIENCES = ("api.remote_signin_audience", "api.web_signin_audience",
+             "api.web_places_proof_audience", "broker_keys.grant_audience")
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text("utf-8")
+    except FileNotFoundError:
+        raise
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{path.name}: unreadable ({type(exc).__name__})") from exc
+
+
+def _plain(value: object) -> bool:
+    """A value JSON and TOML write alike: text, a boolean, a whole number or a list of texts."""
+    return isinstance(value, str | int) or (
+        isinstance(value, list) and all(isinstance(item, str) for item in value))
+
 
 def text_for(name: str, root: Path = CODE_ROOT) -> str:
-    """The bot.toml of server `name`, validated as a whole; `root` holds the release's config."""
+    """The bot.toml of server `name`, held to the loader's and the API's own start checks; `root`
+    holds the release's config."""
     if not NAME.fullmatch(name):
         raise ConfigError("the server's name must be lowercase letters, digits and dashes")
     base_file, own_file = root / "config" / "bot.toml", root / FOLDER / f"{name}.toml"
-    base = base_file.read_text("utf-8")
     try:
-        own = flatten(tomllib.loads(own_file.read_text("utf-8")))
+        base = _read(base_file)
+    except FileNotFoundError as exc:
+        raise ConfigError(f"{base_file.name} is missing") from exc
+    try:
+        own = flatten(tomllib.loads(_read(own_file)))
     except FileNotFoundError as exc:
         raise ConfigError(f"{FOLDER / own_file.name} is missing: this release does not know "
                           f"the server {name}") from exc
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+    except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{own_file.name}: not readable as TOML ({type(exc).__name__})") from exc
     if foreign := sorted(own.keys() - OWN):
         raise ConfigError(f"{own_file.name}: {', '.join(foreign)} may not differ between servers")
+    if odd := sorted(k for k, value in own.items() if not _plain(value)):
+        raise ConfigError(f"{own_file.name}: {', '.join(odd)} must be text, a boolean, a whole "
+                          "number or a list of texts")
     first = flatten(tomllib.loads(base))
     if same := sorted(k for k in REQUIRED if k not in own or own[k] == first[k]):
         raise ConfigError(f"{own_file.name}: {', '.join(same)} must be this server's own")
+    if len({own[key] for key in AUDIENCES}) < len(AUDIENCES):
+        raise ConfigError(f"{own_file.name}: {', '.join(AUDIENCES)} must all differ")
     try:
         text = overrides.overlaid(base, {key: json.dumps(value) for key, value in own.items()})
     except overrides.OverridesRefused as exc:
         raise ConfigError(f"{own_file.name}: {exc}") from exc
-    loads(text.encode("utf-8"), base_file, root)
+    settings_from_config(loads(text.encode("utf-8"), base_file, root))
     return text
 
 

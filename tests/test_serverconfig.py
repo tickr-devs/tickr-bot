@@ -70,11 +70,35 @@ def test_a_server_must_name_its_own_address(release, new):
         serverconfig.text_for("second", release)
 
 
-def test_a_value_the_bot_refuses_is_refused_here(release):
+@pytest.mark.parametrize("old,new,refusal", [
+    ("revoke_port = 0", 'revoke_port = "no"', "revoke_port"),
+    ("revoke_port = 0", "revoke_port = 1979-05-27", "api.revoke_port must be text"),
+    ("remote_signin_accounts = []", "remote_signin_accounts = [1979-05-27]",
+     "api.remote_signin_accounts must be text"),
+    # what the API would refuse at its start, after the release is installed
+    ("revoke_port = 0", "revoke_port = 8767", "revoke_port must be 0 or a port of its own"),
+    ("web_session_enabled = false", "web_session_enabled = true", "needs remote_signin_accounts"),
+    ('bound_session_origin = "https://second.tickr.bot"',
+     'bound_session_origin = "https://second.tickr.bot/"', "nothing after it"),
+    ("https://second.tickr.bot/web", "https://second.tickr.bot", "must all differ"),
+    ("https://second.tickr.bot/places", "https://second.tickr.bot/web", "must all differ"),
+    ("https://second.tickr.bot/broker", "https://second.tickr.bot/web", "must all differ"),
+])
+def test_a_value_the_bot_refuses_is_refused_here(release, old, new, refusal):
     own = _own(release)
-    own.write_text(own.read_text("utf-8").replace("revoke_port = 0", 'revoke_port = "no"'),
-                   "utf-8")
-    with pytest.raises(ConfigError):
+    text = own.read_text("utf-8")
+    assert old in text
+    own.write_text(text.replace(old, new, 1), "utf-8")
+    with pytest.raises(ConfigError, match=refusal):
+        serverconfig.text_for("second", release)
+
+
+@pytest.mark.parametrize("name", ["bot.toml", "servers/second.toml"])
+def test_a_file_that_cannot_be_read_is_one_cause(release, name):
+    path = release / "config" / name
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(ConfigError, match=f"{path.name}: unreadable"):
         serverconfig.text_for("second", release)
 
 
