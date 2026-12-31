@@ -11,9 +11,10 @@ Factor changes need a passkey assertion made for that one change (challenge purp
 "password-set", "totp-enroll" or "passkey-register"), in the same request: `set_password`
 (length rule and breach check), TOTP enrolment (`totp_enroll_start` seals a new secret into a
 pending enrolment, `totp_enroll_confirm` stores it once a code from it is right) and passkey
-registration. The one exception is a forgotten password (`reset`), which needs the emailed link and
-a TOTP code. An emailed link, a recovery code or a password alone never authorises a change. Each
-change is journaled.
+registration. The exceptions are a forgotten password (`reset`), which needs the emailed link and a
+TOTP code, and a self-service recovery (`selfrecovery`), which needs the emailed link and a wait
+during which any old factor stops it. An emailed link, a recovery code or a password alone never
+authorises a change. Each change is journaled.
 """
 
 from __future__ import annotations

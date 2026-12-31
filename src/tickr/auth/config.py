@@ -496,7 +496,12 @@ def _check(cfg: AuthConfig) -> None:
         # The wait is read from the request log, which is kept for one window.
         raise ConfigError("[email] resend_seconds: at most request_window_seconds")
     for where, seconds in (("[email] notice_seconds", cfg.email.notice_seconds),
-                           ("[reset] link_seconds", cfg.reset.link_seconds)):
+                           ("[reset] link_seconds", cfg.reset.link_seconds),
+                           ("[self_recovery] start_link_seconds",
+                            cfg.self_recovery.start_link_seconds),
+                           ("[self_recovery] wait_seconds", cfg.self_recovery.wait_seconds),
+                           ("[self_recovery] setup_link_seconds",
+                            cfg.self_recovery.setup_link_seconds)):
         if seconds < MINUTE:  # no mail can be written for less (mailtext)
             raise ConfigError(f"{where}: at least {MINUTE}")
     if cfg.email.ses_connect_timeout_seconds + cfg.email.ses_read_timeout_seconds \
