@@ -35,7 +35,7 @@ NEW_KEY_EXPONENT = 65537  # the usual RSA public exponent (F4)
 LIVE_TYPE = "tickr-live-proof+jwt"  # the bot's signin.LIVE_TYPE
 LIVE_USE = "live-proof"  # the bot's signin.LIVE_USE
 LIVE_PURPOSE = "live-on"  # the one action a Live proof confirms
-BINDING_CLAIM = "binding"  # the bot's binding of the Live-on intent being confirmed
+BINDING_CLAIM = "binding"  # the bot's binding being confirmed: a Live-on intent or a places showing
 # A places proof is a type of its own too (the bot's signin.PLACES_*): one showing of the device
 # list's addresses, for the binding the bot gave that browser session; `[places] proof_audience`.
 PLACES_TYPE = "tickr-places-proof+jwt"

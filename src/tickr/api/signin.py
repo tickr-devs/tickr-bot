@@ -46,7 +46,7 @@ VERSION_CLAIM = "sv"  # the account's security version when the grant was signed
 LIVE_TYPE = "tickr-live-proof+jwt"  # its header `typ`
 LIVE_USE = "live-proof"  # its `token_use`
 LIVE_PURPOSE = "live-on"  # its `purpose`: the one action it confirms
-BINDING_CLAIM = "binding"  # the bot's binding of the Live-on intent being confirmed
+BINDING_CLAIM = "binding"  # the bot's binding being confirmed: a Live-on intent or a places showing
 # A places proof (tickr-auth's grant.places_proof): one showing of the device list's addresses on
 # the site, for the binding the bot gave that browser session; its own type, checked by
 # `check_places_proof` with the same rules shape as a Live proof but its own audience.
@@ -94,7 +94,8 @@ class Rules:
 
 @dataclass(frozen=True)
 class LiveRules:
-    """What a Live proof must say: its own audience, the site's clients, the owner account."""
+    """What a Live proof or a places proof must say: its own audience, the site's clients, the
+    owner account."""
     issuer: str
     audience: str
     clients: frozenset[str]
@@ -107,7 +108,7 @@ class LiveRules:
 class LiveProof:
     account: str  # `sub`
     client: str  # `client_id`: the site
-    binding: str  # BINDING_CLAIM, compared by the caller with the intent it issued
+    binding: str  # BINDING_CLAIM, compared by the caller with the intent or showing it issued
     jti: str
     expires_at: datetime
     security_version: int  # VERSION_CLAIM, always present

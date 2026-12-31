@@ -786,8 +786,9 @@ device_sign_out_limit = 10
 device_sign_out_window_seconds = 600
 # Whether a sign-in keeps the client address it came from and the one its token was last used from (api/devices.py
 # About), for the device list's places: personal data, kept with the sign-in only (gone when it ends), shown only after a
-# fresh Face ID or Touch ID step-up for that one showing (POST /devices/places), never logged; off keeps none (those kept
-# earlier go at the next request) and POST /devices/places answers 404; read by the api server at start.
+# fresh Face ID or Touch ID step-up (apps) or passkey proof (the site's page) for that one showing (POST
+# /devices/places), never logged; off keeps none (those kept earlier go at the next request) and POST /devices/places
+# answers 404; read by the api server at start.
 device_addresses_enabled = false
 # The IP-to-city file (DB-IP "IP to City Lite", MaxMind DB form) the places are named from at read time, relative to the
 # repo root; "" names no place (addresses are still shown). Looked up locally, never sent anywhere (api/places.py); read

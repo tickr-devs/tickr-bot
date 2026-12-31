@@ -68,8 +68,8 @@ class SignedIn:
     account: Account
     credential_id: bytes
     client: str = ""  # the app or site the challenge was asked for; '' for a factor proof
-    # What the challenge was asked for: the bot's Live-on binding, or a broker key request
-    # (keygrant.bound); '' for any other.
+    # What the challenge was asked for: the bot's Live-on binding, its device-places binding,
+    # or a broker key request (keygrant.bound); '' for any other.
     binding: str = ""
 
 
