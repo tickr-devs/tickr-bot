@@ -54,7 +54,7 @@ class _Text:
 @dataclass(frozen=True)
 class _Kind:
     symbol: str  # static/web/mail/<symbol>-<theme>.png on the site
-    path: str  # the button's page on the site; $token is in the fragment, which no server or log sees
+    path: str  # the button's page on the site; the token is in the fragment, which no log sees
     texts: dict[str, _Text]
 
 
