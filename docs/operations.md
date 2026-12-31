@@ -477,7 +477,9 @@ that was not you, cancel it before then: in a signed-in app with Face ID or Touc
 cancel link in the email, or by signing in with a passkey or the password and code; then change
 the mailbox's password, because somebody else can read it. It cannot be switched off and goes to the
 alerts feed; the watchdog relays it to Telegram and push like `device-session`. The end of a
-recovery raises nothing.
+recovery raises nothing. When the alert says that the API's file of recoveries is unreadable, no app
+can show or cancel one: remove `[api] account_recovery_file` from the data folder and restart
+tickr-auth, which says every open recovery again.
 
 ### `auth-authority`
 

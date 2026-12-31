@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import stat
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -145,23 +146,30 @@ def test_a_recovery_that_ended_meanwhile_is_a_conflict(revoker):  # noqa: F811
                                           "signature": signature})[0] == 409
 
 
+@pytest.mark.parametrize("damage", ["an entry", "a folder"])
 def test_an_unreadable_file_is_refused_and_never_replaced_by_one_accounts_notice(
-        settings, revoker, alerts):  # noqa: F811
+        settings, revoker, damage):  # noqa: F811
     server, listener = revoker
     phone = sign_in(server, "valid", "Dana iPhone", PHONE, Key())
-    alerts.shown.clear()
+    raised = []  # every alert, without the alerter's own window for repeats
+    server.alerter = SimpleNamespace(alert=lambda kind, text: raised.append((kind.value, text)))
+    path = settings.recovery_path
     # Another account's recovery, open and whole, beside a damaged entry.
     damaged = json.dumps({ACCOUNT: {}, "2": OPEN})
-    settings.recovery_path.write_text(damaged, "utf-8")
+    path.write_text(damaged, "utf-8") if damage == "an entry" else path.mkdir()
     resp, payload = over_live(server, "GET", ROUTE, phone)
     assert resp.status == 503 and doc(payload)["cause"].startswith("account_recovery_unreadable")
     assert ask(server, "/challenge", phone, {})[0] == 503
-    assert tell(listener, None) == tell(listener, OPEN) == 503
-    assert settings.recovery_path.read_text("utf-8") == damaged
-    assert "account-recovery" in kinds(alerts)  # told of the new one all the same
-    settings.recovery_path.unlink()  # the repair: tickr-auth then says it again
+    assert tell(listener, None) == tell(listener, OPEN) == tell(listener, OPEN) == 503
+    ((kind, text),) = raised  # the new one is alerted all the same, once
+    assert kind == "account-recovery" and "The apps cannot" in text and CANCEL not in text
+    if damage == "an entry":
+        assert path.read_text("utf-8") == damaged
+        path.unlink()  # the repair: tickr-auth then says it again
+    else:
+        path.rmdir()
     assert tell(listener, OPEN) == 204
-    assert state(server, phone)["pending"] is True
+    assert state(server, phone)["pending"] is True and len(raised) == 1
 
 
 def test_the_route_takes_no_query_and_no_other_method(revoker):  # noqa: F811

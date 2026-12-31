@@ -317,19 +317,24 @@ def tell_recovery(api: ApiServer, account: str,
     with api.recovery_lock:
         try:
             known = accountrecovery.load(path)
-        except accountrecovery.RecoveryFileError:
-            if recovery is not None:
-                _alert(api, accountrecovery.alert_text(account, recovery),
-                       AlertKind.ACCOUNT_RECOVERY)
+        except (OSError, accountrecovery.RecoveryFileError):
+            _alert_recovery(api, account, recovery, kept=False)
             raise
         new = accountrecovery.told(known, account, recovery)
         if new is None:
             return False
-        if recovery is not None:
-            _alert(api, accountrecovery.alert_text(account, recovery),
-                   AlertKind.ACCOUNT_RECOVERY)
+        _alert_recovery(api, account, recovery)
         _write_private(path, accountrecovery.render(new))
     return True
+
+
+def _alert_recovery(api: ApiServer, account: str,
+                    recovery: accountrecovery.Recovery | None, kept: bool = True) -> None:
+    """Alert an open recovery once, however often its notice is refused and sent again."""
+    if recovery is not None and api.recovery_alerted.get(account) != recovery:
+        api.recovery_alerted[account] = recovery
+        _alert(api, accountrecovery.alert_text(account, recovery, kept),
+               AlertKind.ACCOUNT_RECOVERY)
 
 
 def _alert(api: ApiServer, text: str, kind: AlertKind = AlertKind.DEVICE_SESSION) -> None:

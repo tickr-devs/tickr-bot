@@ -109,10 +109,13 @@ def document(found: Recovery | None) -> SigninRecoveryV1:
                             started_from=RecoveryStartV1(found.browser, found.system))
 
 
-def alert_text(account: str, found: Recovery) -> str:
+def alert_text(account: str, found: Recovery, kept: bool = True) -> str:
+    """`kept` false: the file is unreadable, so no app can cancel until it is repaired."""
     where = " on ".join(name for name in (found.browser, found.system) if name) \
         or "an unknown browser"
     return (f"a recovery of account {account!r} was started from {where}. At "
             f"{found.opens_at:%Y-%m-%d %H:%M} UTC whoever has its mailbox can set up a new "
-            "passkey, and every device is signed out. If it was not you, cancel it: in a "
-            "signed-in app, with the link in the email, or by signing in")
+            "passkey, and every device is signed out. If it was not you, cancel it: "
+            + ("in a signed-in app, with the link in the email, or by signing in" if kept else
+               "with the link in the email or by signing in. The apps cannot: the API's file of "
+               "account recoveries is unreadable and needs repair (docs/operations.md)"))

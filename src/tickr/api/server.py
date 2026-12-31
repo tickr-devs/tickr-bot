@@ -773,6 +773,9 @@ class ApiServer(ThreadingHTTPServer):
         self.onboarding_lock = shared.onboarding_lock if shared is not None else threading.Lock()
         # One reader or writer of the open recoveries at a time (api/accountrecovery.py).
         self.recovery_lock = shared.recovery_lock if shared is not None else threading.Lock()
+        # Each account's recovery already alerted, for a notice that is refused and sent again
+        # (api/revoke.py, tell_recovery, under the lock above).
+        self.recovery_alerted: dict[str, accountrecovery.Recovery] = {}
         # DELETE /devices calls per calling sign-in (api/devicelist.py), shared by both listeners.
         self.sign_outs = shared.sign_outs if shared is not None else devicelist.SignOutBudget(
             settings.sign_out_limit, settings.sign_out_window_seconds)
