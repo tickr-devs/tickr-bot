@@ -339,11 +339,17 @@ def test_only_a_member_is_invited_again_or_removed(factors, cfg, email):
     with store.ceremony() as work:
         work.add_account(Account("2", "admin@example.invalid", "admin", True), datetime.now(UTC))
     before = store.read().authority()
-    for change in (_again, _remove):
+    for change, event in ((_again, "invite_again_refused"), (_remove, "member_remove_refused")):
         with pytest.raises(Refusal) as refused:
             change(f, store, cfg, owner, email)
         assert refused.value.code == invite.NO_MEMBER
+        assert _last_journal(store) == (event, "1", "no such member")
     assert store.read().authority() == before
+
+
+def _last_journal(store):
+    return tuple(store.read().db.execute(
+        "SELECT event, account_id, cause FROM journal ORDER BY id DESC LIMIT 1").fetchone())
 
 
 def test_each_owner_proof_serves_its_own_change_only(factors, cfg):
@@ -351,12 +357,15 @@ def test_each_owner_proof_serves_its_own_change_only(factors, cfg):
     account, device, _ = _set_up(factors, cfg, datetime.now(UTC))
     proofs = {invite.create: passkey.PROOF_INVITE, invite.again: passkey.PROOF_INVITE_AGAIN,
               invite.remove: passkey.PROOF_REMOVE}
+    events = {invite.create: "invite_refused", invite.again: "invite_again_refused",
+              invite.remove: "member_remove_refused"}
     for change, right in proofs.items():
         for wrong in set(proofs.values()) - {right}:
             with pytest.raises(Refusal, match="challenge unknown"):
                 change(f, _proof(store, cfg, owner, wrong), EMAIL)
         with pytest.raises(Refusal, match="not the owner"):  # a member's own proof
             change(f, _proof(store, cfg, device, right), EMAIL)
+        assert _last_journal(store) == (events[change], account, "not the owner")
     assert store.read().account(account).security_version == 0
 
 
