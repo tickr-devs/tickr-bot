@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from tickr.auth import keygrant
-from tickr.auth.config import BrokerConfig, GrantConfig, LiveConfig
+from tickr.auth.config import BrokerConfig, GrantConfig, LiveConfig, PlacesConfig
 
 ALGORITHM = "RS256"
 TOKEN_USE = "access"  # the claim the bot's signin.check expects
@@ -35,7 +35,12 @@ NEW_KEY_EXPONENT = 65537  # the usual RSA public exponent (F4)
 LIVE_TYPE = "tickr-live-proof+jwt"  # the bot's signin.LIVE_TYPE
 LIVE_USE = "live-proof"  # the bot's signin.LIVE_USE
 LIVE_PURPOSE = "live-on"  # the one action a Live proof confirms
-BINDING_CLAIM = "binding"  # the bot's binding of the Live-on intent being confirmed
+BINDING_CLAIM = "binding"  # the bot's binding being confirmed: a Live-on intent or a places showing
+# A places proof is a type of its own too (the bot's signin.PLACES_*): one showing of the device
+# list's addresses, for the binding the bot gave that browser session; `[places] proof_audience`.
+PLACES_TYPE = "tickr-places-proof+jwt"
+PLACES_USE = "places-proof"
+PLACES_PURPOSE = "device-places"
 
 
 class GrantKeyError(Exception):
@@ -74,6 +79,20 @@ class Signer:
             "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,
         }
         return self._signed(LIVE_TYPE, claims), live.proof_lifetime_seconds
+
+    def places_proof(self, places: PlacesConfig, account_id: str, client: str, binding: str,
+                     now: datetime, security_version: int) -> tuple[str, int]:
+        """A signed places proof: the owner `account_id`, at `security_version`, confirmed with a
+        fresh user-verified passkey one showing of the device addresses the bot bound to
+        `binding`, on the site `client`."""
+        issued = int(now.timestamp())
+        claims = {
+            "iss": self.rules.issuer, "aud": places.proof_audience, "sub": account_id,
+            "client_id": client, "token_use": PLACES_USE, "purpose": PLACES_PURPOSE,
+            BINDING_CLAIM: binding, "iat": issued, "exp": issued + places.proof_lifetime_seconds,
+            "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,
+        }
+        return self._signed(PLACES_TYPE, claims), places.proof_lifetime_seconds
 
     def broker_grant(self, broker: BrokerConfig, account_id: str, request: dict[str, Any],
                      now: datetime) -> tuple[str, int]:

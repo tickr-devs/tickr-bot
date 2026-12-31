@@ -46,7 +46,13 @@ VERSION_CLAIM = "sv"  # the account's security version when the grant was signed
 LIVE_TYPE = "tickr-live-proof+jwt"  # its header `typ`
 LIVE_USE = "live-proof"  # its `token_use`
 LIVE_PURPOSE = "live-on"  # its `purpose`: the one action it confirms
-BINDING_CLAIM = "binding"  # the bot's binding of the Live-on intent being confirmed
+BINDING_CLAIM = "binding"  # the bot's binding being confirmed: a Live-on intent or a places showing
+# A places proof (tickr-auth's grant.places_proof): one showing of the device list's addresses on
+# the site, for the binding the bot gave that browser session; its own type, checked by
+# `check_places_proof` with the same rules shape as a Live proof but its own audience.
+PLACES_TYPE = "tickr-places-proof+jwt"
+PLACES_USE = "places-proof"
+PLACES_PURPOSE = "device-places"
 
 
 class SignInRefused(Exception):
@@ -88,7 +94,8 @@ class Rules:
 
 @dataclass(frozen=True)
 class LiveRules:
-    """What a Live proof must say: its own audience, the site's clients, the owner account."""
+    """What a Live proof or a places proof must say: its own audience, the site's clients, the
+    owner account."""
     issuer: str
     audience: str
     clients: frozenset[str]
@@ -101,7 +108,7 @@ class LiveRules:
 class LiveProof:
     account: str  # `sub`
     client: str  # `client_id`: the site
-    binding: str  # BINDING_CLAIM, compared by the caller with the intent it issued
+    binding: str  # BINDING_CLAIM, compared by the caller with the intent or showing it issued
     jti: str
     expires_at: datetime
     security_version: int  # VERSION_CLAIM, always present
@@ -184,9 +191,10 @@ def check(token: str, key: PublicKey, rules: Rules, now: datetime) -> Grant:
     """The grant `token` carries, or SignInRefused with the first check that failed."""
     header, payload = signed_claims(token, key)
     # Claims are read only once the signature holds: nothing unsigned decides anything.
-    if header.get("typ") == LIVE_TYPE or payload.get("token_use") == LIVE_USE \
+    if header.get("typ") in (LIVE_TYPE, PLACES_TYPE) \
+            or payload.get("token_use") in (LIVE_USE, PLACES_USE) \
             or "purpose" in payload or BINDING_CLAIM in payload:
-        raise SignInRefused("a Live proof is not a grant")
+        raise SignInRefused("a Live or places proof is not a grant")
     if payload.get("iss") != rules.issuer:
         raise SignInRefused("the grant is from another issuer")
     audience = payload.get("aud")
@@ -218,22 +226,40 @@ def check_live_proof(token: str, key: PublicKey, rules: LiveRules, now: datetime
     """The Live proof `token` carries, or SignInRefused with the first check that failed. It
     says only that the owner account approved `binding` with a fresh user-verified passkey;
     the caller compares the binding with its own intent and spends that intent once."""
+    return _proof(token, key, rules, now, (LIVE_TYPE, LIVE_USE, LIVE_PURPOSE),
+                  "the token is not a Live proof", "the proof is not for turning Live on",
+                  "this account may not turn Live on")
+
+
+def check_places_proof(token: str, key: PublicKey, rules: LiveRules, now: datetime) -> LiveProof:
+    """The places proof `token` carries, or SignInRefused with the first check that failed: the
+    owner account approved one showing of the device addresses bound to `binding` with a fresh
+    user-verified passkey; the caller spends its own binding once."""
+    return _proof(token, key, rules, now, (PLACES_TYPE, PLACES_USE, PLACES_PURPOSE),
+                  "the token is not a places proof", "the proof is not for showing places",
+                  "this account may not see places")
+
+
+def _proof(token: str, key: PublicKey, rules: LiveRules, now: datetime,
+           profile: tuple[str, str, str], not_type: str, not_purpose: str,
+           not_account: str) -> LiveProof:
+    typ, use, purpose = profile
     header, payload = signed_claims(token, key)
-    if header.get("typ") != LIVE_TYPE:
-        raise SignInRefused("the token is not a Live proof")
+    if header.get("typ") != typ:
+        raise SignInRefused(not_type)
     if payload.get("iss") != rules.issuer:
         raise SignInRefused("the proof is from another issuer")
     if payload.get("aud") != rules.audience:  # one exact audience, never a list
         raise SignInRefused("the proof is for another audience")
-    if payload.get("token_use") != LIVE_USE or payload.get("purpose") != LIVE_PURPOSE \
+    if payload.get("token_use") != use or payload.get("purpose") != purpose \
             or "scope" in payload:
-        raise SignInRefused("the proof is not for turning Live on")
+        raise SignInRefused(not_purpose)
     expires_at = lifetime(payload, rules.max_lifetime_seconds, rules.clock_skew_seconds, now)
     client, account, jti = payload.get("client_id"), payload.get("sub"), payload.get("jti")
     if not isinstance(client, str) or client not in rules.clients:
         raise SignInRefused("the proof is for another client")
     if not isinstance(account, str) or account not in rules.accounts:
-        raise SignInRefused("this account may not turn Live on")
+        raise SignInRefused(not_account)
     if not isinstance(jti, str) or not jti:
         raise SignInRefused("the proof has no id")
     version, binding = payload.get(VERSION_CLAIM), payload.get(BINDING_CLAIM)

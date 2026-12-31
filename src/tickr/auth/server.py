@@ -240,6 +240,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/live/proof": (cfg.passkey.enabled and cfg.live.enabled, self._live_proof),
                 "/broker/grant": (cfg.passkey.enabled and cfg.broker.enabled,
                                   self._broker_grant),
+                "/places/proof": (cfg.passkey.enabled and cfg.places.enabled,
+                                  self._places_proof),
                 "/email/request": (email_on, self._email_request),
                 "/email/sign-in": (email_on, self._email_sign_in),
                 "/recovery/register/start": (recovery_on, self._recovery_start),
@@ -292,10 +294,10 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 wanted = (self._from_site and self._client_ok(client)
                           and set(body) == {"purpose", "client", "request"}
                           and binding is not None)
-            elif purpose == passkey.LIVE:
+            elif purpose in (passkey.LIVE, passkey.PLACES):
                 # Only the site asks, for its own client and one binding the bot issued; the
                 # binding is checked again by the bot against the intent it holds.
-                if not cfg.live.enabled:
+                if not (cfg.live.enabled if purpose == passkey.LIVE else cfg.places.enabled):
                     raise Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"})
                 wanted = (self._from_site and self._client_ok(client)
                           and set(body) == {"purpose", "client", "binding"}
@@ -453,6 +455,28 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                                                         signed.binding, now,
                                                         account.security_version)
             return Answer(HTTPStatus.OK, {"proof": proof, "expires_in": lifetime})
+
+        def _places_proof(self, body: dict[str, Any], address: str) -> Answer:
+            """A places proof for the owner who just confirmed, with a fresh user-verified
+            passkey (the challenge of purpose device-places), one showing of the device
+            addresses the bot bound to its binding. Only the site asks; the bot checks the proof
+            against the binding it gave that browser session and spends it once."""
+            self._shape(body, {"credential"})
+            if not self._from_site:
+                raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
+
+            def run() -> Answer:
+                signed = passkey.sign_in(service.store, cfg.passkey, body["credential"],
+                                         purpose=passkey.PLACES,
+                                         account_allowed=self._budget("passkey"))
+                now = datetime.now(UTC)
+                self._owner_confirmed(signed, "places_proof", now,
+                                      well_formed=_binding_ok(signed.binding))
+                proof, lifetime = service.signer.places_proof(
+                    cfg.places, signed.account.id, signed.client, signed.binding, now,
+                    signed.account.security_version)
+                return Answer(HTTPStatus.OK, {"proof": proof, "expires_in": lifetime})
+            return self._guarded(address, run)
 
         def _broker_grant(self, body: dict[str, Any], address: str) -> Answer:
             """A broker grant for the one request the owner just confirmed with a fresh

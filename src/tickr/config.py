@@ -329,6 +329,8 @@ class ApiConfig:
     web_cors_max_age_seconds: int
     web_read_routes: tuple[str, ...]
     web_broker_keys_enabled: bool
+    web_places_proof_audience: str
+    web_places_proof_max_seconds: int
     devices_enabled: bool
     onboarding_file: str
     device_sign_out_limit: int

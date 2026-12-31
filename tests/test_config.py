@@ -150,6 +150,10 @@ SAME_NAME_DIFFERENT_MEANING = {
     "history_max_pages": "different routes: [brokers.webull.probe] probe H2, "
                          "[brokers.webull.<environment>] display read",
     "enabled": "different switches: [model], [live_activity], [offsite_alarm]",
+    "proof_audience": "different tokens of tickr-auth: [live] the Live proof, [places] the "
+                      "places proof",
+    "proof_lifetime_seconds": "different tokens of tickr-auth: [live] the Live proof, [places] the "
+                              "places proof",
     "atr_period": "research.toml measures moves in ATR itself, not the strategy indicator",
     "environment": "config/demo.toml names the demo run, bot.toml [run] the real one",
     "observers": "config/demo.toml is the demo copy of bot.toml [strategy] observers",
