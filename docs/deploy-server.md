@@ -7,7 +7,10 @@ The earlier local Mac mode (launchd jobs) is gone.
 **Alerts.** The alert channel is Telegram, which works on any host (the iMessage and Mac
 notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
 `TICKR_TELEGRAM_CHAT_ID` in the env file; without them preflight refuses the start with
-`alert-channel-missing` and the bot job never starts the bot. App push (APNs) comes later.
+`alert-channel-missing` and the bot job never starts the bot. A further server
+whose user has no Telegram bot says `[alerts] main_channel = "push"` in its own config: its env file
+then needs the three APNs variables instead, and its bot starts only once an iPhone or iPad is signed
+in and registered for alerts. Its off-server alarm still writes to the operator's Telegram.
 
 ## Files
 

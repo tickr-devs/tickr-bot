@@ -117,10 +117,13 @@ Every run prints JSON lines (`"record": "preflight" | "alert" | "bot-exit"`) to 
 3. Calendar knows today (New York date).
 4. Credential variables named in the active `[brokers.webull.<environment>]` table are set. Only the names are
    checked and reported, never the values.
-5. There is an alert channel (cause `alert-channel-missing`): Telegram is set up, that is
-   `[alerts] bot_token_variable` or `chat_id_variable` is set. The same on every operating
-   system; without it the start is refused, because nobody could be told. Presence only, never
-   the value.
+5. The main alert channel, `[alerts] main_channel`, is set up (cause `alert-channel-missing`):
+   Telegram, that is `[alerts] bot_token_variable` or `chat_id_variable` is set, or the apps' push.
+   The same on every operating system; without it the start is refused, because nobody could be
+   told. Presence only, never the value. With the push as the main channel an iPhone or iPad whose
+   sign-in holds must be registered for alerts (cause `alert-push-no-device`), unless a trade is open, so a restart always
+   goes back to guarding a position; whether that phone's
+   settings allow notifications cannot be checked from here.
 6. When Telegram is set up, both of its variables are set (cause `alert-telegram-missing`).
 7. Broker token folder `<data_dir>/<token_dir>` exists (cause `token-dir-missing`) and is closed to
    other accounts on the machine, no group or other permission bits (cause `token-dir-open`;
@@ -805,7 +808,7 @@ is a separate process that covers this:
 - Every check and alert is one JSON line in `data/watchdog.jsonl` (`[runtime]
   watchdog_journal_file`) and in its container log.
 - It does not exit on its own.
-- With no alert channel (Telegram not set up) it writes a `watchdog-alert-channel-refused`
+- With no alert channel (the main one not set up) it writes a `watchdog-alert-channel-refused`
   line (`alert-channel-missing`), still runs and journals, and never exits 0, so the scheduler
   shows a failed job.
 

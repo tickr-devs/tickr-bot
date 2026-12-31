@@ -668,6 +668,9 @@ class RuntimeConfig:
     run_facts_file: str
 
 
+MAIN_CHANNELS = ("telegram", "push")  # [alerts] main_channel, as named in runtime.alerts
+
+
 @dataclass(frozen=True)
 class AlertsConfig:
     dedupe_window_seconds: Decimal
@@ -675,6 +678,7 @@ class AlertsConfig:
     fence_alert_after_seconds: Decimal
     feed_file: str
     routing_file: str
+    main_channel: str  # one of MAIN_CHANNELS: the bot does not start without it
     bot_token_variable: str
     chat_id_variable: str
     telegram_host: str
@@ -1592,6 +1596,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None,
     if not built["alerts"].feed_file.strip():
         raise ConfigError("[alerts] feed_file must name a file")
     alerts_cfg = built["alerts"]
+    if alerts_cfg.main_channel not in MAIN_CHANNELS:
+        raise ConfigError("[alerts] main_channel must be one of " + ", ".join(MAIN_CHANNELS))
     if bool(alerts_cfg.bot_token_variable.strip()) != bool(alerts_cfg.chat_id_variable.strip()):
         raise ConfigError("[alerts] bot_token_variable and chat_id_variable must both name a "
                           "variable or both be empty")

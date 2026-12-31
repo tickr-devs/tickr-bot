@@ -166,7 +166,8 @@ day by `operator-hold`. See "Preflight checks" in [operations.md](operations.md#
 | `disk-low` | Too little free disk space. | Free space. |
 | `calendar-unknown` | Cannot tell if today is a trading day. | See the calendar causes. |
 | `credentials-missing` | A broker key variable is not set. | Set the named variable (the message names it, never its value). |
-| `alert-channel-missing` | No alert channel is set up: neither Telegram variable is set. | Set both Telegram variables (operations.md, setup step 2). |
+| `alert-channel-missing` | The main alert channel (`[alerts] main_channel`) is not set up: none of its variables is set. | Set the variables the message names (Telegram: operations.md, setup step 2). |
+| `alert-push-no-device` | The push is the main alert channel and no signed-in iPhone or iPad is registered for alerts, with no trade open. | Sign in to the app on one and allow notifications. |
 | `alert-telegram-missing` | Only one of the two Telegram variables is set (bot token or chat id). | Set both named variables, or neither to turn Telegram off. |
 | `alert-push-missing` | Some of the three APNs variables (key id, team id, key) are set, not all. | Set all three named variables, or none to turn push off. |
 | `alert-push-key-unreadable` | The APNs key variable is not base64. | Set it to `base64 -i AuthKey_<key id>.p8` (one line). |

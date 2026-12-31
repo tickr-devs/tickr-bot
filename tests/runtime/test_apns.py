@@ -503,9 +503,19 @@ def test_default_notifier_adds_push_once_set_up_and_given_the_data_folder(tmp_pa
     assert isinstance(no_folder, Channels) and PUSH not in no_folder.background
 
 
-def test_push_is_never_the_only_channel(tmp_path, environ):
-    """Push reaches nobody until a phone registered: with no other owner channel there is no
-    notifier at all, so the watchdog and preflight refuse instead of starting deaf."""
+def test_push_as_the_main_channel_needs_no_telegram_and_telegram_alone_is_not_enough(
+        tmp_path, environ):
+    push = replace(APNS, main_channel="push", bot_token_variable="TICKR_TEST_TG_TOKEN",
+                   chat_id_variable="TICKR_TEST_TG_CHAT")
+    assert default_notifier(push, environ, data_dir=tmp_path).background == (PUSH,)
+    telegram = {push.bot_token_variable: "set", push.chat_id_variable: "set"}
+    assert default_notifier(push, {**environ, **telegram},
+                            data_dir=tmp_path).background == (TELEGRAM, PUSH)
+    assert default_notifier(push, telegram, data_dir=tmp_path) is None
+
+
+def test_push_is_never_the_only_channel_where_telegram_is_the_main_one(tmp_path, environ):
+    """There is no notifier at all then, so the watchdog and preflight refuse."""
     assert default_notifier(APNS, environ, data_dir=tmp_path) is None
     feed = tmp_path / "alerts.jsonl"
     assert default_notifier(APNS, environ, feed=feed, data_dir=tmp_path) is None

@@ -1,6 +1,7 @@
 """Owner alerts (spec section 11): a Telegram message to the owner's chat and a line in the
-alerts feed file (`[alerts] feed_file`), which a Claude session waits on. Telegram is the one
-channel that works on a server; the apps' APNs push (`ApnsNotifier`) is only ever an extra one.
+alerts feed file (`[alerts] feed_file`), which a Claude session waits on, and the apps' APNs push
+(`ApnsNotifier`). `[alerts] main_channel` names the one that must be there: Telegram, or the push on
+a server whose user has no Telegram bot. The other is an extra one.
 
 `Alerter.alert(kind, text)` never raises and never retries. It returns an `AlertOutcome` that the
 caller always writes to its journal, whether the notification was shown, suppressed as a repeat,
@@ -983,6 +984,12 @@ def _once(channel: Notifier, name: str, kind: str | None, title: str, text: str,
     return run
 
 
+def main_channel_names(config: AlertsConfig) -> tuple[str, ...]:
+    """NAMES of the variables that set up the main channel, for a message about its absence."""
+    return apns_names(config) if config.main_channel == PUSH else (config.bot_token_variable,
+                                                                   config.chat_id_variable)
+
+
 def default_notifier(config: AlertsConfig, environ: Mapping[str, str] = os.environ,
                      feed: Path | None = None,
                      data_dir: Path | None = None,
@@ -991,16 +998,18 @@ def default_notifier(config: AlertsConfig, environ: Mapping[str, str] = os.envir
     """The channels for this machine: Telegram once one of its variables is set, the apps' push
     once an APNs variable is set (given the data folder that holds their device tokens) and,
     given its path, the alerts feed file, all in the background because the network can take
-    seconds and the bot's loop must not wait for it. None when Telegram is not set up: the feed
-    file alone is not a way to reach the owner (preflight refuses, `alert-channel-missing`). The
-    same on every operating system.
+    seconds and the bot's loop must not wait for it. None while `[alerts] main_channel` is not set
+    up: neither the feed file nor the other channel alone is a way to reach the user (preflight
+    refuses, `alert-channel-missing`). The same on every operating system.
 
-    The push is only ever an extra channel: it reaches nobody until a phone registered, the
-    token is still valid and notifications are allowed, none of which can be proved here. So
-    without Telegram there is no notifier (None), push or not."""
-    if not telegram_on(config, environ):
+    With the push as the main channel this says only that it is set up; that a phone is
+    registered is preflight's check (`alert-push-no-device`), because phones come and go while
+    the bot runs."""
+    if not {TELEGRAM: telegram_on, PUSH: apns_on}[config.main_channel](config, environ):
         return None
-    background: list[tuple[str, Notifier]] = [(TELEGRAM, TelegramNotifier(config, environ))]
+    background: list[tuple[str, Notifier]] = []
+    if telegram_on(config, environ):
+        background.append((TELEGRAM, TelegramNotifier(config, environ)))
     if apns_on(config, environ) and data_dir is not None:
         # Imported here: alert_routing imports this module (its delivery names).
         from tickr.runtime.alert_routing import LOCKED

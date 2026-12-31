@@ -2,9 +2,9 @@
 
 Each user's bot runs on a server of its own from the same release. `config/servers/<name>.toml`
 holds what one server changes, and only the keys in `OWN` may be there: its addresses, its
-accounts and the hosts its market data comes from. A trading rule, a limit or the environment is
-the same on every server, so a change to `config/bot.toml` reaches all of them. The first server
-has no such file and runs `config/bot.toml` as it is.
+accounts, its alert channel and the hosts its market data comes from. A trading rule, a limit or
+the environment is the same on every server, so a change to `config/bot.toml` reaches all of them.
+The first server has no such file and runs `config/bot.toml` as it is.
 
 `python -m tickr.serverconfig <name>` prints the text a deploy writes to the server's bot.toml;
 `ops/systemd/deploy-server.sh` refuses a further server whose bot.toml is not exactly that text.
@@ -32,12 +32,14 @@ OWN = frozenset({
     "api.web_session_enabled", "api.web_signin_audience", "api.web_places_proof_audience",
     "api.revoke_port", "api.revoke_pull_url", "broker_keys.grant_audience",
     "massive.api_host", "massive.stream_host",
+    "alerts.main_channel", "offsite_alarm.telegram_text",
 })
 # A further server must say these itself: with the first server's value it would take the sign-ins
-# of the first server's user.
+# of the first server's user, or its alarm would name the wrong server.
 REQUIRED = frozenset({
     "api.remote_signin_accounts", "api.remote_signin_audience", "api.bound_session_origin",
     "api.web_signin_audience", "api.web_places_proof_audience", "broker_keys.grant_audience",
+    "offsite_alarm.telegram_text",
 })
 
 # One grant or proof must never pass for another kind.

@@ -4,18 +4,21 @@ import base64
 import json
 import re
 import sqlite3
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from tickr import config as config_module
+from tickr.api.contract import PushPlatform, PushTokenKind
 from tickr.runtime.preflight import (
     BYTES_PER_MB,
     ExitCode,
     PreflightCause,
     run_preflight,
 )
+from tickr.runtime.push_tokens import PushToken, PushTokenStore
 from tickr.store import Store
 from tickr.version import ENV_VARIABLE
 
@@ -26,6 +29,7 @@ HALF_DAY = datetime(2026, 11, 27, 13, 30, tzinfo=UTC)
 NEXT_YEAR = datetime(2028, 1, 4, 13, 30, tzinfo=UTC)  # past the last calendar file
 CANARY = "canary-secret-value-7f3a"
 PLENTY = 10**6 * BYTES_PER_MB
+FAMILY = "0123456789abcdef" * 2  # a sign-in
 MAC = "darwin"  # the owner's Mac
 LINUX = "linux"  # a server or container
 SHA = "0123456789abcdef0123456789abcdef01234567"  # the image's code version (no .git here)
@@ -464,8 +468,101 @@ def test_push_check_loads_the_key_so_a_wrong_key_refuses_the_start(config_path, 
     assert "BEGIN" not in summary and "AAAA" not in summary and _b64(content) not in summary
 
 
+def _register(config_path: Path, holder: str = "iPhone", session_family: str | None = FAMILY,
+              **changes) -> None:
+    """One push registration by sign-in FAMILY; the device list says `session_family` holds
+    `holder` (None: it is not listed)."""
+    cfg = config_module.load(config_path)
+    data = cfg.root / cfg.run.data_dir
+    token = replace(PushToken(PushTokenKind.ALERT, "ab" * 32, "production", "bot.tickr.ios",
+                              PushPlatform.IOS, MONDAY, MONDAY + timedelta(days=1), FAMILY),
+                    **changes)
+    PushTokenStore(data / cfg.alerts.push_tokens_file).register(holder, token)
+    rows = [] if session_family is None else [{"name": holder, "session": {
+        "family": session_family, "account": "2", "security_version": 0}}]
+    (data / cfg.api.remote_devices_file).write_text(json.dumps({"devices": rows}), "ascii")
+    (data / cfg.api.remote_revocation_file).write_text(
+        json.dumps({"accounts": {"2": 0}, "unbound_revoked": False}), "ascii")
+
+
+def _push_is_main(config_path: Path) -> dict[str, str]:
+    text = config_path.read_text("utf-8")
+    assert text.count('main_channel = "telegram"') == 1
+    config_path.write_text(text.replace('main_channel = "telegram"', 'main_channel = "push"'),
+                           "utf-8")
+    return _apns_only(config_path, _p8())
+
+
+def test_push_as_the_main_channel_starts_once_a_phone_is_registered(config_path):
+    environ = _push_is_main(config_path)
+    before = _run(config_path, environ)
+    assert before.cause is PreflightCause.ALERT_PUSH_NO_DEVICE and before.blocks_start
+    _register(config_path)
+    after = _run(config_path, environ)
+    assert after.cause is None
+    assert next(c.detail for c in after.checks if c.name.value == "alert-channel") == "push"
+
+
+@pytest.mark.parametrize("registration", [
+    {"platform": PushPlatform.MACOS},  # not carried along
+    {"kind": PushTokenKind.ACTIVITY_START},  # takes no alerts
+    {"expires_at": MONDAY},  # its sign-in has run out
+    {"session_family": None},  # signed out
+    {"session_family": "f" * 32},  # another sign-in holds the name now
+    {"holder": "simulator", "session_family": None, "family": None, "expires_at": None},
+])
+def test_a_registration_that_reaches_no_phone_does_not_count(config_path, registration):
+    environ = _push_is_main(config_path)
+    _register(config_path, **registration)
+    assert _run(config_path, environ).cause is PreflightCause.ALERT_PUSH_NO_DEVICE
+
+
+@pytest.mark.parametrize(("closed_at", "starts"), [
+    (None, True), ("2026-11-16T14:00:00Z", False)])
+def test_a_signed_out_phone_does_not_keep_the_bot_from_an_open_trade(
+        config_path, closed_at, starts):
+    environ = _push_is_main(config_path)
+    _register(config_path, session_family=None)
+    cfg = config_module.load(config_path)
+    store = Store.open(cfg.database, busy_timeout_seconds=1)
+    run = store.start_run(environment=cfg.environment_name, config_digest="0", strategy="s",
+                          strategy_version="1", code_version="0")
+    with store.transaction():
+        store.execute(
+            "INSERT INTO trades(trade_id, run_id, symbol, state, entry_quantity, "
+            "entry_limit_price, stop_price, planned_loss_usd, opened_at, closed_at) "
+            "VALUES ('t', ?, 'ABC', ?, '1', '5', '4', '1', '2026-11-16T13:00:00Z', ?)",
+            (run, "closed" if closed_at else "open", closed_at))
+    store.close()
+    result = _run(config_path, environ)
+    assert result.blocks_start is not starts
+    assert result.cause is (None if starts else PreflightCause.ALERT_PUSH_NO_DEVICE)
+    if starts:
+        detail = next(c.detail for c in result.checks if c.name.value == "alert-channel")
+        assert "a trade is open" in detail
+
+
+def test_an_unreadable_token_file_does_not_count_as_a_phone(config_path):
+    environ = _push_is_main(config_path)
+    _register(config_path)
+    cfg = config_module.load(config_path)
+    (cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file).write_text("{", "utf-8")
+    assert _run(config_path, environ).cause is PreflightCause.ALERT_PUSH_NO_DEVICE
+
+
+def test_push_as_the_main_channel_is_not_replaced_by_telegram(config_path):
+    environ = _push_is_main(config_path)
+    cfg = config_module.load(config_path).alerts
+    for name in (cfg.apns_key_id_variable, cfg.apns_team_id_variable, cfg.apns_key_variable):
+        del environ[name]
+    environ[cfg.bot_token_variable] = environ[cfg.chat_id_variable] = CANARY
+    result = _run(config_path, environ)
+    assert result.cause is PreflightCause.ALERT_CHANNEL_MISSING
+    assert cfg.apns_key_variable in result.summary()
+
+
 @pytest.mark.parametrize("platform", [MAC, LINUX])
-def test_push_is_never_the_alert_channel(config_path, monkeypatch, platform):
+def test_push_is_never_enough_where_telegram_is_the_main_one(config_path, monkeypatch, platform):
     """No Telegram, only the three APNs variables, a garbage key and no registered device:
     push reaches nobody, so the start is refused."""
     monkeypatch.setattr("sys.platform", platform)
