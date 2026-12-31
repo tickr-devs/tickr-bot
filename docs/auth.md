@@ -243,15 +243,16 @@ key or a places showing. A member's email is the invited one; the store refuses 
 
 An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
 TOTP nothing is signed for it (no grant for an app or the site, no Live or places proof, no broker
-grant). A right sign-in answers 403 `setup_required`. While `[invite]`
-or `[self_recovery]` is enabled, a right passkey sign-in from the site answers a setup token and what is missing instead (`password`, `totp`, in
-the order to ask), so a person who stopped half way goes on. The write that adds the last of
+grant). A right sign-in answers 403 `setup_required`. While `[invite]` or
+`[self_recovery]` is enabled, a right passkey sign-in from the site answers a setup token and what
+is missing instead (`password`, `totp`, in the order to ask), so a person who stopped half way goes on. The write that adds the last of
 the three ends the setup in its own transaction. The mark is written when the account is made,
 never derived from the factors: an
 account made by `add-account`, or before schema 13, is not held although it may lack a password
 or TOTP. `add-account` makes owners and admins only.
 
-The setup token (`src/tickr/auth/accountsetup.py`; its routes answer while `[invite] enabled`)
+The setup token (`src/tickr/auth/accountsetup.py`; its routes answer while `[invite]`
+or `[self_recovery]` is enabled)
 stands for a fresh passkey proof for the two factors that are still missing, for
 `[pending] setup_seconds` and only while the account is in setup. An account has one: a newer one
 ends it, and so does a security change or the end of the setup. `setup/password` has the same
