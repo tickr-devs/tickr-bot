@@ -174,7 +174,10 @@ class Hub:
         """False when the bot cannot be served: it asked before `auth_success`, or its
         connection is no longer the current one. The caller then ends the connection."""
         with self._lock:
-            if self.clients.get(client.name) is not client or not client.ready:
+            if self.clients.get(client.name) is not client:
+                return False  # already ending: an ordinary crossing on the wire
+            if not client.ready:
+                log.warning("feed: %s subscribed before it was logged in", client.name)
                 return False
             answers, ask = [], []
             for param in dict.fromkeys(params):

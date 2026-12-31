@@ -115,7 +115,7 @@ def test_an_upstream_drop_ends_every_bot_and_a_new_login_waits_for_massive(feed,
     assert len(massive.asked("auth")) == 2
 
 
-def test_a_subscribe_before_the_login_answer_ends_the_connection(cfg):
+def test_a_subscribe_before_the_login_answer_ends_the_connection(cfg, caplog):
     hub = Hub(cfg, lambda *_args, **_kw: pytest.fail("connected"))  # Massive is never reached
     server = FeedServer(cfg, hub, TOKENS).bind(0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -126,8 +126,35 @@ def test_a_subscribe_before_the_login_answer_ends_the_connection(cfg):
         assert bot.closed.wait(5)
         assert not bot.statuses("auth_success")
         until(lambda: not hub.clients)
+        assert "first subscribed before it was logged in" in caplog.text
     finally:
         server.shutdown()
+
+
+def test_a_subscribe_that_crosses_the_end_of_its_connection_is_no_fault_of_the_bot(cfg, caplog):
+    hub = Hub(cfg, lambda *_args, **_kw: pytest.fail("connected"))
+    read = []
+
+    class Crossing:
+        """A bot whose subscribe was on its way when its connection was dropped."""
+
+        def send(self, _text): ...
+        def close(self): ...
+
+        def recv(self, timeout):
+            return json.dumps({"action": "auth", "params": TOKENS["first"]})
+
+        def __iter__(self):
+            client = hub.clients["first"]
+            client.ready = True
+            hub.leave(client)
+            for symbol in ("AAPL", "MSFT"):
+                read.append(symbol)
+                yield json.dumps({"action": "subscribe", "params": f"Q.{symbol}"})
+
+    FeedServer(cfg, hub, TOKENS).stream(Crossing())
+    assert read == ["AAPL"]  # the first one ends the connection
+    assert "before it was logged in" not in caplog.text
 
 
 def test_a_refusal_of_massive_reaches_the_bots_in_its_words(feed, massive):
