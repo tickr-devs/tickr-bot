@@ -135,7 +135,7 @@ class AlertKind(StrEnum):
     # the port and the time, so a stolen device token shows up at once.
     RISK_COMMAND_USED = "risk-command-used"
     # Raised by the API when a device signs in with an account grant, signs out, or is signed out
-    # because a retired refresh token came back: whoever controls tickr.bot's signing key could
+    # because a retired refresh token came back: whoever controls tickr-auth's signing key could
     # sign a device in, so every new device shows up at once.
     DEVICE_SESSION = "device-session"
     # Raised by the API when its standing with tickr-auth's authority changes (api/authpoll.py):
