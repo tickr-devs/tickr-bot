@@ -548,7 +548,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             if cfg.site.enabled and client in cfg.grant.web_clients:
                 # The same sign-in opens the web app's own session: a grant of its own type and
                 # audience, which the bot accepts nowhere.
-                answer["site_grant"], _ = service.signer.site_grant(
+                answer["site_grant"], answer["site_expires_in"] = service.signer.site_grant(
                     cfg.site, account.id, account.email, client, now, account.security_version)
             return Answer(HTTPStatus.OK, answer)
 

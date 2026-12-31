@@ -29,9 +29,9 @@ password and TOTP are off.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{purpose}` (a proof for one change) | `200 {challenge, rp_id, timeout_ms, user_verification}` |
-| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}`, plus `site_grant` for a site client while `[site] enabled` |
+| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
 | `/auth/v1/password/sign-in` | `{email, password, client}` | `200 {pending, second_step: "totp", expires_in}` |
-| `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email}` |
+| `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
 | `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
 | `/auth/v1/totp/enroll` | `{proof}` | `200 {enrollment, secret, uri, expires_in}` |
 | `/auth/v1/totp/enroll/confirm` | `{enrollment, code}` | `200 {status: "ok"}` |
@@ -110,9 +110,11 @@ every sign-in that ends in a grant for a `[grant] web_clients` client (passkey, 
 TOTP) also carries `site_grant`, so one sign-in opens both the bot's web session and the tickr.bot
 web app's own session. It is a token of its own type (`typ` `tickr-site-grant+jwt`, `token_use`
 `site-session`, no `scope`) with `aud` `[site] grant_audience`, `sub`, the account's `email`,
-`client_id`, `sv`, its own `jti` and a lifetime of `[site] grant_lifetime_seconds`. The web app
+`client_id`, `sv`, its own `jti` and a lifetime of `[site] grant_lifetime_seconds`, answered as
+`site_expires_in`. The web app
 checks it with the pinned grant key and opens its session for the account with that email; the
-bot accepts it at no route (`signin.check` and the Live and places checks refuse it), so the web
+bot accepts it at no route (`signin.check`, the Live and places checks and the credentials worker's
+broker-grant check `tickr.api.brokergrant` refuse it), so the web
 app never holds anything that opens the bot.
 
 Broker grant (off while `[broker] enabled` is false; both parts then answer 404): the site asks for
