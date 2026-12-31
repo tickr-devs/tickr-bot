@@ -2672,7 +2672,7 @@ class Handler(BaseHTTPRequestHandler):
                 " and confirmed by Apple" if key.attested else ""))
             if dpop_proof is not None:
                 about += ", bound to its device"
-            self._device_session_alert(f"device {body['name']!r} signed in with tickr.bot "
+            self._device_session_alert(f"device {body['name']!r} signed in with an account grant "
                                        f"(account {account!r}, app {client!r}{about}){left}",
                                        family)
             self._json(200, self._session_answer(issued, key, dpop_proof is not None))
