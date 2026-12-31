@@ -162,9 +162,12 @@ def _moment(at: datetime, language: str) -> str:
 
 
 def _span(seconds: int, language: str) -> str:
-    """A length of time in whole hours, or else in whole minutes, rounded down: "1 hour"."""
+    """A length of time in whole hours, or else in whole minutes, rounded down: "1 hour". One
+    under a minute is a ValueError: nobody could use the mail."""
     unit = MINUTE if seconds % HOUR else HOUR
     count = seconds // unit
+    if count < 1:
+        raise ValueError("lasts under a minute")
     return f"{count} {UNITS[language][unit][count != 1]}"
 
 
