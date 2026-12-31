@@ -246,14 +246,16 @@ def test_a_link_mail_says_how_long_its_link_works(mails, seconds, english, spani
     assert f"vence en {spanish}" in mailer.sent[1][1].text
 
 
-@pytest.mark.parametrize(("kind", "values"), [
-    ("another-kind", {"token": TOKEN, "language": "en"}), (KIND, {"token": TOKEN}),
-    (KIND, {"token": TOKEN, "language": "fr"}), (KIND, {"language": "en"})])
-def test_a_mail_without_a_text_is_not_queued_and_undoes_its_change(mails, kind, values):
+@pytest.mark.parametrize(("kind", "values", "lasts"), [
+    ("another-kind", {"token": TOKEN, "language": "en"}, 3600), (KIND, {"token": TOKEN}, 3600),
+    (KIND, {"token": TOKEN, "language": "fr"}, 3600), (KIND, {"language": "en"}, 3600),
+    *((kind, {"token": TOKEN, "language": "en"}, lasts)
+      for kind in (KIND, mailtext.PASSWORD_CHANGED) for lasts in (45, 0, -60))])
+def test_a_mail_without_a_text_is_not_queued_and_undoes_its_change(mails, kind, values, lasts):
     box, store, _, now = mails
     with pytest.raises(mailtext.Unwritable), store.ceremony() as work:
         work.journal(now, "a_change", OWNER, "ok")
-        box.queue(work, work.account(OWNER), kind, values, now.timestamp() + 3600, now)
+        box.queue(work, work.account(OWNER), kind, values, now.timestamp() + lasts, now)
     assert _rows(store) == [] and "a_change" not in str(store.read().journal_lines())
 
 
