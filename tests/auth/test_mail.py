@@ -68,7 +68,7 @@ def test_a_queued_mail_is_sent_once_and_erased(mails):
     mailer = Mailer()
     assert box.send_one(mailer, now=now) and not box.send_one(mailer, now=now)
     (recipient, message), = mailer.sent
-    assert recipient == OWNER_EMAIL and f"{SITE}/reset/{TOKEN}" in message.text
+    assert recipient == OWNER_EMAIL and f"{SITE}/account/reset/{TOKEN}" in message.text
     assert _rows(store, "sealed IS NOT NULL") == [] and _rows(store, "state = 'sent'") != []
 
 
