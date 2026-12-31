@@ -26,7 +26,7 @@ from typing import Any
 
 from tickr.auth import passkey
 from tickr.auth.config import AuthConfig
-from tickr.auth.flows import PASSWORD_REFUSED, Factors, _proved, current, email_key
+from tickr.auth.flows import PASSWORD_REFUSED, Factors, current, email_key, proved
 from tickr.auth.store import Refusal
 
 LABEL = b"tickr-auth/recovery-code/v1"
@@ -69,7 +69,7 @@ class RecoveryCodes:
                  .decode().rstrip("=").lower() for _ in range(self.cfg.recovery.codes_count)]
         key = self.keys.keys[self.keys.newest]
         with self.factors.store.ceremony() as work:
-            _proved(work, account, now)
+            proved(work, account, now)
             void(work, account.id, now)
             for code in codes:
                 work.db.execute("INSERT INTO recovery_codes VALUES (?, ?, ?, 'open', ?, NULL)",

@@ -50,8 +50,7 @@ def approve(cfg: AuthConfig, store: Store, account_id: str,
             raise NotApproved("the account's passkeys disagree on the user handle")
         if handle is None:
             handle = secrets.token_bytes(cfg.recovery.handle_bytes)
-            work.db.execute("UPDATE accounts SET user_handle = ? WHERE id = ?",
-                            (handle, account_id))
+            work.set_user_handle(account_id, handle)
         db = work.db
         db.execute("UPDATE recovery_approvals SET state = 'void', ended_at = ? WHERE "
                    "account_id = ? AND state = 'open'", (now.isoformat(), account_id))
@@ -91,7 +90,7 @@ def register_start(factors: Factors, secret: object,
 def register_finish(factors: Factors, token: object, credential: Any,
                     now: datetime | None = None) -> None:
     now = now or datetime.now(UTC)
-    raw = flows._token(token)
+    raw = flows.token_of(token)
     with factors.store.ceremony() as work:
         found = work.pending(raw, REGISTER, now.timestamp()) if raw else None
         if found is None:

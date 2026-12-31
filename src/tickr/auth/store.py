@@ -31,6 +31,8 @@ MEMBER = "member"  # an invited person: signs in here, has no access to the trad
 # event of one (advance) and reads it as not eligible (tickr.auth.sync).
 BOT_ROLES = frozenset({"owner", "admin"})
 
+INVITE = "invite"  # pending kind of an invite (tickr.auth.invite); not a half-finished ceremony
+
 SCHEMA = """
 CREATE TABLE accounts (
   id TEXT PRIMARY KEY,
@@ -607,6 +609,9 @@ class Ceremony:
                               (account_id,)).fetchone()
         return row[0] if row else None
 
+    def set_user_handle(self, account_id: str, handle: bytes) -> None:
+        self.db.execute("UPDATE accounts SET user_handle = ? WHERE id = ?", (handle, account_id))
+
     def passkey(self, credential_id: bytes) -> Passkey | None:
         row = self.db.execute("SELECT credential_id, account_id, user_handle, public_key, "
                               "sign_count, backup_eligible FROM passkeys "
@@ -664,11 +669,13 @@ class Ceremony:
     # half-finished sign-ins and enrolments
 
     def waiting_pending(self, now: float, account_id: str = "") -> tuple[int, int]:
-        """(all live pending entries, those of `account_id`), after dropping expired ones."""
+        """(all live half-finished ceremonies, those of `account_id`), after dropping expired
+        ones. An invite waits for a day and only the owner makes one, so it takes no place."""
         self.db.execute("DELETE FROM pending WHERE expires_at <= ?", (now,))
-        total = self.db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
-        mine = self.db.execute("SELECT COUNT(*) FROM pending WHERE account_id = ?",
-                               (account_id,)).fetchone()[0]
+        total = self.db.execute("SELECT COUNT(*) FROM pending WHERE kind != ?",
+                                (INVITE,)).fetchone()[0]
+        mine = self.db.execute("SELECT COUNT(*) FROM pending WHERE kind != ? AND account_id = ?",
+                               (INVITE, account_id)).fetchone()[0]
         return total, mine
 
     def add_pending(self, token: bytes, account_id: str, kind: str, data: bytes | None,
@@ -682,8 +689,13 @@ class Ceremony:
                 ) -> tuple[str, bytes | None, int, int] | None:
         """(account id, data, attempts so far, security version at its start) of a live
         pending entry of this kind."""
+        return self.pending_row(digest(token), kind, now)
+
+    def pending_row(self, token_digest: str, kind: str, now: float
+                    ) -> tuple[str, bytes | None, int, int] | None:
+        """`pending` by the digest of the token."""
         row = self.db.execute("SELECT account_id, data, attempts, kind, expires_at, version "
-                              "FROM pending WHERE digest = ?", (digest(token),)).fetchone()
+                              "FROM pending WHERE digest = ?", (token_digest,)).fetchone()
         if row is None or row[3] != kind or row[4] <= now:
             return None
         return row[0], row[1], row[2], row[5]

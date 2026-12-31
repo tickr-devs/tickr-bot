@@ -32,7 +32,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from tickr.api import authlimit
-from tickr.auth import emailcode, flows, grant, keygrant, passkey, recovery, recoverycodes
+from tickr.auth import (
+    emailcode,
+    flows,
+    grant,
+    invite,
+    keygrant,
+    passkey,
+    recovery,
+    recoverycodes,
+)
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
 from tickr.auth.passkey import LIVE_ROLE
@@ -51,12 +60,15 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           passkey.LIMITED: HTTPStatus.TOO_MANY_REQUESTS,
           passkey.BUSY: HTTPStatus.SERVICE_UNAVAILABLE,
           REVOCATION_PENDING: HTTPStatus.SERVICE_UNAVAILABLE,
-          SETUP_REQUIRED: HTTPStatus.FORBIDDEN}
+          SETUP_REQUIRED: HTTPStatus.FORBIDDEN,
+          invite.INVITE_REFUSED: HTTPStatus.UNAUTHORIZED,
+          invite.ACCOUNT_EXISTS: HTTPStatus.CONFLICT}
 # Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
 # with the owner's address) can never block another (the owner's passkey).
 FACTORS = ("passkey", "password", "totp", "email")
 # Refusals that count as a failed credential check against the address and account budgets.
-FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED})
+FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED,
+                           invite.INVITE_REFUSED})
 BINDING_BYTES = 32  # a Live binding is base64url (no padding) of one SHA-256 digest
 
 
@@ -226,6 +238,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             email_on = cfg.email.enabled and cfg.totp.enabled and service.email is not None
             recovery_on = cfg.recovery.enabled and cfg.passkey.enabled \
                 and service.factors is not None
+            invite_on = cfg.invite.enabled and service.factors is not None
             codes_on = recovery_on and service.codes is not None
             return {
                 "/passkey/challenge": (cfg.passkey.enabled, self._challenge),
@@ -251,6 +264,9 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/recovery/register/finish": (recovery_on, self._recovery_finish),
                 "/recovery/codes": (codes_on, self._recovery_codes),
                 "/recovery/request": (codes_on and cfg.password.enabled, self._recovery_request),
+                "/invite/create": (invite_on, self._invite_create),
+                "/invite/register/start": (invite_on, self._invite_start),
+                "/invite/register/finish": (invite_on, self._invite_finish),
                 "/methods": (True, self._methods),
             }
 
@@ -309,6 +325,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 # A sign-in names its app or site here, at the start; a factor proof names none.
                 wanted = self._client_ok(client) and set(body) - {"purpose", "client"} == set()
             else:
+                if purpose == passkey.PROOF_INVITE and not cfg.invite.enabled:
+                    raise Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"})
                 wanted = set(body) - {"purpose"} == set()
             if purpose is None or not wanted:
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
@@ -398,6 +416,27 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             def run() -> Answer:
                 recovery.register_finish(service.factors, body["registration"],
                                          body["credential"])
+                return Answer(HTTPStatus.OK, {"status": "ok"})
+            return self._guarded(address, run)
+
+        def _invite_create(self, body: dict[str, Any], address: str) -> Answer:
+            """The invite's token is answered once, to the owner's page, which has the site mail
+            the link."""
+            self._shape(body, {"proof", "email"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, invite.create(service.factors, body["proof"], body["email"])))
+
+        def _invite_start(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"invite"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, invite.register_start(service.factors, body["invite"])))
+
+        def _invite_finish(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"registration", "credential"})
+
+            def run() -> Answer:
+                invite.register_finish(service.factors, body["registration"],
+                                       body["credential"])
                 return Answer(HTTPStatus.OK, {"status": "ok"})
             return self._guarded(address, run)
 
