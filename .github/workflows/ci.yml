@@ -90,9 +90,9 @@ jobs:
       # --dist worksteal: an idle worker takes tests queued on a busy one, so the slow modules do
       # not end the run on one worker alone.
       - run: uv run --no-sync pytest -q -n auto --dist worksteal ${{ env[matrix.part] }}
-      # tickr-auth (src/tickr/auth) runs from its own environment: its WebAuthn verifier needs a
-      # cryptography the Webull SDK refuses, so it is tested with exactly the hashed pins its
-      # image installs (ops/auth/requirements-test.txt), outside the bot's environment.
+      # tickr-auth (src/tickr/auth) runs from its own environment: its image holds
+      # none of the bot's libraries, so it is tested with exactly the hashed pins that image
+      # installs (ops/auth/requirements-test.txt), outside the bot's environment.
       - if: matrix.part == 'others'
         run: |
           uv venv --python 3.12 "$RUNNER_TEMP/auth-env"

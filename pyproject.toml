@@ -4,16 +4,17 @@ version = "0.1.0"
 description = "Single-owner intraday trading bot for US common stocks on Webull OpenAPI"
 requires-python = ">=3.12"
 # APNs push alerts (runtime/alerts.py): h2 speaks HTTP/2, which APNs requires; cryptography signs
-# the ES256 provider token (already pulled in by the webull extra; any version it pins works).
+# the ES256 provider token and checks sign-in proofs (the same release as tickr-auth's,
+# ops/auth/requirements.txt; the Webull SDK accepts it from 3.1.4 on).
 # websockets: the Massive market stream the bot runs (runtime/massive_feed.py, model/stream.py).
 # maxminddb: reads the local IP-to-city file the device list names places from (api/places.py).
-dependencies = ["cryptography>=42.0.8", "h2==4.3.0", "maxminddb==3.3.0", "websockets==15.0.1"]
+dependencies = ["cryptography==50.0.2", "h2==4.4.1", "maxminddb==3.3.0", "websockets==15.0.1"]
 
 [project.optional-dependencies]
 # mmdb-writer: builds the small IP-to-city files the place tests read (tests/api/test_places.py).
 dev = ["mmdb-writer==0.2.7", "pytest>=8", "pytest-xdist>=3", "ruff>=0.6"]
 # Webull OpenAPI SDK, imported only by src/tickr/broker/webull/sdk.py and events.py.
-webull = ["webull-openapi-python-sdk==3.0.3"]
+webull = ["webull-openapi-python-sdk==3.1.4"]
 # Anthropic SDK, imported only by src/tickr/advisor/client.py (the offline advisor, never the bot).
 advisor = ["anthropic==2.8.0"]
 # The trained model: LightGBM scoring and the shared feature code, imported only under
