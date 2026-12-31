@@ -44,13 +44,13 @@ password and TOTP are off.
 | `/auth/v1/recovery/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 | `/auth/v1/recovery/codes` | `{proof}` (purpose `recovery-codes`) | `200 {codes}` (shown once) |
 | `/auth/v1/recovery/request` | `{email, password, code}` | `200 {status: "received"}` (no grant) |
-| `/auth/v1/invite/create` | `{proof, email}` (purpose `member-invite`, the owner) | `200 {account, email, invite, expires_in}` (`[invite] enabled`; the token is shown once) |
+| `/auth/v1/invite/create` | `{proof, email}` (purpose `member-invite`, the owner) | `200 {account, email, invite, expires_in, receipt}` (`[invite] enabled`; the token is shown once) |
 | `/auth/v1/invite/register/start` | `{invite}` | `200 {registration, email, options}` |
 | `/auth/v1/invite/register/finish` | `{registration, credential}` | `200 {setup, missing, email, expires_in}` |
 | `/auth/v1/setup/password` | `{setup, password}` | `200 {missing}` (`[invite] enabled`) |
 | `/auth/v1/setup/totp/enroll` | `{setup}` | `200 {enrollment, secret, uri, expires_in}`, confirmed at `totp/enroll/confirm` |
 | `/auth/v1/invite/again` | `{proof, email}` (purpose `member-invite-again`, the owner) | as `invite/create` |
-| `/auth/v1/member/remove` | `{proof, email}` (purpose `member-remove`, the owner) | `200 {status: "ok"}` |
+| `/auth/v1/member/remove` | `{proof, email}` (purpose `member-remove`, the owner) | `200 {status: "ok", receipt}` |
 | `/auth/v1/password/reset/request` | `{email, client, language}` (`en` or `es`) | `200 {status: "received", expires_in}` (every address alike, site only, `[reset] enabled`) |
 | `/auth/v1/password/reset/code` | `{reset, code}` (the link's token) | `200 {reset, email, expires_in}` (the token of the next step) |
 | `/auth/v1/password/reset/finish` | `{reset, password}` | `200 {sign_in, expires_in}` |
@@ -281,6 +281,14 @@ account keeps its id, email and user handle. It also brings a removed member bac
 works from then on. An address that is no member's, the owner's included, answers 404
 `no_such_member` and changes nothing. Neither ends a session the site already opened: the web
 app ends it when it makes the call.
+
+The three answers carry a `receipt` for the web app, which does its own part of the change (its
+account, the mail) only with one, never on its own session alone. It is signed with the grant key
+and is a type of its own (`typ` `tickr-member-receipt+jwt`, `token_use` `member-change`), with the
+`aud` and the lifetime of a site grant: `sub` and `email` of the person, `by` the owner's email,
+`change` (`invite`, `invite-again` or `remove`), on an invite `invite_sha256` (hex, of the token
+as answered) and a `jti` the web app spends once. A lost answer is made up for by the same call
+again (`invite/again` after an invite). Neither the bot nor a site sign-in accepts it.
 
 An invite does not take one of the `[pending]` places: it waits for a day, and only the owner can
 make one.
