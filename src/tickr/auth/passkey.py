@@ -9,9 +9,9 @@ present and verified, the stored public key and its registered algorithm, the co
 (both zero is fine; otherwise the new value must exceed the stored high-water mark), backup state
 only with backup eligibility, eligibility unchanged since registration, no crossOrigin or
 topOrigin (no embedded or cross-site ceremony), and a userHandle equal to the one stored with
-that credential, whose account is an active owner or admin. The challenge is consumed in the same
-transaction as the outcome whatever the result, so it is redeemed at most once across threads
-and restarts.
+that credential, whose account is active and has one of SIGNING_ROLES. The challenge is
+consumed in the same transaction as the outcome whatever the result, so it is redeemed at most
+once across threads and restarts.
 
 Each refusal records one cause in the journal; the caller answers every refusal with the same
 public code (`passkey_refused`), so the response tells an attacker nothing about which check
@@ -35,7 +35,7 @@ from webauthn.helpers import decode_credential_public_key, parse_authenticator_d
 from webauthn.helpers.exceptions import WebAuthnException
 
 from tickr.auth.config import PasskeyConfig
-from tickr.auth.store import Account, Passkey, Refusal, Store
+from tickr.auth.store import BOT_ROLES, MEMBER, Account, Passkey, Refusal, Store
 
 PURPOSE = "passkey-sign-in"  # a challenge for signing in
 # A proof of presence authorizes exactly one kind of change: its challenge is asked for that
@@ -58,7 +58,7 @@ LIMITED = "rate_limited"  # the account's failure budget is spent
 # COSE algorithms a stored passkey may use: ES256 (-7) and RS256 (-257), what Apple's passkeys and
 # allauth's registrations produce (RFC 9053, IANA COSE Algorithms registry).
 ALLOWED_ALGORITHMS = frozenset({-7, -257})
-SIGNING_ROLES = frozenset({"owner", "admin"})
+SIGNING_ROLES = BOT_ROLES | {MEMBER}  # who may sign in here; the trading API takes BOT_ROLES
 LIVE_ROLE = "owner"  # only the owner account may confirm Live or a broker key, never an admin
 MILLISECONDS = 1000
 

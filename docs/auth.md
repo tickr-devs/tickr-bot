@@ -185,7 +185,8 @@ Refusals are `{"error": code}`: `passkey_refused`, `password_refused`, `code_ref
 every failed check of that kind alike), `password_length`, `password_invalid`,
 `password_breached` (400, when setting one), `rate_limited`
 (429, Retry-After), `busy` (503: all request slots or challenge places taken),
-`revocation_pending` (503: a security change has not reached the trading API yet), `bad_request`
+`revocation_pending` (503: a security change has not reached the trading API yet),
+`setup_required` (403: a right sign-in of an account still in setup), `bad_request`
 (400), `too_large` (413), `misdirected` (421), `not_found` (404). The failed check is written to
 the journal, never sent.
 
@@ -202,7 +203,7 @@ stored, its COSE algorithm is ES256 or RS256, and the signature holds with its p
 `userHandle` equals the one stored with that credential; backup state only with backup
 eligibility, and eligibility unchanged since registration; the counter: both zero is fine,
 otherwise the new value must exceed the stored high-water mark (which only ever rises); the
-account is active and an owner or admin.
+account is active and an owner, admin or member.
 
 Limits: failed sign-ins per client address and per account, challenges per address (sliding
 windows, `[limits]`), at most `[passkey] max_waiting_per_address` challenges waiting per address
@@ -214,6 +215,22 @@ charged to the account only once the credential's userHandle
 matched, so a credential id alone cannot spend the owner's budget. Any unexpected error (a store
 locked past its timeout) answers 503 `busy`; only its type name reaches stderr.
 
+## Members and setup
+
+An account has a role. `owner` and `admin` are accounts of the trading API; a `member` is an
+invited person who signs in here and to the site and has no access to the trading API: the
+snapshot says `eligible: false`, the bot does not list the account, so it answers a member's grant
+with 401, and no revoke event of a member is queued (the bot would refuse it, and an
+undelivered event holds back every grant of its account). Only the owner confirms Live, a broker
+key or a places showing. A member's email is the invited one; the store refuses to change it.
+
+An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
+TOTP no grant of any kind is signed for it, for an app or the site, and a right sign-in answers
+403 `setup_required`. The write that adds the last of the three ends the setup in its own
+transaction. The mark is written when the account is made, never derived from the factors: an
+account made by `add-account`, or before schema 13, is not held although it may lack a password
+or TOTP. `add-account` makes owners and admins only.
+
 ## Security version and revoke
 
 Each account has a security version. Setting a password, confirming a TOTP enrolment, removing a
@@ -223,7 +240,8 @@ queue one outbox event (event id, account, version, cause). A ceremony records t
 started at and is refused if the version moved before it finishes; a passkey proof is checked
 again against the version when its change is written, so a proof never carries past another
 change. Every grant carries the version in claim `sv`, and the bot refuses a session below the
-account's floor (docs/api.md, "Revocation floors").
+account's floor (docs/api.md, "Revocation floors"). An account the trading API does not list (a
+member) gets the new version but no event.
 
 The sender (`[revoke]`, `src/tickr/auth/revoker.py`) posts each undelivered event to the trading
 API's loopback `POST /internal/revoke` with the bearer token in `[revoke] token_variable`, and
@@ -261,9 +279,9 @@ emailed sign-in codes (single use, minutes long, void at a version change) or re
 without changing authority: a higher revision means "read again", not "access changed". A
 release older than the store's schema refuses to open it (a rollback needs the matching store
 backup).
-`tickr.auth.sync.snapshot` reads every account's version, eligibility (active and a signing
-role), Live role, last change and oldest unacknowledged revoke event in one transaction, for the
-trading API's reconciliation. `tickr.auth.syncsocket` serves it while `[sync] enabled` (off):
+`tickr.auth.sync.snapshot` reads every account's version, eligibility (active, set up, and
+`owner` or `admin`), Live role, last change and oldest unacknowledged revoke event in one
+transaction, for the trading API's reconciliation. `tickr.auth.syncsocket` serves it while `[sync] enabled` (off):
 a Unix socket in `[sync] socket_dir`, mode 0660, in a host folder owned by tickr-auth's account
 with the API's group and the setgid bit (2750), so the socket gets the API's group (`[sync]
 reader_gid`, checked after the bind; connecting needs write permission on the socket); the

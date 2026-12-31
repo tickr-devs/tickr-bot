@@ -43,12 +43,15 @@ from tickr.auth.store import SECONDS_PER_DAY, Refusal, Store
 JSON = "application/json"
 # A grant is refused while a revoke of its account waits to reach the trading API.
 REVOCATION_PENDING = "revocation_pending"
+# A right sign-in of an account that has not set up all its factors yet (store.setup_required).
+SETUP_REQUIRED = "setup_required"
 STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           flows.PASSWORD_REFUSED: HTTPStatus.UNAUTHORIZED,
           flows.CODE_REFUSED: HTTPStatus.UNAUTHORIZED,
           passkey.LIMITED: HTTPStatus.TOO_MANY_REQUESTS,
           passkey.BUSY: HTTPStatus.SERVICE_UNAVAILABLE,
-          REVOCATION_PENDING: HTTPStatus.SERVICE_UNAVAILABLE}
+          REVOCATION_PENDING: HTTPStatus.SERVICE_UNAVAILABLE,
+          SETUP_REQUIRED: HTTPStatus.FORBIDDEN}
 # Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
 # with the owner's address) can never block another (the owner's passkey).
 FACTORS = ("passkey", "password", "totp", "email")
@@ -536,9 +539,13 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     raise Refusal(passkey.REFUSED, "client not allowed")
                 # The version the owner proved at must still be the account's, and no revoke of
                 # it may be waiting for the trading API, when the grant is signed.
-                if flows.current(work, account.id, account.security_version) is None:
+                held = flows.current(work, account.id, account.security_version)
+                if held is None:
                     work.journal(now, "grant_refused", account.id, "account changed")
                     raise Refusal(passkey.REFUSED, "account changed")
+                if held.setup_required:
+                    work.journal(now, "grant_refused", account.id, "setup not finished")
+                    raise Refusal(SETUP_REQUIRED, "setup not finished")
                 if work.revoke_pending(account.id):
                     work.journal(now, "grant_refused", account.id, "revocation pending")
                     raise Refusal(REVOCATION_PENDING, "revocation pending")

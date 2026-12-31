@@ -53,7 +53,7 @@ from tickr.auth import (
     server,
     syncsocket,
 )
-from tickr.auth.store import Account, Store, StoreError
+from tickr.auth.store import BOT_ROLES, Account, Store, StoreError
 
 DEFAULT_CONFIG = Path("config/auth.toml")
 SECRET_FILE_MODE = 0o600
@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     add = commands.add_parser("add-account")
     add.add_argument("--id", required=True)
     add.add_argument("--email", required=True)
-    add.add_argument("--role", required=True, choices=sorted(passkey.SIGNING_ROLES))
+    add.add_argument("--role", required=True, choices=sorted(BOT_ROLES))
     imp = commands.add_parser("import-passkeys")
     imp.add_argument("--file", type=Path, required=True)
     listing = commands.add_parser("list-passkeys")
