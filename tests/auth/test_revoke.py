@@ -300,6 +300,8 @@ def test_sign_in_cannot_be_on_without_revoke_delivery(tmp_path):
     with pytest.raises(config.ConfigError, match="revoke"):
         config.parse(raw, tmp_path)
     raw["revoke"]["enabled"] = True
+    with pytest.raises(config.ConfigError, match="events_per_answer"):
+        config.parse({**raw, "revoke": {**raw["revoke"], "events_per_answer": 0}}, tmp_path)
     config.parse(raw, tmp_path)
     raw["revoke"]["url"] = "http://api.tickr.bot:8771/internal/revoke"
     with pytest.raises(config.ConfigError, match="loopback"):

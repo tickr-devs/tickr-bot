@@ -33,11 +33,11 @@ def two(cfg, setup, rsa_key):
         rules, store, grant.signer(rsa_key, rules.grant))))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
-    def ask(delivered=(), newest=False, token=TOKEN, **more):
+    def ask(delivered=(), newest=False, token=TOKEN, scheme="Bearer ", **more):
         conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
         headers = {"Host": "api.tickr.bot", "Content-Type": "application/json"}
         if token is not None:
-            headers["Authorization"] = f"Bearer {token}"
+            headers["Authorization"] = f"{scheme}{token}"
         body = {"delivered": list(delivered), "newest": newest, **more}
         conn.request("POST", "/auth/v1/bot/events", json.dumps(body).encode(), headers)
         response = conn.getresponse()
@@ -87,6 +87,12 @@ def test_only_a_bots_token_opens_the_route(two, token):
     _, store, ask = two
     _change(store, SECOND_USER)
     assert ask(token=token) == (401, "unauthorized")
+
+
+@pytest.mark.parametrize("scheme", ["", "bearer ", "Basic "])
+def test_the_token_counts_only_as_a_bearer_token(two, scheme):
+    _, _, ask = two
+    assert ask(scheme=scheme) == (401, "unauthorized")
 
 
 @pytest.mark.parametrize("change", [

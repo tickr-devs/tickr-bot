@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from tickr import config, serverconfig
+from tickr.api import __main__ as api_main
 from tickr.api import revokepull
 from tickr.api.server import ConfigError, RevokePull, settings_from_config
 
@@ -109,6 +110,49 @@ def test_silence_is_alerted_once_and_so_is_the_return(settings, serve, provider,
     assert told == [revokepull.SILENT.format(outcome="HTTP 502"), revokepull.BACK]
 
 
+def test_an_alert_that_fails_is_tried_at_the_next_fetch(settings, serve, provider, rules):  # noqa: F811
+    lost, told = revokepull.FetchError("HTTP 502"), []
+
+    def alert(text):
+        told.append(text)
+        if len(told) == 1:
+            raise OSError("no way out")
+
+    puller = _puller(serve, settings, replace(rules, alert_seconds=0), Auth(lost, lost, lost),
+                     alert=alert)
+    for _ in range(3):
+        assert puller.pull_once() is False
+    assert told == [revokepull.SILENT.format(outcome="HTTP 502")] * 2
+
+
+def test_no_error_ends_the_thread_and_only_an_acknowledgment_skips_the_pause(
+        settings, serve, provider, rules):  # noqa: F811
+    auth = Auth(RuntimeError("anything"), {"events": [BODY]}, {"events": []})
+    lines, waited = [], []
+    puller = _puller(serve, settings, rules, auth)
+    puller._log = lines.append
+
+    def wait(seconds):
+        waited.append((seconds, len(auth.asked)))
+        if not auth.answers:
+            puller.stop()
+
+    puller._stop.wait = wait
+    thread = puller.start()
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert "failed: RuntimeError" in lines[0]
+    # after the error and after the empty answer, not between the event and its acknowledgment
+    assert waited == [(rules.seconds, 1), (rules.seconds, 3)]
+
+
+def test_a_bot_without_a_sign_in_account_fetches_nothing(settings, serve, provider, rules):  # noqa: F811
+    for accounts, url, runs in ((True, rules, True), (True, None, False), (False, rules, False)):
+        api = serve(replace(settings, revoke_pull=url,
+                            signin_rules=settings.signin_rules if accounts else None))
+        assert (revokepull.puller_for(api, lambda _text: None) is not None) is runs
+
+
 @pytest.fixture
 def auth_server():
     """A loopback HTTP server answering as told; it keeps (path, bearer, body)."""
@@ -178,9 +222,32 @@ def test_a_further_server_fetches_and_the_first_one_listens(tmp_path):
     made = settings_from_config(second)
     assert made.revoke_port == 0 and made.revoke_pull is not None
     assert made.revoke_pull.url == "https://api.tickr.bot/auth/v1/bot/events"
+    assert made.signin_rules is None  # no user yet: puller_for gives none
     both = replace(second, api=replace(second.api, revoke_port=8771))
     with pytest.raises(ConfigError, match="one way"):
         settings_from_config(both)
     for url in ("http://api.tickr.bot/x", "https://api.tickr.bot", "https://a@api.tickr.bot/x"):
         with pytest.raises(ConfigError, match="revoke_pull_url"):
             settings_from_config(replace(second, api=replace(second.api, revoke_pull_url=url)))
+    for number in ("seconds", "timeout_seconds", "max_bytes", "alert_seconds"):
+        for value in (0, -1):
+            with pytest.raises(ConfigError, match="must be positive"):
+                settings_from_config(replace(second, api=replace(
+                    second.api, **{f"revoke_pull_{number}": value})))
+
+
+def test_the_command_writes_the_token_and_prints_its_digest(tmp_path, capsys):
+    path = tmp_path / "config" / "bot.toml"
+    path.parent.mkdir()
+    source = serverconfig.CODE_ROOT / "config"
+    (path.parent / "calendar").symlink_to(source / "calendar")
+    path.write_text(serverconfig.text_for("second"), "utf-8")
+    assert api_main.main(["--config", str(path), "events-token"]) == 0
+    out = capsys.readouterr()
+    token = settings_from_config(config.load(path)).revoke_pull.token_path.read_text("ascii")
+    assert out.out.strip() == hashlib.sha256(token.strip().encode()).hexdigest()
+    assert token.strip() not in out.out + out.err
+    path.write_text((source / "bot.toml").read_text("utf-8"), "utf-8")
+    assert api_main.main(["--config", str(path), "events-token"]) != 0
+    out = capsys.readouterr()
+    assert out.out == "" and "revoke_pull_url is empty" in out.err

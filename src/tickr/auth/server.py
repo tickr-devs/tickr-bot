@@ -53,6 +53,7 @@ from tickr.auth.revoker import Revoker, as_sent
 from tickr.auth.store import SECONDS_PER_DAY, Account, Ceremony, Refusal, Store
 
 JSON = "application/json"
+BEARER = "Bearer "  # the scheme of the token a bot fetches its events with
 # A grant is refused while a revoke of its account waits to reach the trading API.
 REVOCATION_PENDING = "revocation_pending"
 # A right sign-in of an account that has not set up all its factors yet (store.setup_required).
@@ -289,9 +290,10 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             each of its accounts, applied before or not (it asks so when it starts, so a bot
             restored from an older backup gets its floors back). The answer holds only events of
             the bot's own accounts, and an acknowledgment counts for those only."""
-            token = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
-            digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
-            bot = next((b for b in cfg.bots.values() if b.events_token_sha256 != POSTED
+            header = self.headers.get("Authorization") or ""
+            digest = hashlib.sha256(header.removeprefix(BEARER).encode("utf-8")).hexdigest()
+            bot = next((b for b in cfg.bots.values() if header.startswith(BEARER)
+                        and b.events_token_sha256 != POSTED
                         and hmac.compare_digest(b.events_token_sha256, digest)), None)
             if bot is None:
                 raise Answer(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})

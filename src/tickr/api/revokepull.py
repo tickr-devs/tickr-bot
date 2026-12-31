@@ -1,5 +1,6 @@
 """Revoke events for a bot on another server than tickr-auth: this side fetches them, so neither
-server opens a way in for the other. Runs while `[api] revoke_pull_url` is set.
+server opens a way in for the other. Runs while `[api] revoke_pull_url` is set and the bot takes
+sign-ins of an account: with none there is no sign-out to miss (`puller_for`).
 
 Every `[api] revoke_pull_seconds` one POST with the token in `revoke_pull_token_file` names the
 events applied since the last answer (`delivered`) and gets those still waiting for this bot's
@@ -177,3 +178,11 @@ class Puller:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+def puller_for(api: ApiServer, alert: Callable[[str], None]) -> Puller | None:
+    """The puller this API runs, or None: its events are posted, or it has no sign-in account."""
+    rules = api.settings.revoke_pull
+    if rules is None or api.settings.signin_rules is None:
+        return None
+    return Puller(api, rules, alert=alert)

@@ -1,5 +1,5 @@
 """Run the local API: `python -m tickr.api [--config config/bot.toml] [serve|pair|devices|revoke|
-auth-sync-enroll]`.
+auth-sync-enroll|events-token]`.
 
 `serve` opens the local port and, when `[api] remote_hosts_file` names a host, the phone-facing
 `[api] remote_port` (a paired device's bearer token always required). `pair --name <device>`
@@ -16,6 +16,11 @@ tickr-auth's claim id (not secret), and each refusal says what it did to the cla
 spent (run it again once the cause is fixed), possibly or certainly spent (never run it again;
 resolve it through recovery, docs/auth.md), or `checkpoint_not_durable` (installed: check the
 file and sync its folder).
+
+`events-token` makes the token this API fetches its revoke events with (`[api] revoke_pull_url`,
+api/revokepull.py): it writes the token file (0600) and prints only its SHA-256, for tickr-auth's
+`[bots.<name>] events_token_sha256`. A new token replaces the old one at once, so fetching fails
+until tickr-auth runs with the new digest.
 
 With `[chart] massive_enabled` GET /chart reads its bars through the chart feed process
 (`python -m tickr.chartfeed`, tickr/chartfeed.py), which holds the chart's Massive client: this
@@ -365,12 +370,13 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=revoker.serve_forever, daemon=True).start()
         print(f"tickr api revoke listener on http://{settings.host}:{revoker.server_port}/ "
               "(tickr-auth only, never behind a proxy)", file=sys.stderr)
-    puller = None
-    if settings.revoke_pull is not None:
-        puller = revokepull.Puller(server, settings.revoke_pull,
-                                   alert=lambda text: authority_alert(server, text))
+    puller = revokepull.puller_for(server, lambda text: authority_alert(server, text))
+    if puller is not None:
         puller.start()
-        print(f"tickr api fetches its revoke events every {settings.revoke_pull.seconds} s",
+        print(f"tickr api fetches its revoke events every {puller.rules.seconds} s",
+              file=sys.stderr)
+    elif settings.revoke_pull is not None:
+        print("tickr api fetches no revoke events: no sign-in account is configured",
               file=sys.stderr)
     poller = None
     if server.reconciler is not None and settings.auth_sync is not None:

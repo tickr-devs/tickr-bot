@@ -343,7 +343,8 @@ server opens a port for this, and tickr-auth still connects nowhere but the loop
 opens only that route and only its bot's accounts. It is made on the bot's server by `python -m
 tickr.api events-token`, which prints the digest for this config and never the token; a new one
 replaces the old at once. Without a good round for `[api] revoke_pull_alert_seconds` the bot alerts
-once, and once when events arrive again. An event of an account in no `[bots]` table is marked
+once, and once when events arrive again. A bot with no sign-in
+account fetches nothing. An event of an account in no `[bots]` table is marked
 delivered unsent: there is no sign-in to end.
 
 ## Store and secrets
