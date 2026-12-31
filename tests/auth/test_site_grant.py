@@ -135,7 +135,8 @@ def test_the_bot_accepts_a_token_for_the_site_at_no_route(cfg, rsa_key, kind):
     live, app, web = _bot_rules(on)
     now = datetime.now(UTC)
     if kind == "site grant":
-        token, _ = signer.site_grant(on.site, OWNER, "owner@example.com", "tickr-web", now, 3)
+        token, _ = signer.site_grant(on.site, OWNER, "owner@example.com", "tickr-web", now, 3,
+                                     None)
     else:
         token = signer.member_receipt(on.site, "remove", OWNER, "owner@example.com",
                                       "owner@example.com", None, now)

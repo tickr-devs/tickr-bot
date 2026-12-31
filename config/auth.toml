@@ -143,6 +143,16 @@ key_variable = "TICKR_AUTH_GRANT_KEY"
 # Smallest RSA key accepted for signing grants, bits (NIST SP 800-131A minimum is 2048; the provider key is 3072); read by grant.
 min_key_bits = 3072
 
+# Each user's bot, one table per server, named as the server's Terraform workspace (config/servers/<name>.toml; the first server
+# has no such file). An account in no table has no bot: its sign-in answers no grant for one. The audiences under [grant], [live],
+# [broker] and [places] are those of the bot at [grant] audience; for another bot they begin with its own origin instead.
+[bots.first]
+# The bot's public address (its [api] bound_session_origin): what a sign-in answers as `bot`, and the start of every audience
+# signed for its users; https, no port, no path; read by the server.
+origin = "https://api.tickr.bot"
+# Account ids of the bot's user, the same as its [api] remote_signin_accounts; an account is in one table only; read by the server.
+accounts = ["1"]
+
 [limits]
 # Failed sign-ins per client address inside window_seconds before that address is refused (429); read by the server.
 failures_per_address = 5
