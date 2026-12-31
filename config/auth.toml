@@ -33,7 +33,7 @@ site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/
                "/live/proof", "/broker/grant", "/places/proof", "/email/request", "/email/sign-in",
                "/recovery/register/start", "/recovery/register/finish",
                "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
-               "/invite/register/finish", "/methods"]
+               "/invite/register/finish", "/setup/password", "/setup/totp/enroll", "/methods"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
 site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes",
                  "broker-key", "device-places", "member-invite"]
@@ -116,6 +116,9 @@ max_attempts = 3
 max_waiting = 64
 # Pending sign-ins, enrolments and registrations one account may hold at once (one shared count); one more is refused (429) until one ends or expires; read by flows.
 max_per_account = 3
+# Seconds a setup token stays usable (30 minutes: choosing a password and installing an authenticator app); a new passkey sign-in
+# of an account still in setup gives another; read by accountsetup.
+setup_seconds = 1800
 
 [grant]
 # `iss` of the grants this service signs; the bot's [api] web_signin_issuer (site and broker grants) and remote_signin_issuer (the apps') must equal it; read by grant.

@@ -33,6 +33,7 @@ from typing import Any
 
 from tickr.api import authlimit
 from tickr.auth import (
+    accountsetup,
     emailcode,
     flows,
     grant,
@@ -62,13 +63,14 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           REVOCATION_PENDING: HTTPStatus.SERVICE_UNAVAILABLE,
           SETUP_REQUIRED: HTTPStatus.FORBIDDEN,
           invite.INVITE_REFUSED: HTTPStatus.UNAUTHORIZED,
+          accountsetup.SETUP_REFUSED: HTTPStatus.UNAUTHORIZED,
           invite.ACCOUNT_EXISTS: HTTPStatus.CONFLICT}
 # Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
 # with the owner's address) can never block another (the owner's passkey).
 FACTORS = ("passkey", "password", "totp", "email")
 # Refusals that count as a failed credential check against the address and account budgets.
 FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED,
-                           invite.INVITE_REFUSED})
+                           invite.INVITE_REFUSED, accountsetup.SETUP_REFUSED})
 BINDING_BYTES = 32  # a Live binding is base64url (no padding) of one SHA-256 digest
 
 
@@ -267,6 +269,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/invite/create": (invite_on, self._invite_create),
                 "/invite/register/start": (invite_on, self._invite_start),
                 "/invite/register/finish": (invite_on, self._invite_finish),
+                "/setup/password": (invite_on, self._setup_password),
+                "/setup/totp/enroll": (invite_on, self._setup_totp),
                 "/methods": (True, self._methods),
             }
 
@@ -434,11 +438,20 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def _invite_finish(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"registration", "credential"})
 
-            def run() -> Answer:
-                invite.register_finish(service.factors, body["registration"],
-                                       body["credential"])
-                return Answer(HTTPStatus.OK, {"status": "ok"})
-            return self._guarded(address, run)
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, invite.register_finish(service.factors, body["registration"],
+                                                      body["credential"])))
+
+        def _setup_password(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"setup", "password"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, {"missing": accountsetup.set_password(
+                    service.factors, body["setup"], body["password"])}))
+
+        def _setup_totp(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"setup"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, accountsetup.totp_start(service.factors, body["setup"])))
 
         def _set_password(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"proof", "password"})
@@ -569,7 +582,9 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
         def _grant(self, signed: passkey.SignedIn) -> Answer:
             """A grant for the account, for the client the ceremony was started for (bound
-            at its start, never taken from the finishing request)."""
+            at its start, never taken from the finishing request); for an account in setup, a
+            setup token instead when it signed in on the site with its passkey, else a
+            refusal."""
             now = datetime.now(UTC)
             account, client = signed.account, signed.client
             with service.store.ceremony() as work:
@@ -582,6 +597,10 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 if held is None:
                     work.journal(now, "grant_refused", account.id, "account changed")
                     raise Refusal(passkey.REFUSED, "account changed")
+                if held.setup_required and cfg.invite.enabled and signed.credential_id \
+                        and client in cfg.grant.web_clients:
+                    return Answer(HTTPStatus.OK, accountsetup.begin(service.factors, work, held,
+                                                                    now))
                 if held.setup_required:
                     work.journal(now, "grant_refused", account.id, "setup not finished")
                     raise Refusal(SETUP_REQUIRED, "setup not finished")

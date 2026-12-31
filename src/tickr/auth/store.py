@@ -31,7 +31,8 @@ MEMBER = "member"  # an invited person: signs in here, has no access to the trad
 # event of one (advance) and reads it as not eligible (tickr.auth.sync).
 BOT_ROLES = frozenset({"owner", "admin"})
 
-INVITE = "invite"  # pending kind of an invite (tickr.auth.invite); not a half-finished ceremony
+INVITE = "invite"  # pending kind of an invite (tickr.auth.invite)
+SETUP = "setup"  # pending kind of a setup token (tickr.auth.accountsetup), one per account
 
 SCHEMA = """
 CREATE TABLE accounts (
@@ -501,14 +502,17 @@ class Ceremony:
                                         (account_id,)).fetchone())
 
     def _factor_added(self, account_id: str) -> None:
-        """End the account's setup once it has a passkey, a password and TOTP; called by every
-        write that adds one of them, so no path can add the last one and leave setup on."""
-        self.db.execute("UPDATE accounts SET setup_required = 0 WHERE id = ? AND "
+        """End the account's setup, and every half-finished ceremony of it, once it has a passkey,
+        a password and TOTP; called by every write that adds one of them, so no path can add
+        the last one and leave setup on."""
+        ended = self.db.execute("UPDATE accounts SET setup_required = 0 WHERE id = ? AND "
                         "setup_required = 1 AND "
                         "EXISTS (SELECT 1 FROM passkeys WHERE account_id = accounts.id) AND "
                         "EXISTS (SELECT 1 FROM passwords WHERE account_id = accounts.id) AND "
                         "EXISTS (SELECT 1 FROM totp WHERE account_id = accounts.id)",
-                        (account_id,))
+                        (account_id,)).rowcount
+        if ended:
+            self.end_pending_of(account_id)
 
     def disable_account(self, account_id: str) -> bool:
         return self.db.execute("UPDATE accounts SET active = 0 WHERE id = ?",
@@ -670,12 +674,13 @@ class Ceremony:
 
     def waiting_pending(self, now: float, account_id: str = "") -> tuple[int, int]:
         """(all live half-finished ceremonies, those of `account_id`), after dropping expired
-        ones. An invite waits for a day and only the owner makes one, so it takes no place."""
+        ones. An invite waits for a day and only the owner makes one, and an account has one
+        setup token at most, so neither takes a place."""
         self.db.execute("DELETE FROM pending WHERE expires_at <= ?", (now,))
-        total = self.db.execute("SELECT COUNT(*) FROM pending WHERE kind != ?",
-                                (INVITE,)).fetchone()[0]
-        mine = self.db.execute("SELECT COUNT(*) FROM pending WHERE kind != ? AND account_id = ?",
-                               (INVITE, account_id)).fetchone()[0]
+        total = self.db.execute("SELECT COUNT(*) FROM pending WHERE kind NOT IN (?, ?)",
+                                (INVITE, SETUP)).fetchone()[0]
+        mine = self.db.execute("SELECT COUNT(*) FROM pending WHERE kind NOT IN (?, ?) AND "
+                               "account_id = ?", (INVITE, SETUP, account_id)).fetchone()[0]
         return total, mine
 
     def add_pending(self, token: bytes, account_id: str, kind: str, data: bytes | None,
@@ -703,6 +708,10 @@ class Ceremony:
     def end_pending_of(self, account_id: str) -> None:
         """End every half-finished ceremony of the account (after a security change)."""
         self.db.execute("DELETE FROM pending WHERE account_id = ?", (account_id,))
+
+    def end_pending_kind(self, account_id: str, kind: str) -> None:
+        self.db.execute("DELETE FROM pending WHERE account_id = ? AND kind = ?",
+                        (account_id, kind))
 
     def void_email_codes(self, account_id: str) -> None:
         """Void the account's open emailed codes and erase their unsent mail (a newer code or

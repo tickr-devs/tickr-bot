@@ -7,8 +7,9 @@ a pending row of kind INVITE that keeps only the digest of a one-use token and l
 invite_seconds`. The token is returned once, for the link the site mails.
 
 `register_start` takes the token and spends nothing. `register_finish` verifies the new passkey
-with user verification, stores it and ends the invite in the same transaction, so of two
-registrations of one invite one succeeds. Any security change of the account ends the invite
+with user verification, stores it, ends the invite and opens the account's setup
+(tickr.auth.accountsetup) in the same transaction, so of two registrations of one invite one
+succeeds. Any security change of the account ends the invite
 with its other pending rows. Nothing here signs a grant.
 """
 
@@ -19,7 +20,7 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any
 
-from tickr.auth import flows, passkey
+from tickr.auth import accountsetup, flows, passkey
 from tickr.auth.flows import Factors
 from tickr.auth.store import INVITE, MEMBER, Account, Refusal, digest
 
@@ -78,7 +79,8 @@ def register_start(factors: Factors, token: object,
 
 
 def register_finish(factors: Factors, token: object, credential: Any,
-                    now: datetime | None = None) -> None:
+                    now: datetime | None = None) -> dict[str, Any]:
+    """Store the first passkey; the setup token for the factors still missing."""
     now = now or datetime.now(UTC)
     raw = flows.token_of(token)
     with factors.store.ceremony() as work:
@@ -96,6 +98,7 @@ def register_finish(factors: Factors, token: object, credential: Any,
                     credential, now)
         work.end_pending_of(account_id)  # the invite and every other registration of it
         work.journal(now, "invite_passkey_registered", account_id, "ok")
+        return accountsetup.begin(factors, work, account, now)
 
 
 def _owner(factors: Factors, proof: Any, purpose: str, now: datetime) -> Account:
