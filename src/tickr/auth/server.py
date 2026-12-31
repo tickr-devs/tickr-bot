@@ -431,20 +431,28 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             the link."""
             self._shape(body, {"proof", "email"})
             return self._guarded(address, lambda: Answer(
-                HTTPStatus.OK, invite.create(service.factors, body["proof"], body["email"])))
+                HTTPStatus.OK, self._receipted("invite", invite.create(
+                    service.factors, body["proof"], body["email"]))))
 
         def _invite_again(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"proof", "email"})
             return self._guarded(address, lambda: Answer(
-                HTTPStatus.OK, invite.again(service.factors, body["proof"], body["email"])))
+                HTTPStatus.OK, self._receipted("invite-again", invite.again(
+                    service.factors, body["proof"], body["email"]))))
 
         def _member_remove(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"proof", "email"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, self._receipted("remove", invite.remove(
+                    service.factors, body["proof"], body["email"]))))
 
-            def run() -> Answer:
-                invite.remove(service.factors, body["proof"], body["email"])
-                return Answer(HTTPStatus.OK, {"status": "ok"})
-            return self._guarded(address, run)
+        def _receipted(self, change: str, made: dict[str, Any]) -> dict[str, Any]:
+            """The change's answer with its receipt for the web app."""
+            answer = {"status": "ok"} if change == "remove" else \
+                {key: value for key, value in made.items() if key != "by"}
+            return {**answer, "receipt": service.signer.member_receipt(
+                cfg.site, change, made["account"], made["email"], made["by"],
+                made.get("invite"), datetime.now(UTC))}
 
         def _invite_start(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"invite"})
