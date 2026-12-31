@@ -261,11 +261,11 @@ CREATE TRIGGER enrollments_kept BEFORE DELETE ON enrollments
 BEGIN SELECT RAISE(ABORT, 'an enrollment is never removed'); END;
 """
 # Added in version 13: the role 'member', and whether an account still has to set up its factors
-# (`setup_required`: no grant until it has a passkey, a password and TOTP; written when the
-# account is invited and cleared by the write that adds the last of the three, so an account made
-# before this version, or by a command, is never held). A role is a CHECK of the table, so
-# `accounts` is rebuilt, with every trigger that names it; the revision does not move. A
-# member's email is the invited one and never changes.
+# (`setup_required`: nothing is signed for it until it has a passkey, a password and TOTP;
+# written when the account is invited and cleared by the write that adds the last of the three,
+# so an account made before this version, or by a command, is never held). A role is a CHECK of
+# the table, so `accounts` is rebuilt, with every trigger that names it; the revision does not
+# move. A member's email is the invited one and never changes.
 _DROP_TRIGGERS = "\n".join(f"DROP TRIGGER revision_{name};" for name in (
     *(row[0] for row in REVISION_TRIGGERS), "passkeys_update"))
 _KEPT_TRIGGERS = "\n".join(_revision_trigger(*row) for row in REVISION_TRIGGERS
