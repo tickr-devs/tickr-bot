@@ -675,8 +675,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             """A grant for the account, for the client the ceremony was started for (bound
             at its start, never taken from the finishing request); for an account in setup, a
             setup token instead when it signed in on the site with its passkey while [invite]
-            is on, else a refusal. `once` is a sign-in token, spent only when the grant is
-            signed."""
+            or [self_recovery] is on, else a refusal. `once` is a sign-in token, spent only
+            when the grant is signed."""
             now = datetime.now(UTC)
             account, client = signed.account, signed.client
             with service.store.ceremony() as work:
