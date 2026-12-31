@@ -16,9 +16,12 @@ services:
     pull_policy: never
     command: ["python", "-m", "tickr.feedshare", "--config", "/app/config/feed-share.toml", "serve"]
     user: "${TICKR_FEED_UID:?uid of the tickr-feed account}:${TICKR_FEED_UID:?uid of the tickr-feed account}"
-    # Host networking, as the bot: the service binds 127.0.0.1 only ([server] listen_host, checked
-    # at start) and Caddy on the host serves its public name.
-    network_mode: host
+    # A network of its own, unlike the bot: the service reaches neither the host's loopback ports
+    # (the trading API, tickr-auth) nor, with the instance's metadata hop limit of 1, the server
+    # role. Published on the host's loopback only, where Caddy serves its public name; the port
+    # is config/feed-share.toml [server] listen_port.
+    ports:
+      - "127.0.0.1:8780:8780"
     init: true
     read_only: true
     tmpfs:

@@ -17,8 +17,10 @@ from tickr.feedshare.server import FeedServer
 @pytest.fixture
 def cfg():
     loaded = config.load(CONFIG)
+    # loopback: a test run never opens the feed to the network of the machine it runs on;
     # short pauses: the tests reconnect without the real waits
-    return dataclasses.replace(loaded, massive=dataclasses.replace(
+    return dataclasses.replace(loaded, server=dataclasses.replace(
+        loaded.server, listen_host="127.0.0.1"), massive=dataclasses.replace(
         loaded.massive, release_pause_seconds=1, refused_retry_seconds=1,
         refused_retry_max_seconds=1, read_wait_seconds=1))
 

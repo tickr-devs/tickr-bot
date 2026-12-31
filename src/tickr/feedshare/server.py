@@ -1,5 +1,6 @@
-"""The bots' side of tickr-feed on one loopback port: Massive's stream protocol on `[massive]
-stream_path`, and its REST reads passed through on every path `[massive] rest_paths` names.
+"""The bots' side of tickr-feed on one port of `[server] listen_host`: Massive's stream
+protocol on `[massive] stream_path`, and its REST reads passed through on every path `[massive]
+rest_paths` names.
 
 A bot proves itself with its own token where it would give Massive's key: in the stream's `auth`
 message, in the REST `Authorization` header. The token goes no further, and Massive's key goes
