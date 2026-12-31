@@ -220,7 +220,7 @@ def test_a_full_outbox_refuses_every_address_and_waiting_mail_does_not_fill_it(m
 @pytest.mark.parametrize("language", mailtext.LANGUAGES)
 def test_every_mail_is_complete_in_both_languages_and_escapes_what_it_shows(kind, language):
     email = "a&b'c@example.invalid"
-    values = {"token": TOKEN, "language": language,
+    values = {"token": TOKEN, "language": language, "lasts": 3600, "wait": 86400,
               "opens_at": datetime(2027, 1, 1, 20, 30, tzinfo=UTC).timestamp()}
     message = mailtext.render(kind, email, values, SITE)
     path = mailtext.KINDS[kind].path.replace("$token", TOKEN)
@@ -235,10 +235,60 @@ def test_the_start_of_a_recovery_names_the_moment_in_each_language():
     def said(hour, language):
         at = datetime(2027, 1, 1, hour, 5, tzinfo=UTC).timestamp()
         return mailtext.render(mailtext.RECOVERY_STARTED, OWNER_EMAIL, {
-            "token": TOKEN, "opens_at": at, "language": language}, SITE).text
+            "token": TOKEN, "opens_at": at, "lasts": 3600, "language": language}, SITE).text
     assert "On Friday, January 1 at 8:05 PM UTC, anyone" in said(20, "en")
     assert "On Friday, January 1 at 12:05 PM UTC, anyone" in said(12, "en")
     assert "El viernes 1 de enero a las 12:05 AM UTC, cualquiera" in said(0, "es")
+
+
+def test_recovery_mails_name_the_configured_wait():
+    def said(kind, language):
+        return mailtext.render(kind, OWNER_EMAIL, {
+            "token": TOKEN, "lasts": 3600, "wait": 172800, "language": language}, SITE).text
+    assert "setup 48 hours later" in said(mailtext.RECOVERY_LINK, "en")
+    assert "de nuevo 48 horas después" in said(mailtext.RECOVERY_LINK, "es")
+    ready = said(mailtext.RECOVERY_READY, "en")
+    assert "The wait of 48 hours is over" in ready and "48 hours ago" in ready
+    ready = said(mailtext.RECOVERY_READY, "es")
+    assert "La espera de 48 horas terminó" in ready and "hace 48 horas" in ready
+
+
+@pytest.mark.parametrize(("seconds", "english", "spanish"), [
+    (3600, "1 hour.", "1 hora."), (7200, "2 hours.", "2 horas."),
+    (5400, "90 minutes.", "90 minutos."), (60, "1 minute.", "1 minuto.")])
+def test_a_link_mail_says_how_long_its_link_works(mails, seconds, english, spanish):
+    box, store, _, now = mails
+    mailer = Mailer()
+    due = now.timestamp() + 600  # a mail that waits counts from when it is sent
+    for language in mailtext.LANGUAGES:
+        with store.ceremony() as work:
+            box.queue(work, work.account(OWNER), KIND, {"token": TOKEN, "language": language},
+                      due + seconds, now, 0, due)
+        assert box.send_one(mailer, now=now + timedelta(seconds=600))
+    assert f"expires in {english}" in mailer.sent[0][1].text
+    assert f"vence en {spanish}" in mailer.sent[1][1].text
+
+
+@pytest.mark.parametrize(("kind", "values"), [
+    ("another-kind", {"token": TOKEN, "language": "en"}), (KIND, {"token": TOKEN}),
+    (KIND, {"token": TOKEN, "language": "fr"}), (KIND, {"language": "en"})])
+def test_a_mail_without_a_text_is_not_queued_and_undoes_its_change(mails, kind, values):
+    box, store, _, now = mails
+    with pytest.raises(mailtext.Unwritable), store.ceremony() as work:
+        work.journal(now, "a_change", OWNER, "ok")
+        box.queue(work, work.account(OWNER), kind, values, now.timestamp() + 3600, now)
+    assert _rows(store) == [] and "a_change" not in str(store.read().journal_lines())
+
+
+def test_a_queued_mail_that_lost_its_text_is_dropped_and_holds_nothing_back(mails, monkeypatch):
+    box, store, _, now = mails
+    _queue(box, store, now)
+    _queue(box, store, now + timedelta(seconds=1), kind=mailtext.PASSWORD_CHANGED)
+    monkeypatch.delitem(mailtext.KINDS, KIND)
+    mailer, later = Mailer(), now + timedelta(seconds=1)
+    assert box.send_one(mailer, now=later) and mailer.sent == []
+    assert "mail has no text" in str(store.read().journal_lines())
+    assert box.send_one(mailer, now=later) and len(mailer.sent) == 1
 
 
 def test_the_shipped_config_keeps_mail_off_and_refuses_turning_it_on(cfg):

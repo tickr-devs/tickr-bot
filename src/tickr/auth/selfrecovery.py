@@ -55,10 +55,11 @@ def request(factors: Factors, mails: Mails, email: object, language: str, addres
         if cause is not None:
             work.journal(now, "recovery_not_sent", account.id if account else None, cause)
             return
-        until = now.timestamp() + factors.cfg.self_recovery.start_link_seconds
+        rules = factors.cfg.self_recovery
+        until = now.timestamp() + rules.start_link_seconds
         token = _open(work, account, RECOVERY_LINK, {"language": language}, until)
         mails.queue(work, account, mailtext.RECOVERY_LINK,
-                    {"token": token, "language": language}, until, now,
+                    {"token": token, "wait": rules.wait_seconds, "language": language}, until, now,
                     account.security_version)
 
 
@@ -92,8 +93,8 @@ def start(factors: Factors, mails: Mails, token: object, started_from: dict[str,
                     {"token": cancel_token, "opens_at": opens_at, "language": language},
                     opens_at, now, version)
         mails.queue(work, account, mailtext.RECOVERY_READY,
-                    {"token": setup_token, "language": language}, until, now, version,
-                    due_at=opens_at)
+                    {"token": setup_token, "wait": rules.wait_seconds, "language": language},
+                    until, now, version, due_at=opens_at)
         work.journal(now, "recovery_started", account.id, "ok")
         return _state(work, raw, now)
 
