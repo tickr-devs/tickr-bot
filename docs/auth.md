@@ -165,8 +165,10 @@ whether the address has an account) and opens a pending sign-in bound to the acc
 `[totp] skew_steps` of now, only for a step later than the last accepted one, so a code never
 works twice; `[pending] max_attempts` wrong codes void the pending sign-in.
 
-Adding a passkey, setting a password and enrolling TOTP each need a fresh passkey proof in the same request; an
-emailed link, a recovery code or a password never authorises a factor change. A new password
+Adding a passkey, setting a password and enrolling TOTP each need a fresh passkey proof in the same
+request. The one exception is a forgotten password ("Forgotten password"), which needs the emailed
+link and an authenticator code. An emailed link, a recovery code or a password alone never
+authorises a factor change. A new password
 must be `[password] min_length` to `max_length` characters and not in the breach corpus (Have I
 Been Pwned range API, only the first five hex of its SHA-1 are sent; if the service does not
 answer, the password is accepted and the failure journaled; redirects are refused and the
