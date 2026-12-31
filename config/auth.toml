@@ -209,10 +209,10 @@ proof_lifetime_seconds = 60
 # web app opens its own session for the account's email with it, so one passkey opens the site's pages and the bot's web
 # session; needs [grant] web_enabled; false = the answer carries only the web grant; read by the server.
 enabled = false
-# `aud` of a site grant: only the tickr.bot web app accepts it (its TICKR_WEB_SITE_GRANT_AUDIENCE); the bot accepts it at no
+# `aud` of a site grant and of a member receipt (the answer of [invite] changes): only the tickr.bot web app accepts it (its TICKR_WEB_SITE_GRANT_AUDIENCE); the bot accepts it at no
 # route; differs from every other audience; read by grant.
 grant_audience = "https://tickr.bot/site"
-# Seconds a site grant lives (exp - iat); at most [grant] lifetime_seconds; read by grant.
+# Seconds a site grant or a member receipt lives (exp - iat); at most [grant] lifetime_seconds; read by grant.
 grant_lifetime_seconds = 60
 
 [email]

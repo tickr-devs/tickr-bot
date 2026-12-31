@@ -17,7 +17,8 @@ to setup and a new invite replaces any other. It also brings a removed member ba
 own owner proof) disables the account, so it signs in no more. Both raise the security version,
 which ends the account's half-finished ceremonies; the trading API knows no member, so nothing is
 revoked there, and a session the site has open is the site's to end. Both refuse an account that
-is not a member, so neither can touch the owner.
+is not a member, so neither can touch the owner. The three return who made the change (`by`, the
+owner's email) for the receipt the server signs.
 """
 
 from __future__ import annotations
@@ -64,7 +65,7 @@ def create(factors: Factors, proof: Any, email: object,
         work.add_account(account, now)
         work.set_user_handle(account.id, secrets.token_bytes(factors.cfg.recovery.handle_bytes))
         work.journal(now, "invited", account.id, "ok")
-        return _issue(factors, work, account, now)
+        return _issue(factors, work, account, owner, now)
 
 
 def again(factors: Factors, proof: Any, email: object,
@@ -77,15 +78,18 @@ def again(factors: Factors, proof: Any, email: object,
         recovery.retire(work, member.id, "invited_again", now)
         work.restart_setup(member.id)
         work.journal(now, "invited_again", member.id, "factors retired")
-        return _issue(factors, work, work.account(member.id), now)
+        return _issue(factors, work, work.account(member.id), owner, now)
 
 
-def remove(factors: Factors, proof: Any, email: object, now: datetime | None = None) -> None:
+def remove(factors: Factors, proof: Any, email: object,
+           now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     owner = _owner(factors, proof, passkey.PROOF_REMOVE, now)
     with factors.store.ceremony() as work:
         flows.proved(work, owner, now)
-        close(work, _member(work, email, owner, passkey.PROOF_REMOVE, now), now)
+        member = _member(work, email, owner, passkey.PROOF_REMOVE, now)
+        close(work, member, now)
+        return {"account": member.id, "email": member.email, "by": owner.email}
 
 
 def close(work: Ceremony, member: Account, now: datetime) -> None:
@@ -158,13 +162,14 @@ def _member(work: Any, email: object, owner: Account, purpose: str, now: datetim
     return member
 
 
-def _issue(factors: Factors, work: Any, account: Account, now: datetime) -> dict[str, Any]:
+def _issue(factors: Factors, work: Any, account: Account, owner: Account,
+           now: datetime) -> dict[str, Any]:
     token = secrets.token_bytes(TOKEN_BYTES)
     work.add_pending(token, account.id, INVITE, None,
                      now.timestamp() + factors.cfg.invite.invite_seconds,
                      account.security_version)
     return {"account": account.id, "email": account.email, "invite": passkey.b64url(token),
-            "expires_in": factors.cfg.invite.invite_seconds}
+            "expires_in": factors.cfg.invite.invite_seconds, "by": owner.email}
 
 
 def _invited(work: Any, invite: str, now: datetime) -> Account | None:
