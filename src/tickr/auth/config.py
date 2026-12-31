@@ -20,7 +20,9 @@ ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/
           "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
           "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
           "/invite/again", "/member/remove", "/password/reset/request", "/password/reset/code",
-          "/password/reset/finish", "/password/reset/sign-in", "/methods")
+          "/password/reset/finish", "/password/reset/sign-in", "/recovery/link",
+          "/recovery/start", "/recovery/status", "/recovery/cancel", "/recovery/setup/start",
+          "/recovery/setup/finish", "/methods")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
 CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on",
                       "recovery-codes", "broker-key", "device-places", "member-invite",
@@ -215,6 +217,14 @@ class ResetConfig:
 
 
 @dataclass(frozen=True)
+class SelfRecoveryConfig:
+    enabled: bool
+    start_link_seconds: int
+    wait_seconds: int
+    setup_link_seconds: int
+
+
+@dataclass(frozen=True)
 class LimitsConfig:
     failures_per_address: int
     failures_per_account: int
@@ -260,8 +270,14 @@ class AuthConfig:
     recovery: RecoveryConfig
     invite: InviteConfig
     reset: ResetConfig
+    self_recovery: SelfRecoveryConfig
     sync: SyncConfig
     root: Path  # the repo root: relative paths in [store] are under it
+
+    @property
+    def setup_enabled(self) -> bool:
+        """Whether an account can be in setup and finish it (tickr.auth.accountsetup)."""
+        return self.invite.enabled or self.self_recovery.enabled
 
     @property
     def data_dir(self) -> Path:
@@ -302,7 +318,7 @@ def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
                 "revoke": RevokeConfig, "live": LiveConfig, "broker": BrokerConfig,
                 "places": PlacesConfig, "site": SiteConfig, "email": EmailConfig,
                 "recovery": RecoveryConfig, "invite": InviteConfig,
-                "reset": ResetConfig, "sync": SyncConfig}
+                "reset": ResetConfig, "self_recovery": SelfRecoveryConfig, "sync": SyncConfig}
     extra = sorted(set(raw) - set(sections))
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -460,6 +476,12 @@ def _check(cfg: AuthConfig) -> None:
                                   and cfg.totp.enabled and cfg.grant.web_enabled):
         raise ConfigError("[reset] enabled: needs [email], [password] and [totp] enabled and "
                           "[grant] web_enabled")
+    if cfg.self_recovery.enabled and not (
+            cfg.email.enabled and cfg.passkey.enabled and cfg.password.enabled
+            and cfg.totp.enabled and cfg.grant.web_enabled):
+        # It ends in a new setup of all three factors on the site.
+        raise ConfigError("[self_recovery] enabled: needs [email], [passkey], [password] and "
+                          "[totp] enabled and [grant] web_enabled")
     if not cfg.sync.socket_dir.startswith("/") or cfg.sync.socket_dir.endswith("/"):
         raise ConfigError("[sync] socket_dir: an absolute folder, no trailing /")
     if "/" in cfg.sync.socket_file or cfg.sync.socket_file in (".", ".."):

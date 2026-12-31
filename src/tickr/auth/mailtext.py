@@ -7,6 +7,7 @@ images from the site's un-hashed static copies, which outlive its deploys.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from string import Template
@@ -14,10 +15,23 @@ from typing import Any
 
 PASSWORD_RESET = "password-reset"  # mail kinds; values: token, language
 PASSWORD_CHANGED = "password-changed"  # values: language
+RECOVERY_LINK = "recovery-link"  # values: token, language
+RECOVERY_STARTED = "recovery-started"  # values: token (to cancel), opens_at, language
+RECOVERY_READY = "recovery-ready"  # values: token (to set up), language
+RECOVERY_MAILS = (RECOVERY_LINK, RECOVERY_STARTED, RECOVERY_READY)  # end with the recovery
 ENGLISH, SPANISH = "en", "es"
 LANGUAGES = (ENGLISH, SPANISH)
+NOON = 12  # the first hour of PM
 FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Helvetica,Arial,sans-serif"
 PAGE = Template(Path(__file__).with_name("mail.html").read_text("utf-8"))
+
+
+DAYS = {ENGLISH: ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
+        SPANISH: ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")}
+MONTHS = {ENGLISH: ("January", "February", "March", "April", "May", "June", "July", "August",
+                    "September", "October", "November", "December"),
+          SPANISH: ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+                    "septiembre", "octubre", "noviembre", "diciembre")}
 
 
 @dataclass(frozen=True)
@@ -77,7 +91,65 @@ KINDS = {
             "¿No fuiste tú? Inicia sesión con tu llave de acceso y pon una contraseña nueva en "
             "Seguridad.",
             "Recibes esto porque la contraseña de $email cambió.")}),
+    RECOVERY_LINK: _Kind("shield", "/recover/$token", {
+        ENGLISH: _Text(
+            "Start recovering your account",
+            "Open the link to start. Your account opens for a new setup 24 hours later. Until "
+            "then you can cancel.",
+            "Start recovery",
+            "This link works once and expires in 1 hour.",
+            "Someone asked to recover the account of $email. Not you? Ignore this email: nothing "
+            "starts without the link."),
+        SPANISH: _Text(
+            "Empieza a recuperar tu cuenta",
+            "Abre el enlace para empezar. Podrás configurar tu cuenta de nuevo 24 horas después. "
+            "Hasta entonces puedes cancelar.",
+            "Empezar la recuperación",
+            "Este enlace funciona una sola vez y vence en 1 hora.",
+            "Alguien pidió recuperar la cuenta de $email. ¿No fuiste tú? Ignora este correo: sin "
+            "el enlace no empieza nada.")}),
+    RECOVERY_STARTED: _Kind("shield", "/recover/cancel/$token", {
+        ENGLISH: _Text(
+            "Your account recovery has started",
+            "On $opens, anyone with this email can set up a new passkey and sign every device "
+            "out. If that’s you, do nothing.",
+            "It wasn’t me: cancel",
+            "You can also cancel in any signed-in tickr.bot app or on the site, with Face ID, "
+            "Touch ID or your passkey. Signing in with your passkey cancels it too.",
+            "You get this because recovery was started for $email."),
+        SPANISH: _Text(
+            "Empezó la recuperación de tu cuenta",
+            "El $opens, cualquiera que tenga este correo podrá crear una llave de acceso nueva y "
+            "cerrar la sesión en todos los dispositivos. Si eres tú, no hagas nada.",
+            "No fui yo: cancelar",
+            "También puedes cancelar en cualquier app de tickr.bot con la sesión iniciada o en "
+            "el sitio, con Face ID, Touch ID o tu llave de acceso. Iniciar sesión con tu llave "
+            "de acceso también la cancela.",
+            "Recibes esto porque se inició la recuperación de $email.")}),
+    RECOVERY_READY: _Kind("key", "/recover/setup/$token", {
+        ENGLISH: _Text(
+            "Set up your account again",
+            "The 24 hours have passed. Create a new passkey, password and authenticator. Your "
+            "old ones stop working when you create the new passkey.",
+            "Set up again",
+            "This link works once and expires in 24 hours.",
+            "You get this because recovery was started for $email a day ago."),
+        SPANISH: _Text(
+            "Configura tu cuenta de nuevo",
+            "Pasaron las 24 horas. Crea una llave de acceso, una contraseña y un autenticador "
+            "nuevos. Los anteriores dejan de funcionar cuando creas la llave de acceso nueva.",
+            "Configurar de nuevo",
+            "Este enlace funciona una sola vez y vence en 24 horas.",
+            "Recibes esto porque hace un día se inició la recuperación de $email.")}),
 }
+
+
+def _moment(at: datetime, language: str) -> str:
+    """A time in UTC, since the reader's zone is not known: "Friday, January 1 at 8:30 PM UTC"."""
+    day, month = DAYS[language][at.weekday()], MONTHS[language][at.month - 1]
+    clock = f"{at.strftime('%I:%M').lstrip('0')} {'AM' if at.hour < NOON else 'PM'} UTC"
+    return f"{day}, {month} {at.day} at {clock}" if language == ENGLISH \
+        else f"{day} {at.day} de {month} a las {clock}"
 
 
 def render(kind: str, email: str, values: dict[str, Any], origin: str) -> Message:
@@ -85,6 +157,9 @@ def render(kind: str, email: str, values: dict[str, Any], origin: str) -> Messag
     mail = KINDS[kind]
     text = mail.texts[values["language"]]
     known = {**values, "email": email}
+    if "opens_at" in values:
+        known["opens"] = _moment(datetime.fromtimestamp(values["opens_at"], UTC),
+                                 values["language"])
     said = {name: Template(getattr(text, name)).substitute(known)
             for name in ("heading", "content", "button", "note", "reason")}
     url = origin + Template(mail.path).substitute(known)

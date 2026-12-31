@@ -29,7 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
-from tickr.api import devices, places
+from tickr.api import devices, places, useragent
 from tickr.api.authlimit import MIN_RETRY_AFTER_SECONDS
 from tickr.api.contract import DeviceAddressV1, DevicePlacesV1, DevicePlaceV1, DevicesV1, DeviceV1
 
@@ -45,23 +45,12 @@ ID_LENGTH = 32  # hex characters of a row id (128 bits of the hash)
 ID = re.compile(r"^[0-9a-f]{32}$")
 NEVER = datetime.min.replace(tzinfo=UTC)  # sort key of a device never active
 
-# A browser's name and system from its User-Agent: the first rule that matches wins. Versions are
-# left out: browsers freeze or fake them.
-_BROWSERS = (("Edg/", "Edge"), ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"),
-             ("CriOS/", "Chrome"), ("Chrome/", "Chrome"), ("Safari/", "Safari"))
-_SYSTEMS = (("iPhone", "iOS"), ("iPad", "iPadOS"), ("Android", "Android"),
-            ("Mac OS X", "macOS"), ("Windows", "Windows"), ("CrOS", "ChromeOS"),
-            ("Linux", "Linux"))
 
 
 def _shaped(value: str | None, pattern: re.Pattern[str]) -> str | None:
     if value is None or len(value) > MAX_TEXT or not pattern.match(value):
         return None
     return value
-
-
-def _first(text: str, rules: tuple[tuple[str, str], ...]) -> str | None:
-    return next((name for mark, name in rules if mark in text), None)
 
 
 def app_about(model: str | None, system: str | None, app: str | None,
@@ -77,9 +66,8 @@ def web_about(user_agent: str | None, now: datetime,
               address: str | None = None) -> devices.About:
     """What a browser's sign-in records from its User-Agent (a known browser and system name, or
     None for each), and the `address` it came from when the server keeps addresses."""
-    text = user_agent or ""
-    return devices.About("web", _first(text, _BROWSERS), _first(text, _SYSTEMS), None, now,
-                         address, address)
+    browser, system = useragent.browser_and_system(user_agent)
+    return devices.About("web", browser, system, None, now, address, address)
 
 
 def refreshed(about: devices.About | None, model: str | None, system: str | None,

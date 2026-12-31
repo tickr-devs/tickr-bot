@@ -55,7 +55,8 @@ def serve(factors, rsa_key):  # noqa: F811
                       recovery=replace(cfg.recovery, enabled=True),
                       invite=replace(cfg.invite, enabled=True),
                       email=replace(cfg.email, enabled=True),
-                      reset=replace(cfg.reset, enabled=True))
+                      reset=replace(cfg.reset, enabled=True),
+                      self_recovery=replace(cfg.self_recovery, enabled=True))
         svc = server.Service.build(web, store, grant.signer(rsa_key, web.grant),
                                    replace(f, cfg=web))
         svc.mails = mail.Mails(web, store, OUTBOX_BOX)
@@ -152,11 +153,13 @@ def test_a_site_list_names_only_known_entries_once(tmp_path, key, value):
 def test_methods_names_what_is_served_now(serve, cfg):
     port = serve(cfg)
     assert _call(port, "POST", "/methods", {}) == (
-        200, {"methods": ["passkey", "password", "password_reset"]})
+        200, {"methods": ["passkey", "password", "password_reset",
+                          "account_recovery"]})
     assert _call(port, "POST", "/methods", {"client": "tickr-ios"})[0] == 400
     passkey_only = replace(cfg, password=replace(cfg.password, enabled=False),
                            totp=replace(cfg.totp, enabled=False))
-    assert _call(serve(passkey_only), "POST", "/methods", {}) == (200, {"methods": ["passkey"]})
+    assert _call(serve(passkey_only), "POST", "/methods", {}) == (
+        200, {"methods": ["passkey", "account_recovery"]})
 
 
 @pytest.mark.parametrize(("change", "expected"), [

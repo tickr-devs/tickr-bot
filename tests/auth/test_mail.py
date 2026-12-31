@@ -220,7 +220,8 @@ def test_a_full_outbox_refuses_every_address_and_waiting_mail_does_not_fill_it(m
 @pytest.mark.parametrize("language", mailtext.LANGUAGES)
 def test_every_mail_is_complete_in_both_languages_and_escapes_what_it_shows(kind, language):
     email = "a&b'c@example.invalid"
-    values = {"token": TOKEN, "language": language}
+    values = {"token": TOKEN, "language": language,
+              "opens_at": datetime(2027, 1, 1, 20, 30, tzinfo=UTC).timestamp()}
     message = mailtext.render(kind, email, values, SITE)
     path = mailtext.KINDS[kind].path.replace("$token", TOKEN)
     assert f"{SITE}{path}" in message.text and f'href="{SITE}{path}"' in message.html
@@ -228,6 +229,16 @@ def test_every_mail_is_complete_in_both_languages_and_escapes_what_it_shows(kind
     assert "a&amp;b&#x27;c@example.invalid" in message.html
     assert f'<html lang="{language}">' in message.html
     assert "$" not in message.subject + message.text + message.html
+
+
+def test_the_start_of_a_recovery_names_the_moment_in_each_language():
+    def said(hour, language):
+        at = datetime(2027, 1, 1, hour, 5, tzinfo=UTC).timestamp()
+        return mailtext.render(mailtext.RECOVERY_STARTED, OWNER_EMAIL, {
+            "token": TOKEN, "opens_at": at, "language": language}, SITE).text
+    assert "On Friday, January 1 at 8:05 PM UTC, anyone" in said(20, "en")
+    assert "On Friday, January 1 at 12:05 PM UTC, anyone" in said(12, "en")
+    assert "El viernes 1 de enero a las 12:05 AM UTC, cualquiera" in said(0, "es")
 
 
 def test_the_shipped_config_keeps_mail_off_and_refuses_turning_it_on(cfg):

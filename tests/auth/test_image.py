@@ -34,7 +34,8 @@ def shared_modules() -> set[str]:
 
 def test_the_image_holds_every_shared_module_the_service_imports():
     needed = shared_modules()
-    assert needed == {"src/tickr/api/authlimit.py", "src/tickr/localsocket.py"}
+    assert needed == {"src/tickr/api/authlimit.py", "src/tickr/api/useragent.py",
+                      "src/tickr/localsocket.py"}
     copied = {word for line in (ROOT / "ops/auth/Dockerfile").read_text("utf-8").splitlines()
               if line.startswith("COPY ") for word in line.split()[1:-1]}
     allowed = (ROOT / "ops/auth/Dockerfile.dockerignore").read_text("utf-8").splitlines()

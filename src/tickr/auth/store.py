@@ -21,6 +21,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
+from tickr.auth import mailtext
+
 SCHEMA_VERSION = 14  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
@@ -34,10 +36,18 @@ BOT_ROLES = frozenset({"owner", "admin"})
 INVITE = "invite"  # pending kind of an invite (tickr.auth.invite)
 SETUP = "setup"  # pending kind of a setup token (tickr.auth.accountsetup), one per account
 RESET_LINK = "reset-link"  # pending kind of a password reset link (tickr.auth.reset)
+# Pending kinds of a self-service recovery (tickr.auth.selfrecovery): the mailed start link, then
+# the open recovery (under the same token), its cancel token and its setup token.
+RECOVERY_LINK = "recovery-link"
+RECOVERY = "recovery"
+RECOVERY_CANCEL = "recovery-cancel"
+RECOVERY_SETUP = "recovery-setup"
+RECOVERY_KINDS = (RECOVERY_LINK, RECOVERY, RECOVERY_CANCEL, RECOVERY_SETUP)
 # Pending kinds bounded elsewhere, which take no place among an account's few pending ceremonies:
-# only the owner makes an invite, an account has one setup token at most, and a link that anyone
-# may ask for is bounded by the mail budgets, so asking never blocks the account's own sign-in.
-UNCOUNTED = (INVITE, SETUP, RESET_LINK)
+# only the owner makes an invite, an account has one setup token and one recovery at most, and a
+# link that anyone may ask for is bounded by the mail budgets, so asking never blocks the
+# account's own sign-in.
+UNCOUNTED = (INVITE, SETUP, RESET_LINK, *RECOVERY_KINDS)
 
 SCHEMA = """
 CREATE TABLE accounts (
@@ -746,6 +756,26 @@ class Ceremony:
     def end_pending_kind(self, account_id: str, kind: str) -> None:
         self.db.execute("DELETE FROM pending WHERE account_id = ? AND kind = ?",
                         (account_id, kind))
+
+    def pending_of(self, account_id: str, kind: str, now: float) -> bytes | None:
+        """The data of the account's newest live pending entry of this kind."""
+        row = self.db.execute("SELECT data FROM pending WHERE account_id = ? AND kind = ? AND "
+                              "expires_at > ? ORDER BY expires_at DESC LIMIT 1",
+                              (account_id, kind, now)).fetchone()
+        return row[0] if row else None
+
+    def end_recovery(self, account_id: str, now: datetime, cause: str) -> bool:
+        """End the account's self-service recovery, open or only asked for, with its unsent
+        mail; whether one was open."""
+        opened = self.pending_of(account_id, RECOVERY, now.timestamp()) is not None
+        for kind in RECOVERY_KINDS:
+            self.end_pending_kind(account_id, kind)
+        for kind in mailtext.RECOVERY_MAILS:
+            self.db.execute("UPDATE mails SET sealed = NULL, state = 'dropped' WHERE state = "
+                            "'queued' AND account_id = ? AND kind = ?", (account_id, kind))
+        if opened:
+            self.journal(now, "recovery_ended", account_id, cause)
+        return opened
 
     def drop_mails(self, account_id: str) -> None:
         """Erase the account's unsent mail that was queued at a security version (its link ends
