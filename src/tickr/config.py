@@ -302,6 +302,12 @@ class ApiConfig:
     remote_revocation_file: str
     revoke_port: int
     revoke_token_hash_file: str
+    revoke_pull_url: str
+    revoke_pull_token_file: str
+    revoke_pull_seconds: int
+    revoke_pull_timeout_seconds: int
+    revoke_pull_max_bytes: int
+    revoke_pull_alert_seconds: int
     auth_sync_enabled: bool
     auth_sync_checkpoint_file: str
     auth_sync_max_age_seconds: int

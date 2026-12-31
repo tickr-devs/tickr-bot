@@ -25,7 +25,7 @@ ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/
           "/invite/again", "/member/remove", "/password/reset/request", "/password/reset/code",
           "/password/reset/finish", "/password/reset/sign-in", "/recovery/link",
           "/recovery/start", "/recovery/status", "/recovery/cancel", "/recovery/setup/start",
-          "/recovery/setup/finish", "/methods")
+          "/recovery/setup/finish", "/methods", "/bot/events")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
 CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on",
                       "recovery-codes", "broker-key", "device-places", "member-invite",
@@ -136,6 +136,7 @@ class GrantConfig:
 class BotConfig:
     origin: str
     accounts: tuple[str, ...]
+    events_token_sha256: str  # POSTED = its events are posted to [revoke] url
 
 
 @dataclass(frozen=True)
@@ -175,6 +176,7 @@ class RevokeConfig:
     timeout_seconds: int
     retry_seconds: int
     max_retry_seconds: int
+    events_per_answer: int
 
 
 @dataclass(frozen=True)
@@ -284,6 +286,17 @@ class AuthConfig:
     bots: Mapping[str, BotConfig]  # each user's bot by its server's name
     root: Path  # the repo root: relative paths in [store] are under it
 
+    @property
+    def posted_accounts(self) -> frozenset[str]:
+        """The accounts whose revoke events this service posts to `[revoke] url`."""
+        return frozenset(a for b in self.bots.values() if b.events_token_sha256 == POSTED
+                         for a in b.accounts)
+
+    @property
+    def bot_accounts(self) -> frozenset[str]:
+        """Every account with a bot."""
+        return frozenset(a for b in self.bots.values() for a in b.accounts)
+
     def for_account(self, account_id: str) -> tuple[AuthConfig, str] | None:
         """The settings `at` the account's own bot, and that bot's origin; None when the account
         has no bot."""
@@ -331,6 +344,8 @@ DEPLOYMENT = re.compile(r"[0-9a-f]{32}")  # a deployment id: 16 random bytes as 
 NO_DEPLOYMENT = "none"  # [sync] deployment while no deployment id is installed
 RECIPIENT = re.compile(r"[a-z]{1,32}")  # a recipient name (fullmatch)
 ORIGIN = re.compile(r"https://[a-z0-9.-]+")  # a bot's public address (fullmatch)
+POSTED = "none"  # [bots.<name>] events_token_sha256 of the bot [revoke] url reaches
+DIGEST = re.compile(r"[0-9a-f]{64}")  # a SHA-256 in hex (fullmatch)
 SERVER = re.compile(r"[a-z][a-z0-9-]*")  # a server's name, as in config/servers (fullmatch)
 REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]")  # an AWS region name, e.g. us-east-1 (fullmatch)
 
@@ -416,6 +431,15 @@ def _check_bots(cfg: AuthConfig) -> None:
             raise ConfigError("[bots]: a server's name is lowercase letters, digits and dashes")
         if not ORIGIN.fullmatch(bot.origin):
             raise ConfigError(f"[bots.{name}] origin: an https origin, no port and no path")
+        # [revoke] url reaches one bot, on this server; any other fetches its events itself.
+        digest = bot.events_token_sha256
+        if (digest == POSTED) != (bot.origin == cfg.grant.audience) \
+                or (digest != POSTED and not DIGEST.fullmatch(digest)):
+            raise ConfigError(f"[bots.{name}] events_token_sha256: \"{POSTED}\" for the bot at "
+                              "[grant] audience, 64 lowercase hex digits for any other")
+    digests = [b.events_token_sha256 for b in cfg.bots.values() if b.events_token_sha256 != POSTED]
+    if len(set(digests)) != len(digests):
+        raise ConfigError("[bots]: two bots have one events_token_sha256")
     origins = [bot.origin for bot in cfg.bots.values()]
     if len(set(origins)) != len(origins):
         raise ConfigError("[bots]: two bots have one origin")
@@ -497,6 +521,8 @@ def _check(cfg: AuthConfig) -> None:
     if (cfg.passkey.enabled or cfg.password.enabled) and not cfg.revoke.enabled:
         # A grant is never signed while a revoke waits; without the sender none is delivered.
         raise ConfigError("[revoke] enabled: sign-in needs revoke delivery on")
+    if cfg.revoke.events_per_answer < 1:
+        raise ConfigError("[revoke] events_per_answer: at least 1")
     if cfg.revoke.retry_seconds > cfg.revoke.max_retry_seconds:
         raise ConfigError("[revoke] retry_seconds: above max_retry_seconds")
     if cfg.email.resend_seconds > cfg.email.request_window_seconds:

@@ -70,6 +70,17 @@ def test_a_server_must_name_its_own_address(release, new):
         serverconfig.text_for("second", release)
 
 
+@pytest.mark.parametrize("new", ["", 'revoke_pull_url = ""'])
+def test_a_server_must_say_where_it_fetches_its_revoke_events(release, new):
+    own = _own(release)
+    old = 'revoke_pull_url = "https://api.tickr.bot/auth/v1/bot/events"'
+    text = own.read_text("utf-8")
+    assert old in text
+    own.write_text(text.replace(old, new), "utf-8")
+    with pytest.raises(ConfigError, match="api.revoke_pull_url must be set"):
+        serverconfig.text_for("second", release)
+
+
 @pytest.mark.parametrize("old,new,refusal", [
     ("revoke_port = 0", 'revoke_port = "no"', "revoke_port"),
     ("revoke_port = 0", "revoke_port = 1979-05-27", "api.revoke_port must be text"),

@@ -29,8 +29,8 @@ FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
 SECONDS_PER_DAY = 86400
 MEMBER = "member"  # an invited person: signs in here, has no access to the trading API
-# Roles the trading API takes a sign-in of; it lists no other account, so it is sent no revoke
-# event of one (advance) and reads it as not eligible (tickr.auth.sync).
+# Roles the trading API of this server takes a sign-in of: it reads any other as not eligible
+# (tickr.auth.sync).
 BOT_ROLES = frozenset({"owner", "admin"})
 
 INVITE = "invite"  # pending kind of an invite (tickr.auth.invite)
@@ -576,19 +576,12 @@ class Ceremony:
     # security versions and the revoke outbox
 
     def advance(self, account_id: str, cause: str, now: datetime) -> int:
-        """Raise the account's security version and, for a role the trading API knows
-        (BOT_ROLES), queue its revoke event, in this transaction; the new version. An event of
-        another account would be refused there for ever and so hold back all its grants."""
-        version, role = self.db.execute(
+        """Raise the account's security version and queue its revoke event, in this transaction;
+        the new version. Whether the account has a bot to tell is the sender's to know
+        (tickr.auth.revoker): it closes the event of one that has none."""
+        version = self.db.execute(
             "UPDATE accounts SET security_version = security_version + 1 WHERE id = ? "
-            "RETURNING security_version, role", (account_id,)).fetchone()
-        if role in BOT_ROLES:
-            self._queue_revoke(account_id, version, cause, now)
-        self.end_pending_of(account_id)  # no ceremony started before the change finishes
-        self.drop_mails(account_id)
-        return version
-
-    def _queue_revoke(self, account_id: str, version: int, cause: str, now: datetime) -> None:
+            "RETURNING security_version", (account_id,)).fetchone()[0]
         event_id = secrets.token_hex(EVENT_ID_BYTES)
         self.db.execute("INSERT INTO outbox (event_id, account_id, version, cause, created_at) "
                         "VALUES (?, ?, ?, ?, ?)",
@@ -597,6 +590,9 @@ class Ceremony:
         # at or past it includes this change.
         self.db.execute("UPDATE outbox SET revision = (SELECT revision FROM authority) "
                         "WHERE event_id = ?", (event_id,))
+        self.end_pending_of(account_id)  # no ceremony started before the change finishes
+        self.drop_mails(account_id)
+        return version
 
     def revoke_pending(self, account_id: str) -> bool:
         """Whether a revoke event of the account is not yet acknowledged by the trading API."""
