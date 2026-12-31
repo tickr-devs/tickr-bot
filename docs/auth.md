@@ -296,8 +296,8 @@ make one.
 ## Security version and revoke
 
 Each account has a security version. Setting a password, confirming a TOTP enrolment, removing a
-passkey, `sign-out-everywhere` and `disable-account` raise it by one and, in the same
-transaction, end the account's open ceremonies (pending sign-ins, enrolments, registrations) and
+passkey, `invite/again`, `member/remove`, `sign-out-everywhere` and `disable-account` raise it by
+one and, in the same transaction, end the account's open ceremonies (pending sign-ins, enrolments, registrations) and
 queue one outbox event (event id, account, version, cause). A ceremony records the version it
 started at and is refused if the version moved before it finishes; a passkey proof is checked
 again against the version when its change is written, so a proof never carries past another
