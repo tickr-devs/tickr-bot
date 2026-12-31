@@ -165,7 +165,7 @@ def test_a_sign_in_without_a_step_up_key_is_refused(on, serve):  # noqa: F811
 
 
 def test_off_keeps_no_address_and_answers_404(settings, serve, book_file):  # noqa: F811
-    off = replace(settings, devices_enabled=True, places_file=book_file)
+    off = replace(settings, devices_enabled=True, device_addresses=False, places_file=book_file)
     server = serve(off)
     key = Key()
     phone = sign_in(server, "valid", "Dana iPhone", PHONE, key)
