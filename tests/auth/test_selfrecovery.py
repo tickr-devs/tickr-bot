@@ -51,7 +51,7 @@ def _sent(mails, now):
 
 
 def _token(text, path):
-    return text.split(f"{SITE}/{path}/")[1].split()[0]
+    return text.split(f"{SITE}/account/{path}/")[1].split()[0]
 
 
 def _ask(f, mails, now, email=OWNER_EMAIL):
