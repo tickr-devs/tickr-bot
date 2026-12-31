@@ -4,6 +4,7 @@ first passkey once, and nothing here signs a grant."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import threading
 import tomllib
 from dataclasses import replace
@@ -15,7 +16,7 @@ from authenticator import Authenticator
 from conftest import CONFIG
 from test_factors import GOOD, _code, _proof
 from test_factors import factors as factors  # noqa: F401  (the fixture, used by name)
-from test_live_proof import _call
+from test_live_proof import _call, _parts
 
 from tickr.auth import accountsetup, config, flows, grant, invite, passkey, server
 from tickr.auth.store import INVITE, Account, Refusal
@@ -194,12 +195,13 @@ def _owner_proof(port, owner, purpose="member-invite"):
     return owner.assertion(body["challenge"])
 
 
-def test_the_site_invites_and_registers_the_first_passkey(serving):
+def test_the_site_invites_and_registers_the_first_passkey(factors, serving):
     start, _, owner = serving
     port = start()
     status, made = _call(port, "/invite/create", {"proof": _owner_proof(port, owner),
                                                   "email": EMAIL})
     assert status == 200, made
+    _is_receipt(made, "invite", factors[0].cfg, made["account"])
     status, started = _call(port, "/invite/register/start", {"invite": made["invite"]})
     assert status == 200, started
     device = _device(started["options"])
@@ -397,6 +399,20 @@ def test_each_owner_proof_serves_its_own_change_only(factors, cfg):
     assert store.read().account(account).security_version == 0
 
 
+def _is_receipt(answer, change, cfg, account):
+    header, claims = _parts(answer["receipt"])
+    assert header["typ"] == grant.MEMBER_RECEIPT_TYPE and header["alg"] == "RS256"
+    issued, jti = claims.pop("iat"), claims.pop("jti")
+    assert claims.pop("exp") - issued == cfg.site.grant_lifetime_seconds <= 60
+    assert 0 < len(jti) <= 128
+    expected = {"iss": cfg.grant.issuer, "aud": cfg.site.grant_audience,
+                "sub": account, "email": EMAIL, "by": "owner@example.invalid",
+                "change": change, "token_use": grant.MEMBER_RECEIPT_USE}
+    if "invite" in answer:
+        expected["invite_sha256"] = hashlib.sha256(answer["invite"].encode()).hexdigest()
+    assert claims == expected
+
+
 def test_the_site_invites_again_and_removes(factors, serving):
     f, store, owner = factors
     port = serving[0]()
@@ -404,9 +420,19 @@ def test_the_site_invites_again_and_removes(factors, serving):
     status, made = _call(port, "/invite/again", {
         "proof": _owner_proof(port, owner, "member-invite-again"), "email": EMAIL})
     assert status == 200 and made["email"] == EMAIL
+    assert set(made) == {"account", "email", "invite", "expires_in", "receipt"}
     remove = "member-remove"
-    assert _call(port, "/member/remove", {"proof": _owner_proof(port, owner, remove),
-                                          "email": EMAIL}) == (200, {"status": "ok"})
+    status, gone = _call(port, "/member/remove", {"proof": _owner_proof(port, owner, remove),
+                                                  "email": EMAIL.upper()})
+    assert status == 200 and set(gone) == {"status", "receipt"}
+    _is_receipt(made, "invite-again", f.cfg, made["account"])
+    _is_receipt(gone, "remove", f.cfg, made["account"])
+    # A lost answer: the same removal again answers a receipt of its own.
+    status, repeated = _call(port, "/member/remove", {
+        "proof": _owner_proof(port, owner, remove), "email": EMAIL})
+    assert status == 200
+    _is_receipt(repeated, "remove", f.cfg, made["account"])
+    assert _parts(repeated["receipt"])[1]["jti"] != _parts(gone["receipt"])[1]["jti"]
     assert _call(port, "/invite/register/start", {"invite": made["invite"]})[0] == 401
     assert _call(port, "/member/remove", {"proof": _owner_proof(port, owner, remove),
                                           "email": "owner@example.invalid"}) == \

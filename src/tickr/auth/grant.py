@@ -45,6 +45,11 @@ PLACES_PURPOSE = "device-places"
 # with the account's email, which the web app looks its account up by; `[site] grant_audience`.
 SITE_TYPE = "tickr-site-grant+jwt"
 SITE_USE = "site-session"
+# A member receipt tells the web app of one change the owner's passkey made to a person's account,
+# so the web app does its own part (its account, the mail) for that change only; its audience and
+# lifetime are a site grant's, its type is not.
+MEMBER_RECEIPT_TYPE = "tickr-member-receipt+jwt"
+MEMBER_RECEIPT_USE = "member-change"
 
 
 class GrantKeyError(Exception):
@@ -112,6 +117,22 @@ class Signer:
             "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,
         }
         return self._signed(SITE_TYPE, claims), site.grant_lifetime_seconds
+
+    def member_receipt(self, site: SiteConfig, change: str, account_id: str, email: str,
+                       by: str, invite: str | None, now: datetime) -> str:
+        """A signed receipt: the owner with the email `by` made `change` ("invite",
+        "invite-again" or "remove") to the account `account_id` with `email`. An invite's token
+        is named by its hash, so the web app mails that one and the receipt gives it to nobody."""
+        issued = int(now.timestamp())
+        claims = {
+            "iss": self.rules.issuer, "aud": site.grant_audience, "sub": account_id,
+            "email": email, "by": by, "change": change, "token_use": MEMBER_RECEIPT_USE,
+            "iat": issued, "exp": issued + site.grant_lifetime_seconds,
+            "jti": secrets.token_urlsafe(JTI_BYTES),
+        }
+        if invite is not None:
+            claims["invite_sha256"] = hashlib.sha256(invite.encode("ascii")).hexdigest()
+        return self._signed(MEMBER_RECEIPT_TYPE, claims)
 
     def broker_grant(self, broker: BrokerConfig, account_id: str, request: dict[str, Any],
                      now: datetime) -> tuple[str, int]:
