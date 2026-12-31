@@ -39,9 +39,11 @@ from tickr.auth import (
     invite,
     keygrant,
     mail,
+    mailtext,
     passkey,
     recovery,
     recoverycodes,
+    reset,
 )
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
@@ -65,6 +67,7 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           SETUP_REQUIRED: HTTPStatus.FORBIDDEN,
           invite.INVITE_REFUSED: HTTPStatus.UNAUTHORIZED,
           accountsetup.SETUP_REFUSED: HTTPStatus.UNAUTHORIZED,
+          reset.RESET_REFUSED: HTTPStatus.UNAUTHORIZED,
           invite.ACCOUNT_EXISTS: HTTPStatus.CONFLICT,
           invite.NO_MEMBER: HTTPStatus.NOT_FOUND,
           invite.HAS_BOT: HTTPStatus.CONFLICT,
@@ -74,7 +77,8 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
 FACTORS = ("passkey", "password", "totp")
 # Refusals that count as a failed credential check against the address and account budgets.
 FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED,
-                           invite.INVITE_REFUSED, accountsetup.SETUP_REFUSED})
+                           invite.INVITE_REFUSED, accountsetup.SETUP_REFUSED,
+                           reset.RESET_REFUSED})
 BINDING_BYTES = 32  # a Live binding is base64url (no padding) of one SHA-256 digest
 
 
@@ -244,6 +248,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             recovery_on = cfg.recovery.enabled and cfg.passkey.enabled \
                 and service.factors is not None
             invite_on = cfg.invite.enabled and service.factors is not None
+            reset_on = cfg.reset.enabled and passwords_on and service.mails is not None
             codes_on = recovery_on and service.codes is not None
             return {
                 "/passkey/challenge": (cfg.passkey.enabled, self._challenge),
@@ -274,6 +279,10 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/setup/totp/enroll": (invite_on, self._setup_totp),
                 "/invite/again": (invite_on, self._invite_again),
                 "/member/remove": (invite_on, self._member_remove),
+                "/password/reset/request": (reset_on, self._reset_request),
+                "/password/reset/code": (reset_on, self._reset_code),
+                "/password/reset/finish": (reset_on, self._reset_finish),
+                "/password/reset/sign-in": (reset_on, self._reset_sign_in),
                 "/methods": (True, self._methods),
             }
 
@@ -282,7 +291,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             as not available instead of offering a route that answers 404."""
             self._shape(body, set())
             served = self._routes()
-            named = (("passkey", "/passkey/sign-in"), ("password", "/password/sign-in"))
+            named = (("passkey", "/passkey/sign-in"), ("password", "/password/sign-in"),
+                     ("password_reset", "/password/reset/request"))
             return Answer(HTTPStatus.OK, {"methods": [name for name, route in named
                                                       if served[route][0]]})
 
@@ -373,6 +383,41 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             return self._guarded(address, lambda: self._grant(
                 service.factors.totp_sign_in(body["pending"], body["code"],
                                              account_allowed=self._budget("totp"))), "totp")
+
+        def _reset_request(self, body: dict[str, Any], address: str) -> Answer:
+            """The same answer for every address; a link is mailed only when it can be used."""
+            self._shape(body, {"email", "client", "language"})
+            if not self._from_site or body["language"] not in mailtext.LANGUAGES:
+                raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
+            try:
+                reset.request(service.factors, service.mails, body["email"], body["client"],
+                              body["language"], address)
+            except Refusal as refusal:
+                raise Answer(STATUS[refusal.code], {"error": refusal.code},
+                             refusal.retry_after) from None
+            return Answer(HTTPStatus.OK, {"status": "received",
+                                          "expires_in": cfg.reset.link_seconds})
+
+        def _reset_code(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"reset", "code"})
+            return self._guarded(address, lambda: Answer(HTTPStatus.OK, reset.code(
+                service.factors, body["reset"], body["code"],
+                account_allowed=self._budget("totp"))), "totp")
+
+        def _reset_finish(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"reset", "password"})
+
+            def run() -> Answer:
+                answer = reset.finish(service.factors, service.mails, body["reset"],
+                                      body["password"])
+                service.wake_revoker()
+                return Answer(HTTPStatus.OK, answer)
+            return self._guarded(address, run)
+
+        def _reset_sign_in(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"sign_in"})
+            return self._guarded(address, lambda: self._grant(
+                reset.signed(service.factors, body["sign_in"]), body["sign_in"]))
 
         def _recovery_start(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"secret"})
@@ -586,13 +631,13 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             if set(body) != keys or ("client" in keys and not self._client_ok(body["client"])):
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
 
-        def _grant(self, signed: passkey.SignedIn) -> Answer:
+        def _grant(self, signed: passkey.SignedIn, once: str | None = None) -> Answer:
             """A grant for the account at its own bot (`bot`: where the client takes it), for the
             client the ceremony was started for (bound at its start, never taken from the
             finishing request). An account with no bot gets only the site's own grant, and while
             [site] is off, or in an app, a refusal. For an account in setup, a setup token
             instead when it signed in on the site with its passkey while [invite] is on, else a
-            refusal."""
+            refusal. `once` is a sign-in token, spent only when the grant is signed."""
             now = datetime.now(UTC)
             account, client = signed.account, signed.client
             with service.store.ceremony() as work:
@@ -611,6 +656,12 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 if own is None and not to_site:
                     work.journal(now, "grant_refused", account.id, "no bot")
                     raise Refusal(NO_BOT, "no bot")
+                if once is not None:
+                    if not work.end_pending(flows.token_of(once)):
+                        work.journal(now, "grant_refused", account.id,
+                                     "sign-in token already spent")
+                        raise Refusal(reset.RESET_REFUSED, "sign-in token already spent")
+                    work.journal(now, "reset_signed_in", account.id, "ok")
             answer: dict[str, Any] = {"email": account.email, "bot": None}
             if own is not None:
                 mine, answer["bot"] = own

@@ -33,6 +33,11 @@ BOT_ROLES = frozenset({"owner", "admin"})
 
 INVITE = "invite"  # pending kind of an invite (tickr.auth.invite)
 SETUP = "setup"  # pending kind of a setup token (tickr.auth.accountsetup), one per account
+RESET_LINK = "reset-link"  # pending kind of a password reset link (tickr.auth.reset)
+# Pending kinds bounded elsewhere, which take no place among an account's few pending ceremonies:
+# only the owner makes an invite, an account has one setup token at most, and a link that anyone
+# may ask for is bounded by the mail budgets, so asking never blocks the account's own sign-in.
+UNCOUNTED = (INVITE, SETUP, RESET_LINK)
 
 SCHEMA = """
 CREATE TABLE accounts (
@@ -703,13 +708,13 @@ class Ceremony:
 
     def waiting_pending(self, now: float, account_id: str = "") -> tuple[int, int]:
         """(all live half-finished ceremonies, those of `account_id`), after dropping expired
-        ones. An invite waits for a day and only the owner makes one, and an account has one
-        setup token at most, so neither takes a place."""
+        ones; the UNCOUNTED kinds take no place."""
         self.db.execute("DELETE FROM pending WHERE expires_at <= ?", (now,))
-        total = self.db.execute("SELECT COUNT(*) FROM pending WHERE kind NOT IN (?, ?)",
-                                (INVITE, SETUP)).fetchone()[0]
-        mine = self.db.execute("SELECT COUNT(*) FROM pending WHERE kind NOT IN (?, ?) AND "
-                               "account_id = ?", (INVITE, SETUP, account_id)).fetchone()[0]
+        counted = f"kind NOT IN ({', '.join('?' * len(UNCOUNTED))})"
+        total = self.db.execute(f"SELECT COUNT(*) FROM pending WHERE {counted}",
+                                UNCOUNTED).fetchone()[0]
+        mine = self.db.execute(f"SELECT COUNT(*) FROM pending WHERE {counted} AND "
+                               "account_id = ?", (*UNCOUNTED, account_id)).fetchone()[0]
         return total, mine
 
     def add_pending(self, token: bytes, account_id: str, kind: str, data: bytes | None,
@@ -752,8 +757,10 @@ class Ceremony:
         self.db.execute("UPDATE pending SET attempts = attempts + 1 WHERE digest = ?",
                         (digest(token),))
 
-    def end_pending(self, token: bytes) -> None:
-        self.db.execute("DELETE FROM pending WHERE digest = ?", (digest(token),))
+    def end_pending(self, token: bytes) -> bool:
+        """End the ceremony; whether it was still there."""
+        return self.db.execute("DELETE FROM pending WHERE digest = ?",
+                               (digest(token),)).rowcount == 1
 
     # journal
 
