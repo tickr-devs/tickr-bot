@@ -228,15 +228,25 @@ def test_guessed_invites_spend_the_address_budget(serving, cfg):
     assert answers == [401] * cfg.limits.failures_per_address + [429]
 
 
-def test_the_shipped_config_keeps_invites_off_and_needs_every_factor(tmp_path):
+INVITE_NEEDS = (("passkey", "enabled"), ("password", "enabled"), ("totp", "enabled"),
+                ("grant", "web_enabled"))
+
+
+def test_the_shipped_config_keeps_invites_off(tmp_path):
     raw = tomllib.loads(CONFIG.read_text("utf-8"))
     assert config.parse(raw, tmp_path).invite.enabled is False
+
+
+@pytest.mark.parametrize("missing", INVITE_NEEDS)
+def test_invites_need_every_factor_and_the_site(tmp_path, missing):
+    raw = tomllib.loads(CONFIG.read_text("utf-8"))
     raw["invite"]["enabled"] = True
-    for section, key in (("password", "enabled"), ("totp", "enabled")):
-        with pytest.raises(config.ConfigError, match=r"\[invite\] enabled"):
-            config.parse(raw, tmp_path)
+    for section, key in INVITE_NEEDS:
         raw[section][key] = True
+    # These need web_enabled too: off, so that the invite check is the one that answers.
+    for section in ("live", "broker", "places", "site"):
+        raw[section]["enabled"] = False
     assert config.parse(raw, tmp_path).invite.enabled
-    raw["grant"]["web_enabled"] = False
-    with pytest.raises(config.ConfigError):
+    raw[missing[0]][missing[1]] = False
+    with pytest.raises(config.ConfigError, match=r"\[invite\] enabled"):
         config.parse(raw, tmp_path)
