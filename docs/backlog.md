@@ -489,22 +489,20 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
   maybe Google, Apple), what a user sees after sign-up, free tier or trial, paid subscription.
   Status: decided, details in W1.
 - **W4** One account for the site, the Mac app, the iOS app and the user's bot. Status: in progress: the apps sign in with the tickr.bot account (tickr-bot#3, #5, #6, #18; tickr-ios#3), on for the owner's account only; the site signs in through tickr-auth (#384, #392), the apps' move there is in draft (#413, tickr-ios#320).
-- **W19** Mail path of the emailed sign-in code. The SES sender and the mail worker are merged in
-  tickr-auth (#144) and switched off: `[email] enabled` is refused at load. Left: (1) egress from
-  tickr-auth's uid to SES: an interface VPC endpoint for the SES API in the server's zone (about
-  7.30 USD a month, not approved), or the public endpoint with a host job that refreshes its
-  addresses and the firewall rules; (2) an IAM principal limited to FromAddress signin@tickr.bot,
-  with owner-run steps to create and rotate its key; (3) the activation pull request, with an
-  independent review. Status: deferred to the move to Production. The sign-in cutover goes
-  ahead without it: passkey and password only, `[email] enabled` stays false; nothing else in
-  tickr-auth sends mail (password and recovery-code requests use the address only as the
-  account's name and budget key). Before Production: pick (1), then (2) and (3).
+- **W19** Mail of tickr-auth. The outbox, its worker and the SES sender are in tickr-auth and
+  switched off: `[email] enabled` is refused at load. The mail they carry is a link or a security
+  notice (docs/auth.md, "Mail"); there is no emailed sign-in code. Left: (1) egress from tickr-auth's
+  uid to the public SES endpoint, with a host job that refreshes its addresses in the firewall
+  rules (no monthly cost); (2) an IAM principal limited to FromAddress signin@tickr.bot, with
+  owner-run steps to create and rotate its key; (3) the activation pull request. Status: (1) and
+  (2) next, in tickr-infra.
 - **W20** One product name for people: every text a person sees says "Tickr.bot" (the app name), not "Tickr";
   internal names stay (repositories, code, bundle ids, service names, the `Tickr-App` header). The
   apps are renamed first (display name, in-app texts, the `tickrbot://` scheme, tickr-ios#155).
   Done: the apps, (1) the bot's alert titles, from the one `ALERT_TITLE` (runtime/alerts.py), and
-  (2) the site's texts (tickr-web#52). Left: (3) e-mails, among them the sign-in code mail (W19).
-  Status: (3) waits with W19 for the move to Production.
+  (2) the site's texts (tickr-web#52). Left: (3) the site's e-mails (tickr-auth's
+  own, W19, say tickr.bot).
+  Status: (3) deferred to the move to Production.
 - **W5** Site features: settings, model training, maybe statistics; the dashboard stays in the apps.
   Status: decided, scope in W1.
 - **W6** One bot per user in the cloud on a rented server (AWS or similar), with a limited set of

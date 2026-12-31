@@ -40,8 +40,6 @@ password and TOTP are off.
 | `/auth/v1/live/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[live] enabled`) |
 | `/auth/v1/places/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[places] enabled`) |
 | `/auth/v1/broker/grant` | `{credential}` | `200 {grant, expires_in, read_grant, read_expires_in}` (site only, `[broker] enabled`; a `read` gets the last two) |
-| `/auth/v1/email/request` | `{email, client}` | `200 {ceremony, expires_in}` (every address alike, `[email] enabled`) |
-| `/auth/v1/email/sign-in` | `{ceremony, code}` | `200 {pending, second_step: "totp", expires_in}` |
 | `/auth/v1/recovery/register/start` | `{secret}` | `200 {registration, options}` (`[recovery] enabled`) |
 | `/auth/v1/recovery/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 | `/auth/v1/recovery/codes` | `{proof}` (purpose `recovery-codes`) | `200 {codes}` (shown once) |
@@ -55,8 +53,8 @@ password and TOTP are off.
 | `/auth/v1/member/remove` | `{proof, email}` (purpose `member-remove`, the owner) | `200 {status: "ok"}` |
 | `/auth/v1/methods` | `{}` | `200 {methods}` (always on) |
 
-`methods` lists, by name, the sign-in methods served now: `passkey`, `password` (with the
-authenticator code as its second step) and `email_code`, each only while its routes answer. An
+`methods` lists, by name, the sign-in methods served now: `passkey` and `password` (with
+the authenticator code as its second step), each only while its routes answer. An
 app shows a method missing from the list as not available, never as an error. A method this
 service does not have yet (a password reset, a passkey or recovery code as the second step) is
 never listed; it joins the list, under its own name, in the release that adds its routes.
@@ -148,7 +146,7 @@ whether the address has an account) and opens a pending sign-in bound to the acc
 works twice; `[pending] max_attempts` wrong codes void the pending sign-in.
 
 Adding a passkey, setting a password and enrolling TOTP each need a fresh passkey proof in the same request; an
-emailed code, a recovery code or a password never authorises a factor change. A new password
+emailed link, a recovery code or a password never authorises a factor change. A new password
 must be `[password] min_length` to `max_length` characters and not in the breach corpus (Have I
 Been Pwned range API, only the first five hex of its SHA-1 are sent; if the service does not
 answer, the password is accepted and the failure journaled; redirects are refused and the
@@ -325,7 +323,7 @@ security version or user handle; a passkey, password or TOTP added, changed or r
 recovery code or approval issued or spent; a revoke event queued). Each account records the
 revision of its own last such change; since schema 10 an email change and a passkey row changed
 in place count too, and since schema 13 the setup mark. A sign count, last-used time or TOTP
-step does not move it, and neither do emailed sign-in codes (single use, minutes long, void at a version change) or recovery requests
+step does not move it, and neither do queued mails or recovery requests
 (they change nothing). A data-key rotation re-seals TOTP secrets and so moves the revision
 without changing authority: a higher revision means "read again", not "access changed". A
 release older than the store's schema refuses to open it (a rollback needs the matching store
@@ -473,38 +471,36 @@ running and only new sign-ins fail. Its memory, CPU and process limits are measu
 commented there. The host's side (the account, its env file, its store folder, the snapshot
 socket folder, the firewall rules for its uid and the `/auth/v1` route) is tickr-infra's.
 
-## Emailed code
+## Mail
 
-A first step only, in place of the password; a TOTP code finishes the sign-in through
-`totp/sign-in`, so the code alone never yields a grant (`src/tickr/auth/emailcode.py`).
-`email/request` answers every address the same way, with a fresh ceremony token; only an active
-account that may sign in and has TOTP enrolled is mailed a code. Budgets are counted when a code
-is asked for, from a durable log: per client address and per typed address (429), in total (503)
-and per account (past it nothing is mailed and the answer is unchanged). A full outbox
-(`[email] max_queued_mail`) refuses every address alike.
+Every mail this service sends goes through one durable outbox (`src/tickr/auth/mail.py`), queued in
+the transaction of the change it belongs to, so a link and its mail exist together or not at all.
+A mail (recipient, language, the values of its text, a link token among them) is sealed with
+AES-256-GCM under its own outbox key, a fresh nonce each time, the row and the kind as associated
+data, and erased once sent, dropped or expired. A link mail is tied to the account's security
+version and dropped when that changes; a notice of a change that already happened is still sent.
+The texts are in `src/tickr/auth/mailtext.py`, English and US Spanish, plain text and the site's
+mail design; images come from the site's un-hashed `/static/web/mail/`.
 
-The store keeps an HMAC-SHA-256 verifier of the code (verifier key, length-prefixed fields: code,
-account, ceremony, client, purpose, expiry, security version), never the code. The mail is sealed
-with AES-256-GCM under its own outbox key, a fresh nonce each time, the outbox row and the
-ceremony as associated data, and erased once sent, dropped, expired or superseded. A newer
-request and every security change void the open code. `[email] max_wrong_codes` wrong codes
-void it; a right one is spent in the same transaction that opens the pending TOTP step, so two
-simultaneous redemptions give one.
+A request that asks for a mail is counted when it is made, in a durable log, and refused before
+the address is looked up, so a known and an unknown address are refused alike: per client address
+and per typed address and kind (429 with `Retry-After`), at least `[email] resend_seconds` apart
+for one address and kind (429), in total and while `[email] max_queued_mail` due mails wait (503).
+Past an account's own budget nothing is mailed and the answer is unchanged.
 
-The outbox sender claims one mail for `[email] claim_seconds`, checks in the same transaction
-that its code is still open, unexpired and at the account's version, and sends outside it. An
-unanswered send is retried with the same sealed mail and code after the claim lapses, at most
-`[email] max_sends` times; a refusal from the provider drops it. When no mail can be sent at all
-(account paused, credentials or sender refused) the attempt is given back, the mail stays queued
-and the worker waits `[email] broken_wait_seconds`. A late mail of a superseded code carries a
-code that no longer works.
+The worker claims one mail for `[email] claim_seconds`, checks in the same transaction that it is
+unexpired and the account at its version, and sends outside it. An unanswered send is retried with
+the same mail after the claim lapses, at most `[email] max_sends` times; a refusal from the
+provider drops it. When no mail can be sent at all (account paused, credentials or sender refused)
+the attempt is given back, the mail stays queued and the worker waits
+`[email] broken_wait_seconds`.
 
 The sender is `src/tickr/auth/sesmail.py`: Amazon SES API v2 through the pinned botocore, with
 the credentials from `[email] ses_key_id_variable` / `ses_secret_variable` only, the bundled trust
 store, no ambient proxy, endpoint or config file, one attempt per claim and timeouts inside
 `[email] claim_seconds`. `[email] enabled` is still refused at load: turning mail on is its own
-change, together with the server's egress to SES and the IAM principal; the keys
-`[email] verifier_key_variable` and `outbox_key_variable` are read only then.
+change, together with the server's egress to SES and the IAM principal; the three variables are
+read only then.
 
 ## Recovery
 
@@ -512,7 +508,7 @@ For the loss of every passkey (`src/tickr/auth/recovery.py`). Opening a request 
 the operator approves only after verifying the owner through the independent channel, then
 runs `python -m tickr.auth recover --id <account> --out <file>` (refused, changing nothing,
 while `[recovery] enabled` is false). In one transaction it retires
-every factor of the account (passkeys, password, TOTP), voids open ceremonies, emailed codes and
+every factor of the account (passkeys, password, TOTP), voids open ceremonies, unsent link mail and
 older approvals, raises the security version (the revoke outbox then ends every session and
 device of the account on the trading API, and no grant is signed until that is acknowledged)
 and binds one approval to the new version for `[recovery] approval_seconds`. The secret is
@@ -561,5 +557,5 @@ running `recover`.
 
 ## Not yet here
 
-Mail activation (SES egress, IAM principal, the worker started by the service), and the recovery handoff (codes and approvals stay off with it); the service's image,
+Mail activation (SES egress, IAM principal), and the recovery handoff (codes and approvals stay off with it); the service's image,
 OS user, secret delivery and proxy path (tickr-infra); and allauth retired. The site's and the apps' sign-in are on.

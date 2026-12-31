@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-SCHEMA_VERSION = 13  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 14  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -107,8 +107,8 @@ CREATE TABLE outbox (
 );
 """
 # Added in version 6: emailed sign-in codes, the mail outbox that carries them, and the request
-# log their budgets count (tickr.auth.emailcode). A code row keeps only an HMAC verifier; an outbox
-# row keeps the sealed recipient and code until it is sent, dropped or expired.
+# log their budgets count. A code row keeps only an HMAC verifier; an outbox row keeps the sealed
+# recipient and code until it is sent, dropped or expired. Version 14 replaces the first two.
 SCHEMA_6 = """
 CREATE TABLE email_codes (
   digest TEXT PRIMARY KEY,
@@ -218,13 +218,11 @@ CREATE TABLE authority (
 INSERT INTO authority VALUES (1, lower(hex(randomblob(16))), 0);
 ALTER TABLE accounts ADD COLUMN changed_revision INTEGER NOT NULL DEFAULT 0;
 """ + "\n".join(_revision_trigger(*row) for row in REVISION_TRIGGERS) + "\n"
-# Added in version 10: an account's email counts as authority (the emailed code and the
-# recovery mail go to it), and so does a passkey row changed in place. Left out on purpose, as
-# use rather than authority: challenges, half-finished ceremonies, the journal, the mail outbox
-# and its request log, recovery requests (they change nothing), and emailed sign-in codes
-# (single use, minutes long, bound to the security version they were issued at, so a version
-# change voids them). A data-key rotation re-seals each TOTP secret and so moves the revision
-# with no authority change: a higher revision says "look again", never "access changed".
+# Added in version 10: an account's email counts as authority (its mail goes to it), and so does a
+# passkey row changed in place. Left out on purpose, as use rather than authority: challenges,
+# half-finished ceremonies, the journal, the mail outbox and its request log, and recovery
+# requests (they change nothing). A data-key rotation re-seals each TOTP secret and so moves the
+# revision with no authority change: a higher revision says "look again", never "access changed".
 SCHEMA_10 = """
 DROP TRIGGER revision_accounts_update;
 """ + _revision_trigger("accounts_update",
@@ -299,6 +297,29 @@ BEGIN SELECT RAISE(ABORT, 'a member''s email never changes'); END;
     "accounts", "NEW.id") + "\n" + _revision_trigger(
     "passkeys_update", "UPDATE OF credential_id, account_id, user_handle, public_key",
     "passkeys", "NEW.account_id") + "\n"
+# Added in version 14: the outbox of every mail this service sends (tickr.auth.mail), in place of
+# the emailed sign-in codes and their outbox, which no release ever turned on, so both are empty.
+# `sealed` holds the recipient and the mail's values until the mail is sent, dropped or expired;
+# `version` is the account's security version the mail is good for, NULL for a notice of a change
+# that already happened. Like the request log, it is use, not authority: no trigger names it.
+SCHEMA_14 = """
+DROP TABLE IF EXISTS mail_outbox;
+DROP TABLE IF EXISTS email_codes;
+CREATE TABLE mails (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  kind TEXT NOT NULL,
+  sealed BLOB,
+  version INTEGER,
+  due_at REAL NOT NULL,
+  expires_at REAL NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('queued', 'sent', 'dropped')),
+  claimed_until REAL,
+  sends INTEGER NOT NULL,
+  created_at REAL NOT NULL
+);
+CREATE INDEX mails_due ON mails (state, due_at);
+"""
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -315,7 +336,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               9: SCHEMA_10,
               10: SCHEMA_11,
               11: SCHEMA_12,
-              12: SCHEMA_13}
+              12: SCHEMA_13,
+              13: SCHEMA_14}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -447,10 +469,12 @@ class Store:
 class Refusal(Exception):
     """A ceremony refused; whatever it consumed or journaled before raising is committed."""
 
-    def __init__(self, code: str, cause: str, account_id: str | None = None) -> None:
+    def __init__(self, code: str, cause: str, account_id: str | None = None,
+                 retry_after: int | None = None) -> None:
         super().__init__(cause)
         self.code = code
         self.cause = cause
+        self.retry_after = retry_after  # whole seconds until a spent budget frees, when known
         self.account_id = account_id  # the account the refused attempt named, when known
 
 
@@ -535,7 +559,7 @@ class Ceremony:
         if role in BOT_ROLES:
             self._queue_revoke(account_id, version, cause, now)
         self.end_pending_of(account_id)  # no ceremony started before the change finishes
-        self.void_email_codes(account_id)
+        self.drop_mails(account_id)
         return version
 
     def _queue_revoke(self, account_id: str, version: int, cause: str, now: datetime) -> None:
@@ -718,14 +742,11 @@ class Ceremony:
         self.db.execute("DELETE FROM pending WHERE account_id = ? AND kind = ?",
                         (account_id, kind))
 
-    def void_email_codes(self, account_id: str) -> None:
-        """Void the account's open emailed codes and erase their unsent mail (a newer code or
-        a security change supersedes them; mail already handed over stays unusable)."""
-        self.db.execute("UPDATE mail_outbox SET sealed = NULL, state = 'dropped' WHERE state = "
-                        "'queued' AND code_digest IN (SELECT digest FROM email_codes WHERE "
-                        "account_id = ? AND state = 'open')", (account_id,))
-        self.db.execute("UPDATE email_codes SET state = 'void' WHERE account_id = ? AND "
-                        "state = 'open'", (account_id,))
+    def drop_mails(self, account_id: str) -> None:
+        """Erase the account's unsent mail that was queued at a security version (its link ends
+        with the version); a notice of a change that already happened is still sent."""
+        self.db.execute("UPDATE mails SET sealed = NULL, state = 'dropped' WHERE state = "
+                        "'queued' AND account_id = ? AND version IS NOT NULL", (account_id,))
 
     def pending_attempt(self, token: bytes) -> None:
         self.db.execute("UPDATE pending SET attempts = attempts + 1 WHERE digest = ?",

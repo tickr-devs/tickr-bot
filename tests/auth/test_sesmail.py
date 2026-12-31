@@ -1,20 +1,19 @@
-"""The SES sender of the emailed code, offline: a real botocore client under its Stubber."""
+"""The SES sender, offline: a real botocore client under its Stubber."""
 
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
 
 import botocore.exceptions
 import pytest
 from botocore.stub import Stubber
 
 from tickr.auth import config, sesmail
-from tickr.auth.emailcode import MailBroken, MailRefused, MailUncertain
+from tickr.auth.mail import MailBroken, MailRefused, MailUncertain
+from tickr.auth.mailtext import Message
 
 TO = "owner@example.invalid"
-CODE = "123456"
-EXPIRES = datetime(2026, 12, 2, 21, 30, tzinfo=UTC).timestamp()
+MESSAGE = Message("Asunto: contraseña", "text part", "<p>html part</p>")
 
 
 @pytest.fixture
@@ -32,9 +31,9 @@ def stubbed(rules):
 def _expect(stub, rules, answer=None, error=None, status=400):
     params = {"FromEmailAddress": rules.sender, "Destination": {"ToAddresses": [TO]},
               "Content": {"Simple": {
-                  "Subject": {"Data": sesmail.SUBJECT},
-                  "Body": {"Text": {"Data": sesmail.BODY.format(code=CODE,
-                                                                expires="2026-12-02 21:30")}}}}}
+                  "Subject": {"Data": MESSAGE.subject, "Charset": "UTF-8"},
+                  "Body": {"Text": {"Data": MESSAGE.text, "Charset": "UTF-8"},
+                           "Html": {"Data": MESSAGE.html, "Charset": "UTF-8"}}}}}
     if error is None:
         stub.add_response("send_email", answer or {"MessageId": "m-1"}, params)
     else:
@@ -42,10 +41,10 @@ def _expect(stub, rules, answer=None, error=None, status=400):
                               "provider words", http_status_code=status, expected_params=params)
 
 
-def test_an_accepted_mail_carries_the_code_and_its_absolute_expiry(stubbed, rules):
+def test_an_accepted_mail_carries_its_subject_and_both_parts(stubbed, rules):
     mailer, stub = stubbed
     _expect(stub, rules)
-    mailer.send(TO, CODE, EXPIRES, "row-1")
+    mailer.send(TO, MESSAGE)
     stub.assert_no_pending_responses()
 
 
@@ -67,7 +66,7 @@ def test_each_answer_is_sorted_with_a_fixed_cause(stubbed, rules, error, status,
     mailer, stub = stubbed
     _expect(stub, rules, error=error, status=status)
     with pytest.raises(outcome) as caught:
-        mailer.send(TO, CODE, EXPIRES, "row-1")
+        mailer.send(TO, MESSAGE)
     assert "provider words" not in str(caught.value) and TO not in str(caught.value)
 
 
@@ -87,7 +86,7 @@ class _Raising:
 ])
 def test_a_lost_answer_is_uncertain_and_a_local_fault_is_broken(rules, exc, outcome):
     with pytest.raises(outcome):
-        sesmail.SesMailer(rules, _Raising(exc)).send(TO, CODE, EXPIRES, "row-1")
+        sesmail.SesMailer(rules, _Raising(exc)).send(TO, MESSAGE)
 
 
 def test_an_answer_without_a_message_id_is_not_taken_as_sent(rules):
@@ -96,7 +95,7 @@ def test_an_answer_without_a_message_id_is_not_taken_as_sent(rules):
             return {}
 
     with pytest.raises(MailUncertain):
-        sesmail.SesMailer(rules, Empty()).send(TO, CODE, EXPIRES, "row-1")
+        sesmail.SesMailer(rules, Empty()).send(TO, MESSAGE)
 
 
 def test_the_client_reads_nothing_ambient(rules, monkeypatch):
@@ -138,7 +137,7 @@ class _Outbox:
         result = self.results.pop(0)
         if result == "sent":
             try:
-                mailer.send(TO, CODE, EXPIRES, "row-1")
+                mailer.send(TO, MESSAGE)
             except MailUncertain:
                 pass  # the real outbox lets the claim lapse and reports a step taken
             return True

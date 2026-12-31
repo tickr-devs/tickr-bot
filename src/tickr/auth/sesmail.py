@@ -1,20 +1,19 @@
-"""The emailed sign-in code's sender: Amazon SES (API v2) through the pinned botocore, and the one
-worker that drains the outbox (emailcode.Outbox).
+"""The mail sender: Amazon SES (API v2) through the pinned botocore, and the one worker that drains
+the outbox (mail.Mails).
 
 Credentials come only from the two `[email] ses_*_variable` environment variables (a principal
 that may send from `[email] sender` and nothing else), passed to the client explicitly: no
 profile, config file, instance metadata, ambient proxy or endpoint override is consulted, and a
 redirect is never followed (the SES endpoint does not redirect). Each claim makes exactly one
 SDK attempt (`total_max_attempts = 1`) with bounded connect and read timeouts that fit inside
-`[email] claim_seconds`; retries are the outbox's own, of the same sealed mail with the same
-code and expiry.
+`[email] claim_seconds`; retries are the outbox's own, of the same sealed mail.
 
-An answer is sorted into one of three outcomes (emailcode): MailRefused for a definite refusal
+An answer is sorted into one of three outcomes (mail): MailRefused for a definite refusal
 of this mail, MailUncertain for throttling, a server error, a timeout or a lost answer (the
 outbox retries, so a copy may arrive twice), and MailBroken when no mail can be sent now
 (account paused, credentials or signature refused, sender not allowed): the mail stays queued
 without spending an attempt and the worker waits `[email] broken_wait_seconds`. Nothing logged
-holds an address, a code, a body or the provider's own error text: only fixed causes.
+holds an address, a link, a body or the provider's own error text: only fixed causes.
 
 Nothing here runs while `[email] enabled` is false; built only when it is true.
 """
@@ -25,7 +24,6 @@ import os
 import sys
 import threading
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
 from typing import Any
 
 import botocore.config
@@ -33,15 +31,11 @@ import botocore.exceptions
 import botocore.session
 
 from tickr.auth.config import EmailConfig
-from tickr.auth.emailcode import MailBroken, MailRefused, MailUncertain, Outbox
+from tickr.auth.mail import MailBroken, MailRefused, Mails, MailUncertain
+from tickr.auth.mailtext import Message
 
 SERVICE = "sesv2"
-SUBJECT = "Your tickr.bot sign-in code"
-BODY = ("Your tickr.bot sign-in code is {code}.\n\n"
-        "It works once and expires at {expires} UTC. You will also need the code from your "
-        "authenticator app to finish signing in.\n\n"
-        "If you did not ask for this code, ignore this mail; nobody can sign in with it alone.\n")
-EXPIRY_FORMAT = "%Y-%m-%d %H:%M"
+CHARSET = "UTF-8"  # of the subject and both parts (Spanish text is not ASCII)
 
 # SES API v2 error codes, by what they mean for the outbox.
 REFUSED = frozenset({"MessageRejected", "BadRequestException"})
@@ -90,21 +84,21 @@ def make_client(rules: EmailConfig, key_id: str, secret: str) -> Any:
 
 
 class SesMailer:
-    """emailcode.Mailer over an SESv2 client (a botocore client, or its Stubber in tests)."""
+    """mail.Mailer over an SESv2 client (a botocore client, or its Stubber in tests)."""
 
     def __init__(self, rules: EmailConfig, client: Any) -> None:
         self.rules = rules
         self.client = client
 
-    def send(self, recipient: str, code: str, expires_at: float, ceremony: str) -> None:
-        expires = datetime.fromtimestamp(expires_at, UTC).strftime(EXPIRY_FORMAT)
+    def send(self, recipient: str, message: Message) -> None:
         try:
             answer = self.client.send_email(
                 FromEmailAddress=self.rules.sender,
                 Destination={"ToAddresses": [recipient]},
                 Content={"Simple": {
-                    "Subject": {"Data": SUBJECT},
-                    "Body": {"Text": {"Data": BODY.format(code=code, expires=expires)}},
+                    "Subject": {"Data": message.subject, "Charset": CHARSET},
+                    "Body": {"Text": {"Data": message.text, "Charset": CHARSET},
+                             "Html": {"Data": message.html, "Charset": CHARSET}},
                 }},
             )
         except botocore.exceptions.ClientError as exc:
@@ -137,15 +131,15 @@ class _Watched:
         self.mailer = mailer
         self.sent = False
 
-    def send(self, recipient: str, code: str, expires_at: float, ceremony: str) -> None:
-        self.mailer.send(recipient, code, expires_at, ceremony)
+    def send(self, recipient: str, message: Message) -> None:
+        self.mailer.send(recipient, message)
         self.sent = True
 
 
 class Worker:
     """One thread that sends due mail until stopped; idle and broken waits from `[email]`."""
 
-    def __init__(self, rules: EmailConfig, outbox: Outbox, mailer: Any,
+    def __init__(self, rules: EmailConfig, outbox: Mails, mailer: Any,
                  log: Callable[[str], None] = sys.stderr.write) -> None:
         self.rules = rules
         self.outbox = outbox

@@ -12,12 +12,11 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 from conftest import CONFIG
-from test_email import KEYS
 from test_factors import GOOD, _proof
 from test_factors import factors as factors  # noqa: F401 - the fixture
 from test_recovery_codes import CODE_KEYS
 
-from tickr.auth import config, emailcode, flows, grant, passkey, recoverycodes, server
+from tickr.auth import config, flows, grant, passkey, recoverycodes, server
 from tickr.auth.store import Refusal
 
 SITE = "https://tickr.bot"
@@ -52,12 +51,10 @@ def serve(factors, rsa_key):  # noqa: F811
                       live=replace(cfg.live, enabled=True),
                       broker=replace(cfg.broker, enabled=True),
                       places=replace(cfg.places, enabled=True),
-                      email=replace(cfg.email, enabled=True),
                       recovery=replace(cfg.recovery, enabled=True),
                       invite=replace(cfg.invite, enabled=True))
         svc = server.Service.build(web, store, grant.signer(rsa_key, web.grant),
                                    replace(f, cfg=web))
-        svc.email = emailcode.EmailCodes(web, svc.factors, KEYS)
         svc.codes = recoverycodes.RecoveryCodes(web, svc.factors, CODE_KEYS)
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(svc))
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -151,7 +148,7 @@ def test_a_site_list_names_only_known_entries_once(tmp_path, key, value):
 def test_methods_names_what_is_served_now(serve, cfg):
     port = serve(cfg)
     assert _call(port, "POST", "/methods", {}) == (
-        200, {"methods": ["passkey", "password", "email_code"]})
+        200, {"methods": ["passkey", "password"]})
     assert _call(port, "POST", "/methods", {"client": "tickr-ios"})[0] == 400
     passkey_only = replace(cfg, password=replace(cfg.password, enabled=False),
                            totp=replace(cfg.totp, enabled=False))
@@ -161,18 +158,13 @@ def test_methods_names_what_is_served_now(serve, cfg):
 @pytest.mark.parametrize(("change", "expected"), [
     ({}, ["passkey", "password"]),
     ({"passkey": False}, ["password"]),
-    ({"email": True}, ["passkey", "password", "email_code"]),
-    ({"email": True, "passkey": False}, ["password", "email_code"]),
 ])
 def test_each_method_follows_its_own_switch(factors, cfg, rsa_key, change, expected):  # noqa: F811
     f, store, _ = factors
     on = replace(cfg, passkey=replace(cfg.passkey, enabled=change.get("passkey", True)),
                  password=replace(cfg.password, enabled=True),
-                 totp=replace(cfg.totp, enabled=True),
-                 email=replace(cfg.email, enabled=change.get("email", False)))
+                 totp=replace(cfg.totp, enabled=True))
     svc = server.Service.build(on, store, grant.signer(rsa_key, on.grant), replace(f, cfg=on))
-    if on.email.enabled:
-        svc.email = emailcode.EmailCodes(on, svc.factors, KEYS)
     handler = server.handler(svc)
     answer = handler.__new__(handler)._methods({}, "127.0.0.1")  # noqa: SLF001
     assert answer.body == {"methods": expected}
