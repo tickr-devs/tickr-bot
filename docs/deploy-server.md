@@ -168,7 +168,11 @@ workspace: the server's own address in every sign-in audience, its user's accoun
 market data comes from. `tickr.serverconfig` refuses any other key there, so a trading rule or a
 limit is the same on every server.
 
-On such a server `bot.toml` is not copied from the commit but printed by the release image:
+`TICKR_SERVER_SUFFIX` in `/srv/tickr/etc/aws.env`, which the server's user-data writes, says which
+server it is; on the first one it is empty or absent. The file itself must be on every server, the
+first one included: the deploy refuses with `server-unknown` when it is missing or unreadable.
+
+On a further user's server `bot.toml` is not copied from the commit but printed by the release image:
 
 ```sh
 docker run --rm --pull never --cap-drop ALL --security-opt no-new-privileges --network none \

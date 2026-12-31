@@ -80,6 +80,7 @@ def test_a_server_must_name_its_own_address(release, new):
     ("web_session_enabled = false", "web_session_enabled = true", "needs remote_signin_accounts"),
     ('bound_session_origin = "https://second.tickr.bot"',
      'bound_session_origin = "https://second.tickr.bot/"', "nothing after it"),
+    ('"https://second.tickr.bot/web"', '["https://second.tickr.bot/web"]', "web_signin_audience"),
     ("https://second.tickr.bot/web", "https://second.tickr.bot", "must all differ"),
     ("https://second.tickr.bot/places", "https://second.tickr.bot/web", "must all differ"),
     ("https://second.tickr.bot/broker", "https://second.tickr.bot/web", "must all differ"),
@@ -89,6 +90,19 @@ def test_a_value_the_bot_refuses_is_refused_here(release, old, new, refusal):
     text = own.read_text("utf-8")
     assert old in text
     own.write_text(text.replace(old, new, 1), "utf-8")
+    with pytest.raises(ConfigError, match=refusal):
+        serverconfig.text_for("second", release)
+
+
+@pytest.mark.parametrize("old,new,refusal", [
+    ("\n[api]\n", "\n[api\n", "bot.toml"),
+    ("\nweb_signin_audience = ", "\n# web_signin_audience = ", "web_signin_audience"),
+])
+def test_a_broken_base_file_is_one_cause(release, old, new, refusal):
+    base = release / "config" / "bot.toml"
+    text = base.read_text("utf-8")
+    assert text.count(old) == 1
+    base.write_text(text.replace(old, new), "utf-8")
     with pytest.raises(ConfigError, match=refusal):
         serverconfig.text_for("second", release)
 

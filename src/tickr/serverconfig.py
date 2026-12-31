@@ -82,16 +82,20 @@ def text_for(name: str, root: Path = CODE_ROOT) -> str:
     if odd := sorted(k for k, value in own.items() if not _plain(value)):
         raise ConfigError(f"{own_file.name}: {', '.join(odd)} must be text, a boolean, a whole "
                           "number or a list of texts")
+    loads(base.encode("utf-8"), base_file, root)  # its own faults are named before it is compared
     first = flatten(tomllib.loads(base))
     if same := sorted(k for k in REQUIRED if k not in own or own[k] == first[k]):
         raise ConfigError(f"{own_file.name}: {', '.join(same)} must be this server's own")
-    if len({own[key] for key in AUDIENCES}) < len(AUDIENCES):
-        raise ConfigError(f"{own_file.name}: {', '.join(AUDIENCES)} must all differ")
     try:
         text = overrides.overlaid(base, {key: json.dumps(value) for key, value in own.items()})
     except overrides.OverridesRefused as exc:
         raise ConfigError(f"{own_file.name}: {exc}") from exc
-    settings_from_config(loads(text.encode("utf-8"), base_file, root))
+    cfg = loads(text.encode("utf-8"), base_file, root)
+    audiences = {cfg.api.remote_signin_audience, cfg.api.web_signin_audience,
+                 cfg.api.web_places_proof_audience, cfg.broker_keys.grant_audience}
+    if len(audiences) < len(AUDIENCES):
+        raise ConfigError(f"{own_file.name}: {', '.join(AUDIENCES)} must all differ")
+    settings_from_config(cfg)
     return text
 
 
