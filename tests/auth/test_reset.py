@@ -102,6 +102,12 @@ def test_a_code_used_for_a_reset_never_signs_in_and_the_other_way_round(ready, o
     f.totp_sign_in(pending, _code(secret, on, now), now=now)
     assert _refused(lambda: reset.code(f, _link(mails, now), _code(secret, on, now), now=now)) \
         == flows.CODE_REFUSED
+    later = now + timedelta(seconds=on.email.resend_seconds)
+    _ask(f, mails, later)
+    code = _code(secret, on, later)
+    reset.code(f, _link(mails, later), code, now=later)
+    pending = f.password_sign_in(OWNER_EMAIL, GOOD, now=later, client="tickr-ios")
+    assert _refused(lambda: f.totp_sign_in(pending, code, now=later)) == flows.CODE_REFUSED
 
 
 def test_wrong_codes_end_the_link_on_the_last_one(ready, on):
@@ -193,10 +199,16 @@ def test_a_mailed_spanish_request_gets_spanish_mail(ready, on):
 
 
 @pytest.fixture
-def served(ready, on, rsa_key):
+def limits(on):
+    return on.limits
+
+
+@pytest.fixture
+def served(ready, on, rsa_key, limits):
     import threading
     from http.server import ThreadingHTTPServer
 
+    on = replace(on, limits=limits)
     f, mails, store, secret, _ = ready
     _acknowledged(store)
     svc = server.Service.build(on, store, grant.signer(rsa_key, on.grant), f)
@@ -230,6 +242,53 @@ def test_the_sign_in_waits_for_the_revoke_and_is_spent_once(served, ready, on):
     assert status == 200 and answer["email"] == OWNER_EMAIL and answer["grant"]
     assert _call(port, "POST", "/password/reset/sign-in", asked, SITE) \
         == (401, {"error": reset.RESET_REFUSED})
+    lines = [tuple(line) for line in store.read().db.execute(
+        "SELECT event, account_id, cause FROM journal")]
+    assert lines.count(("reset_signed_in", OWNER, "ok")) == 1
+
+
+def test_two_uses_of_one_sign_in_token_at_once_sign_one_grant(served, ready, monkeypatch):
+    port, _ = served
+    f, mails, store, secret, now = ready
+    _ask(f, mails, now)
+    passed = reset.code(f, _link(mails, now), _code(secret, f.cfg, now), now=now)
+    token = reset.finish(f, mails, passed["reset"], NEW, now=now)["sign_in"]
+    _acknowledged(store)
+    signed = reset.signed(f, token, now=now)  # the second request read it before the first spent it
+    assert _call(port, "POST", "/password/reset/sign-in", {"sign_in": token}, SITE)[0] == 200
+    monkeypatch.setattr(reset, "signed", lambda *_: signed)
+    assert _call(port, "POST", "/password/reset/sign-in", {"sign_in": token}, SITE) \
+        == (401, {"error": reset.RESET_REFUSED})
+    assert ("grant_refused", "sign-in token already spent") in [tuple(line) for line in
+        store.read().db.execute("SELECT event, cause FROM journal")]
+
+
+class TestTheAccountsCodeBudget:
+    @pytest.fixture
+    def limits(self, on):
+        """One link's wrong codes are the account's whole budget; the address has room."""
+        return replace(on.limits, failures_per_account=on.reset.max_wrong_codes,
+                       failures_per_address=on.reset.max_wrong_codes * 3)
+
+    def test_every_wrong_reset_code_is_charged_to_it(self, served, ready, on):
+        port, _ = served
+        f, mails, _, secret, now = ready
+        _ask(f, mails, now)
+        first = _link(mails, now)
+        later = now + timedelta(seconds=on.email.resend_seconds)
+        _ask(f, mails, later)
+        second = _link(mails, later)
+        right = _code(secret, on, now)
+        wrong = "000000" if right != "000000" else "111111"
+        pending = f.password_sign_in(OWNER_EMAIL, GOOD, now=now, client="tickr-web")
+        answers = [_call(port, "POST", "/password/reset/code", {"reset": first, "code": wrong},
+                         SITE)[1]["error"] for _ in range(on.reset.max_wrong_codes)]
+        assert answers[-1] == reset.RESET_REFUSED
+        limited = (429, {"error": passkey.LIMITED})
+        assert _call(port, "POST", "/password/reset/code", {"reset": second, "code": right},
+                     SITE) == limited
+        assert _call(port, "POST", "/totp/sign-in", {"pending": pending, "code": right},
+                     SITE) == limited
 
 
 def test_only_the_site_asks_and_a_repeat_says_how_long_to_wait(served, on):
@@ -255,6 +314,20 @@ def test_the_shipped_config_keeps_reset_off_and_needs_mail(cfg):
     raw["reset"]["enabled"] = True
     with pytest.raises(config.ConfigError, match=r"\[reset\] enabled: needs \[email\]"):
         config.parse(raw, cfg.root)
+
+
+@pytest.mark.parametrize(("section", "key"), [
+    ("email", "notice_seconds"), ("reset", "link_seconds"),
+    ("self_recovery", "start_link_seconds"), ("self_recovery", "wait_seconds"),
+    ("self_recovery", "setup_link_seconds")])
+def test_a_lifetime_no_mail_can_state_is_refused_at_load(cfg, section, key):
+    raw = config.tomllib.loads(config.Path(config.__file__).parents[3].joinpath(
+        "config", "auth.toml").read_text("utf-8"))
+    raw[section][key] = 59
+    with pytest.raises(config.ConfigError, match=rf"\[{section}\] {key}: at least 60"):
+        config.parse(raw, cfg.root)
+    raw[section][key] = 60
+    assert config.parse(raw, cfg.root)
 
 
 def test_a_link_is_one_kind_of_ceremony_only(ready, on):

@@ -727,8 +727,12 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 if own is None and not to_site:
                     work.journal(now, "grant_refused", account.id, "no bot")
                     raise Refusal(NO_BOT, "no bot")
-                if once is not None and not work.end_pending(flows.token_of(once)):
-                    raise Refusal(reset.RESET_REFUSED, "sign-in token already spent")
+                if once is not None:
+                    if not work.end_pending(flows.token_of(once)):
+                        work.journal(now, "grant_refused", account.id,
+                                     "sign-in token already spent")
+                        raise Refusal(reset.RESET_REFUSED, "sign-in token already spent")
+                    work.journal(now, "reset_signed_in", account.id, "ok")
             service.wake_notifier()  # a sign-in ends the account's open recovery
             answer: dict[str, Any] = {"email": account.email, "bot": None}
             if own is not None:

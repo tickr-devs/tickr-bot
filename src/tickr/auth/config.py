@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, get_type_hints
 from urllib.parse import urlsplit
 
+from tickr.auth.mailtext import MINUTE
+
 # The service's routes under `[server] path_prefix`, all POST (protocol constants; the server's
 # dispatch table must name exactly these).
 ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in",
@@ -500,6 +502,15 @@ def _check(cfg: AuthConfig) -> None:
     if cfg.email.resend_seconds > cfg.email.request_window_seconds:
         # The wait is read from the request log, which is kept for one window.
         raise ConfigError("[email] resend_seconds: at most request_window_seconds")
+    for where, seconds in (("[email] notice_seconds", cfg.email.notice_seconds),
+                           ("[reset] link_seconds", cfg.reset.link_seconds),
+                           ("[self_recovery] start_link_seconds",
+                            cfg.self_recovery.start_link_seconds),
+                           ("[self_recovery] wait_seconds", cfg.self_recovery.wait_seconds),
+                           ("[self_recovery] setup_link_seconds",
+                            cfg.self_recovery.setup_link_seconds)):
+        if seconds < MINUTE:  # no mail can be written for less (mailtext)
+            raise ConfigError(f"{where}: at least {MINUTE}")
     if cfg.email.ses_connect_timeout_seconds + cfg.email.ses_read_timeout_seconds \
             >= cfg.email.claim_seconds:
         # One attempt must end inside its claim, or a second sender could take the same mail.
