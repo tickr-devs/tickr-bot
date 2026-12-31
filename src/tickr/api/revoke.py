@@ -160,7 +160,7 @@ class RevokeHandler(BaseHTTPRequestHandler):
             return
         try:
             changed = tell_recovery(self.server.api, account, recovery)
-        except OSError as exc:
+        except (OSError, accountrecovery.RecoveryFileError) as exc:
             sys.stderr.write(f"api revoke: recovery notice not kept ({type(exc).__name__})\n")
             self._error(503, "unavailable")
             return
@@ -311,13 +311,17 @@ def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
 def tell_recovery(api: ApiServer, account: str,
                   recovery: accountrecovery.Recovery | None) -> bool:
     """Keep what tickr-auth says about the account's recovery, alerting a new one; whether it was
-    news. An unreadable file is replaced: tickr-auth is asked for nothing but says all of it."""
+    news. An unreadable file is refused (accountrecovery.RecoveryFileError), since a notice is about
+    one account and the file holds every account's; a new recovery is alerted all the same."""
     path = api.settings.recovery_path
     with api.recovery_lock:
         try:
             known = accountrecovery.load(path)
         except accountrecovery.RecoveryFileError:
-            known = {}
+            if recovery is not None:
+                _alert(api, accountrecovery.alert_text(account, recovery),
+                       AlertKind.ACCOUNT_RECOVERY)
+            raise
         new = accountrecovery.told(known, account, recovery)
         if new is None:
             return False

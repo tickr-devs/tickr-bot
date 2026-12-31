@@ -145,12 +145,21 @@ def test_a_recovery_that_ended_meanwhile_is_a_conflict(revoker):  # noqa: F811
                                           "signature": signature})[0] == 409
 
 
-def test_an_unreadable_file_is_refused_until_the_next_notice(settings, revoker):  # noqa: F811
+def test_an_unreadable_file_is_refused_and_never_replaced_by_one_accounts_notice(
+        settings, revoker, alerts):  # noqa: F811
     server, listener = revoker
-    phone = sign_in(server, "valid", "Dana iPhone", PHONE)
-    settings.recovery_path.write_text('{"1": {}}', "utf-8")
+    phone = sign_in(server, "valid", "Dana iPhone", PHONE, Key())
+    alerts.shown.clear()
+    # Another account's recovery, open and whole, beside a damaged entry.
+    damaged = json.dumps({ACCOUNT: {}, "2": OPEN})
+    settings.recovery_path.write_text(damaged, "utf-8")
     resp, payload = over_live(server, "GET", ROUTE, phone)
     assert resp.status == 503 and doc(payload)["cause"].startswith("account_recovery_unreadable")
+    assert ask(server, "/challenge", phone, {})[0] == 503
+    assert tell(listener, None) == tell(listener, OPEN) == 503
+    assert settings.recovery_path.read_text("utf-8") == damaged
+    assert "account-recovery" in kinds(alerts)  # told of the new one all the same
+    settings.recovery_path.unlink()  # the repair: tickr-auth then says it again
     assert tell(listener, OPEN) == 204
     assert state(server, phone)["pending"] is True
 

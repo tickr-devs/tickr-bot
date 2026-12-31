@@ -13,8 +13,9 @@ fresh step-up (POST /signin/recovery/challenge, then /signin/recovery/cancel) an
 tickr-auth itself, which this API never calls.
 
 File: {"<account id>": {"opens_at", "browser", "system", "cancel"}}, written atomically,
-owner-only. An unreadable file is refused (503), never treated as empty, on every route; the
-listener's next notice replaces it, since it holds only what tickr-auth sends again.
+owner-only. An unreadable file is refused (503), never treated as empty, on every route and by the
+listener, whose notice names one account only: tickr-auth keeps and repeats the notice. The file is
+repaired by removing it and restarting tickr-auth, which says every open recovery again at start.
 """
 
 from __future__ import annotations

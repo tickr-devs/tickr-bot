@@ -265,7 +265,9 @@ posts that token to tickr-auth's `recovery/cancel` itself, since this API never 
 the bearer token on the remote port, never on the live socket. `409 conflict` when no recovery is open
 (asked before the challenge, so no Face ID is asked in vain) or for a caller that is not a bound
 sign-in, `409 step_up_expired` / `step_up_invalid` and `403 biometric_required` as for `POST
-/devices/places`, `503` for an unreadable file, which tickr-auth's next notice replaces.
+/devices/places`, `503` for an unreadable file. The listener refuses a notice with `503` too while the file is
+unreadable (a notice names one account, the file holds every account's), but still alerts a new
+recovery. To repair it, remove the file and restart tickr-auth, which says every open recovery again.
 
 The device list (`api/devicelist.py`, off while `[api] devices_enabled` is false, then `404`).
 Every sign-in records what the device says about itself, display only: at `POST /session` and
