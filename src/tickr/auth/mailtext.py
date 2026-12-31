@@ -91,7 +91,7 @@ KINDS = {
             "¿No fuiste tú? Inicia sesión con tu llave de acceso y pon una contraseña nueva en "
             "Seguridad.",
             "Recibes esto porque la contraseña de $email cambió.")}),
-    RECOVERY_LINK: _Kind("shield", "/recover/$token", {
+    RECOVERY_LINK: _Kind("shield", "/account/recover/$token", {
         ENGLISH: _Text(
             "Start recovering your account",
             "Open the link to start. Your account opens for a new setup 24 hours later. Until "
@@ -108,7 +108,7 @@ KINDS = {
             "Este enlace funciona una sola vez y vence en 1 hora.",
             "Alguien pidió recuperar la cuenta de $email. ¿No fuiste tú? Ignora este correo: sin "
             "el enlace no empieza nada.")}),
-    RECOVERY_STARTED: _Kind("shield", "/recover/cancel/$token", {
+    RECOVERY_STARTED: _Kind("shield", "/account/recover/cancel/$token", {
         ENGLISH: _Text(
             "Your account recovery has started",
             "On $opens, anyone with this email can set up a new passkey and sign every device "
@@ -126,7 +126,7 @@ KINDS = {
             "el sitio, con Face ID, Touch ID o tu llave de acceso. Iniciar sesión con tu llave "
             "de acceso también la cancela.",
             "Recibes esto porque se inició la recuperación de $email.")}),
-    RECOVERY_READY: _Kind("key", "/recover/setup/$token", {
+    RECOVERY_READY: _Kind("key", "/account/recover/setup/$token", {
         ENGLISH: _Text(
             "Set up your account again",
             "The 24 hours have passed. Create a new passkey, password and authenticator. Your "
