@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from tickr.auth import keygrant
-from tickr.auth.config import BrokerConfig, GrantConfig, LiveConfig, PlacesConfig
+from tickr.auth.config import BrokerConfig, GrantConfig, LiveConfig, PlacesConfig, SiteConfig
 
 ALGORITHM = "RS256"
 TOKEN_USE = "access"  # the claim the bot's signin.check expects
@@ -41,6 +41,10 @@ BINDING_CLAIM = "binding"  # the bot's binding being confirmed: a Live-on intent
 PLACES_TYPE = "tickr-places-proof+jwt"
 PLACES_USE = "places-proof"
 PLACES_PURPOSE = "device-places"
+# A site grant opens the tickr.bot web app's own session (never the bot's): a type of its own,
+# with the account's email, which the web app looks its account up by; `[site] grant_audience`.
+SITE_TYPE = "tickr-site-grant+jwt"
+SITE_USE = "site-session"
 
 
 class GrantKeyError(Exception):
@@ -93,6 +97,19 @@ class Signer:
             "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,
         }
         return self._signed(PLACES_TYPE, claims), places.proof_lifetime_seconds
+
+    def site_grant(self, site: SiteConfig, account_id: str, email: str, client: str,
+                   now: datetime, security_version: int) -> tuple[str, int]:
+        """A signed site grant: the account `account_id` with `email` signed in on the site
+        `client` at `security_version`; the web app opens its session for that email once."""
+        issued = int(now.timestamp())
+        claims = {
+            "iss": self.rules.issuer, "aud": site.grant_audience, "sub": account_id,
+            "email": email, "client_id": client, "token_use": SITE_USE, "iat": issued,
+            "exp": issued + site.grant_lifetime_seconds,
+            "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,
+        }
+        return self._signed(SITE_TYPE, claims), site.grant_lifetime_seconds
 
     def broker_grant(self, broker: BrokerConfig, account_id: str, request: dict[str, Any],
                      now: datetime) -> tuple[str, int]:

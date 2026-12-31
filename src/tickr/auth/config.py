@@ -138,6 +138,13 @@ class PlacesConfig:
 
 
 @dataclass(frozen=True)
+class SiteConfig:
+    enabled: bool
+    grant_audience: str
+    grant_lifetime_seconds: int
+
+
+@dataclass(frozen=True)
 class BrokerConfig:
     enabled: bool
     grant_audience: str
@@ -232,6 +239,7 @@ class AuthConfig:
     live: LiveConfig
     broker: BrokerConfig
     places: PlacesConfig
+    site: SiteConfig
     email: EmailConfig
     recovery: RecoveryConfig
     sync: SyncConfig
@@ -276,8 +284,8 @@ def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
                 "secrets": SecretsConfig, "password": PasswordConfig, "totp": TotpConfig,
                 "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig,
                 "revoke": RevokeConfig, "live": LiveConfig, "broker": BrokerConfig,
-                "places": PlacesConfig, "email": EmailConfig, "recovery": RecoveryConfig,
-                "sync": SyncConfig}
+                "places": PlacesConfig, "site": SiteConfig, "email": EmailConfig,
+                "recovery": RecoveryConfig, "sync": SyncConfig}
     extra = sorted(set(raw) - set(sections))
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -364,6 +372,15 @@ def _check(cfg: AuthConfig) -> None:
                           "web_enabled")
     if cfg.places.proof_lifetime_seconds > cfg.grant.lifetime_seconds:
         raise ConfigError("[places] proof_lifetime_seconds: at most [grant] lifetime_seconds")
+    if cfg.site.grant_audience in (cfg.grant.audience, cfg.grant.web_audience,
+                                   cfg.live.proof_audience, cfg.broker.grant_audience,
+                                   cfg.places.proof_audience):
+        raise ConfigError("[site] grant_audience: must differ from every other audience")
+    if cfg.site.enabled and not cfg.grant.web_enabled:
+        raise ConfigError("[site] enabled: a site grant comes with the site's sign-in, which "
+                          "needs web_enabled")
+    if cfg.site.grant_lifetime_seconds > cfg.grant.lifetime_seconds:
+        raise ConfigError("[site] grant_lifetime_seconds: at most [grant] lifetime_seconds")
     if cfg.passkey.origin != f"https://{cfg.passkey.rp_id}":
         raise ConfigError("[passkey] origin: must be https://<rp_id>")
     if cfg.password.min_length > cfg.password.max_length:

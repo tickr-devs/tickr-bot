@@ -154,6 +154,8 @@ SAME_NAME_DIFFERENT_MEANING = {
                       "places proof",
     "proof_lifetime_seconds": "different tokens of tickr-auth: [live] the Live proof, [places] the "
                               "places proof",
+    "grant_lifetime_seconds": "different tokens of tickr-auth: [broker] the broker grant, [site] "
+                              "the site grant",
     "atr_period": "research.toml measures moves in ATR itself, not the strategy indicator",
     "environment": "config/demo.toml names the demo run, bot.toml [run] the real one",
     "observers": "config/demo.toml is the demo copy of bot.toml [strategy] observers",

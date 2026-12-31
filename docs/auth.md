@@ -29,7 +29,7 @@ password and TOTP are off.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{purpose}` (a proof for one change) | `200 {challenge, rp_id, timeout_ms, user_verification}` |
-| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}` |
+| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}`, plus `site_grant` for a site client while `[site] enabled` |
 | `/auth/v1/password/sign-in` | `{email, password, client}` | `200 {pending, second_step: "totp", expires_in}` |
 | `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email}` |
 | `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
@@ -104,6 +104,16 @@ only and under the same checks, a token of its own type (`typ` `tickr-places-pro
 `token_use` `places-proof`, `purpose` `device-places`, `aud` `[places] proof_audience`, lifetime
 `[places] proof_lifetime_seconds`). The bot's `signin.check_places_proof` accepts only it; the
 grant and Live checks refuse it.
+
+Site grant (off while `[site] enabled` is false; the answer then carries only the web grant):
+every sign-in that ends in a grant for a `[grant] web_clients` client (passkey, or password and
+TOTP) also carries `site_grant`, so one sign-in opens both the bot's web session and the tickr.bot
+web app's own session. It is a token of its own type (`typ` `tickr-site-grant+jwt`, `token_use`
+`site-session`, no `scope`) with `aud` `[site] grant_audience`, `sub`, the account's `email`,
+`client_id`, `sv`, its own `jti` and a lifetime of `[site] grant_lifetime_seconds`. The web app
+checks it with the pinned grant key and opens its session for the account with that email; the
+bot accepts it at no route (`signin.check` and the Live and places checks refuse it), so the web
+app never holds anything that opens the bot.
 
 Broker grant (off while `[broker] enabled` is false; both parts then answer 404): the site asks for
 a challenge with `{"purpose": "broker-key", "client", "request"}`. `request` is one of

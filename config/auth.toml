@@ -199,6 +199,17 @@ proof_audience = "https://api.tickr.bot/places"
 # Seconds a places proof lives (exp - iat); at most [grant] lifetime_seconds; read by grant.
 proof_lifetime_seconds = 60
 
+[site]
+# Whether a sign-in started for a site client (`[grant] web_clients`) also answers a site grant (`site_grant`): the tickr.bot
+# web app opens its own session for the account's email with it, so one passkey opens the site's pages and the bot's web
+# session; needs [grant] web_enabled; false = the answer carries only the web grant; read by the server.
+enabled = false
+# `aud` of a site grant: only the tickr.bot web app accepts it (its TICKR_WEB_SITE_GRANT_AUDIENCE); the bot accepts it at no
+# route; differs from every other audience; read by grant.
+grant_audience = "https://tickr.bot/site"
+# Seconds a site grant lives (exp - iat); at most [grant] lifetime_seconds; read by grant.
+grant_lifetime_seconds = 60
+
 [email]
 # Whether the emailed sign-in code answers (POST <prefix>/email/request and /email/sign-in); the code is only a first step and a
 # TOTP code finishes the sign-in, so it also needs [totp] enabled; false = 404. Refused at load until mail activation (egress and IAM principal) lands; read by the server.
