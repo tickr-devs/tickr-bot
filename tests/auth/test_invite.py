@@ -361,6 +361,20 @@ def test_a_member_with_a_bot_is_not_removed(factors, cfg):
     assert store.read().authority() == before and store.read().account(account).active
 
 
+def test_the_site_is_told_a_member_has_a_bot_and_nobody_is_locked_out(factors, serving, cfg):
+    f, store, owner = factors
+    port = serving[0]()
+    account = _invited(f, store, cfg, owner)["account"]
+    first = cfg.bots["first"]
+    f.cfg = replace(cfg, bots={"first": replace(first, accounts=(*first.accounts, account))})
+    limits = cfg.limits
+    for _ in range(max(limits.failures_per_address, limits.failures_per_account) + 1):
+        assert _call(port, "/member/remove", {
+            "proof": _owner_proof(port, owner, "member-remove"), "email": EMAIL}) == \
+            (409, {"error": "has_bot"})
+    assert store.read().account(account).active
+
+
 def _last_journal(store):
     return tuple(store.read().db.execute(
         "SELECT event, account_id, cause FROM journal ORDER BY id DESC LIMIT 1").fetchone())

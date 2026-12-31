@@ -232,11 +232,13 @@ locked past its timeout) answers 503 `busy`; only its type name reaches stderr.
 
 ## Members and setup
 
-An account has a role. `owner` and `admin` are accounts of the trading API; a `member` is an
-invited person who signs in here and to the site and has no access to the trading API: the
-snapshot says `eligible: false`, `[bots]` does not name the account, so no grant for a bot is signed
-for it, and no revoke event of a member is queued (the bot would refuse it, and an
-undelivered event holds back every grant of its account). Only the owner confirms Live, a broker
+An account has a role. `owner` and `admin` are accounts of the trading API on this server; a
+`member` is an invited person who signs in here and to the site and has no access to that trading
+API: the snapshot says `eligible: false`, and no revoke event of a member is queued (the bot would
+refuse it, and an undelivered event holds back every grant of its account). An invite puts nobody
+in `[bots]`, so a member has no bot and gets no grant for one until the config names the account;
+from then on it gets the grants of its own bot like any other account, still without revoke
+events. Only the owner confirms Live, a broker
 key or a places showing. A member's email is the invited one; the store refuses to change it.
 
 An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
@@ -303,8 +305,8 @@ change. While an account is in setup, `setup/password` and any confirmed TOTP en
 version as it is, since there is no session to end; `password/set` and the rest raise it, which
 ends a setup token too. The end of the setup ends the account's open ceremonies without a new
 version. Every grant carries the version in claim `sv`, and the bot refuses a session below the
-account's floor (docs/api.md, "Revocation floors"). An account the trading API does not list (a
-member) gets the new version but no event.
+account's floor (docs/api.md, "Revocation floors"). A member, whether `[bots]`
+names it or not, gets the new version but no event.
 
 The sender (`[revoke]`, `src/tickr/auth/revoker.py`) posts each undelivered event to the trading
 API's loopback `POST /internal/revoke` with the bearer token in `[revoke] token_variable`, and
