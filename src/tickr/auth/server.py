@@ -48,7 +48,7 @@ from tickr.auth.grant import Signer
 from tickr.auth.passkey import LIVE_ROLE
 from tickr.auth.password import HashBusy
 from tickr.auth.revoker import Revoker
-from tickr.auth.store import SECONDS_PER_DAY, Refusal, Store
+from tickr.auth.store import SECONDS_PER_DAY, Account, Ceremony, Refusal, Store
 
 JSON = "application/json"
 # A grant is refused while a revoke of its account waits to reach the trading API.
@@ -568,12 +568,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                         or not well_formed:
                     work.journal(now, f"{event}_refused", account.id, "not the owner's site")
                     raise Refusal(passkey.REFUSED, "not the owner's site", account.id)
-                if flows.current(work, account.id, account.security_version) is None:
-                    work.journal(now, f"{event}_refused", account.id, "account changed")
-                    raise Refusal(passkey.REFUSED, "account changed")
-                if work.revoke_pending(account.id):
-                    work.journal(now, f"{event}_refused", account.id, "revocation pending")
-                    raise Refusal(REVOCATION_PENDING, "revocation pending")
+                _may_sign(work, account, event, now)
                 work.journal(now, f"{event}_signed", account.id, note)
 
         def _shape(self, body: dict[str, Any], keys: set[str]) -> None:
@@ -591,22 +586,13 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 if client not in cfg.grant.signing_clients():
                     work.journal(now, "grant_refused", account.id, "client not allowed")
                     raise Refusal(passkey.REFUSED, "client not allowed")
-                # The version the owner proved at must still be the account's, and no revoke of
-                # it may be waiting for the trading API, when the grant is signed.
-                held = flows.current(work, account.id, account.security_version)
-                if held is None:
-                    work.journal(now, "grant_refused", account.id, "account changed")
-                    raise Refusal(passkey.REFUSED, "account changed")
-                if held.setup_required and cfg.invite.enabled and signed.credential_id \
+                if signed.credential_id and cfg.invite.enabled \
                         and client in cfg.grant.web_clients:
-                    return Answer(HTTPStatus.OK, accountsetup.begin(service.factors, work, held,
-                                                                    now))
-                if held.setup_required:
-                    work.journal(now, "grant_refused", account.id, "setup not finished")
-                    raise Refusal(SETUP_REQUIRED, "setup not finished")
-                if work.revoke_pending(account.id):
-                    work.journal(now, "grant_refused", account.id, "revocation pending")
-                    raise Refusal(REVOCATION_PENDING, "revocation pending")
+                    held = flows.current(work, account.id, account.security_version)
+                    if held is not None and held.setup_required:
+                        return Answer(HTTPStatus.OK, accountsetup.begin(
+                            service.factors, work, held, now))
+                _may_sign(work, account, "grant", now)
             grant, lifetime = service.signer.grant(account.id, client, now,
                                                    account.security_version)
             answer = {"grant": grant, "expires_in": lifetime, "email": account.email}
@@ -671,6 +657,23 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(data)
 
     return Handler
+
+
+def _may_sign(work: Ceremony, account: Account, event: str, now: datetime) -> None:
+    """Refuses to sign anything (a grant or a proof, named by `event`) for an account
+    that changed since it proved itself (its version must still be the one it proved
+    at), that is still in setup, or whose revoke waits for the trading API."""
+    held = flows.current(work, account.id, account.security_version)
+    code, cause = None, ""
+    if held is None:
+        code, cause = passkey.REFUSED, "account changed"
+    elif held.setup_required:
+        code, cause = SETUP_REQUIRED, "setup not finished"
+    elif work.revoke_pending(account.id):
+        code, cause = REVOCATION_PENDING, "revocation pending"
+    if code is not None:
+        work.journal(now, f"{event}_refused", account.id, cause)
+        raise Refusal(code, cause)
 
 
 def _binding_ok(value: object) -> bool:

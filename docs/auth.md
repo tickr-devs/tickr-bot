@@ -230,11 +230,12 @@ undelivered event holds back every grant of its account). Only the owner confirm
 key or a places showing. A member's email is the invited one; the store refuses to change it.
 
 An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
-TOTP no grant of any kind is signed for it, for an app or the site. A right sign-in from an app
-answers 403 `setup_required`; a right passkey sign-in from the site answers a setup token and
-what is missing (`password`, `totp`, in the order to ask) instead of a grant, so a person who
-stopped half way goes on. The write that adds the last of the three ends the setup in its own
-transaction. The mark is written when the account is made, never derived from the factors: an
+TOTP nothing is signed for it (no grant for an app or the site, no Live or places proof, no broker
+grant). A right sign-in from an app answers 403 `setup_required`; a right passkey sign-in from
+the site answers a setup token and what is missing (`password`, `totp`, in the order to ask)
+instead of a grant, so a person who stopped half way goes on. The write that adds the last of
+the three ends the setup in its own transaction. The mark is written when the account is made,
+never derived from the factors: an
 account made by `add-account`, or before schema 13, is not held although it may lack a password
 or TOTP. `add-account` makes owners and admins only.
 
@@ -312,8 +313,8 @@ transaction as every write changing who may sign in or with what (an account's r
 security version or user handle; a passkey, password or TOTP added, changed or removed; a
 recovery code or approval issued or spent; a revoke event queued). Each account records the
 revision of its own last such change; since schema 10 an email change and a passkey row changed
-in place count too. A sign count, last-used time or TOTP step does not move it, and neither do
-emailed sign-in codes (single use, minutes long, void at a version change) or recovery requests
+in place count too, and since schema 13 the setup mark. A sign count, last-used time or TOTP
+step does not move it, and neither do emailed sign-in codes (single use, minutes long, void at a version change) or recovery requests
 (they change nothing). A data-key rotation re-seals TOTP secrets and so moves the revision
 without changing authority: a higher revision means "read again", not "access changed". A
 release older than the store's schema refuses to open it (a rollback needs the matching store

@@ -11,7 +11,8 @@
 - `list-passkeys --id <account id>`: each passkey's credential id (base64url), counter and
   last use.
 - `remove-passkey --credential <base64url id>`: withdraw one passkey at once; the account's
-  security version rises, so the trading API ends its sign-ins (`[revoke]`).
+  security version rises, so the trading API ends its sign-ins (`[revoke]`; a member has none
+  there, for this and the commands below).
 - `sign-out-everywhere --id <account id>`: raise the account's security version only, ending
   every sign-in of it on the trading API.
 - `disable-account --id <account id>`: the account may no longer sign in; its sign-ins end too.
@@ -184,9 +185,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         with os.fdopen(fd, "w", encoding="ascii") as out:
             out.write(secret + "\n")
-        print(f"approved; every factor of {args.id} is retired and its sign-ins end when the "
-              f"revoke reaches the trading API; the one-use secret is in {args.out} (0600), "
-              f"valid {cfg.recovery.approval_seconds} s")
+        print(f"approved; every factor of {args.id} is retired; {_sign_ins_end(store, args.id)}; "
+              f"the one-use secret is in {args.out} (0600), valid "
+              f"{cfg.recovery.approval_seconds} s")
         return 0
     if args.command == "recovery-requests":
         for account_id, opened_at in store.read().db.execute(
@@ -240,10 +241,19 @@ def main(argv: list[str] | None = None) -> int:
                 cause = "account_disabled"
             version = work.advance(args.id, cause, now)
             work.journal(now, cause, args.id, "command")
-        print(f"account {args.id} is at security version {version}; the trading API ends its "
-              "sign-ins when the revoke reaches it")
+        print(f"account {args.id} is at security version {version}; "
+              f"{_sign_ins_end(store, args.id)}")
         return 0
     return 2
+
+
+def _sign_ins_end(store: Store, account_id: str) -> str:
+    """What a raised security version does to the account's sign-ins, for the operator."""
+    account = store.read().account(account_id)
+    if account is not None and account.role in BOT_ROLES:
+        return "the trading API ends its sign-ins when the revoke reaches it"
+    return ("no revoke was sent, since a member has no sign-in on the trading API; a site session "
+            "it has open is the site's to end")
 
 
 if __name__ == "__main__":
