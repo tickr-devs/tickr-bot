@@ -396,8 +396,9 @@ RELAYED = "RELAYED from the API:"  # marks the watchdog's copy, so it is never r
 
 
 # The API's alerts the watchdog relays from the feed (the API holds no Telegram credential).
-RELAYED_KINDS = (AlertKind.DEVICE_SESSION, AlertKind.AUTH_AUTHORITY, AlertKind.REMOTE_AUTH_BLOCKED,
-                 AlertKind.RISK_COMMAND_USED, AlertKind.API_CREDENTIALS_UNEXPECTED)
+RELAYED_KINDS = (AlertKind.DEVICE_SESSION, AlertKind.ACCOUNT_RECOVERY, AlertKind.AUTH_AUTHORITY,
+                 AlertKind.REMOTE_AUTH_BLOCKED, AlertKind.RISK_COMMAND_USED,
+                 AlertKind.API_CREDENTIALS_UNEXPECTED)
 
 
 # A block's text as the API writes it (server.py, `auth_blocked`), for the token budget only.

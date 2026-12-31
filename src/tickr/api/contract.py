@@ -1045,6 +1045,36 @@ class CommandChallengeV1:
     api_version: int = _const(API_VERSION)
 
 
+@dataclass(frozen=True)
+class RecoveryStartV1:
+    """The browser and system an account recovery was started from, by their own report; null for
+    one that is not known."""
+
+    browser: str | None
+    system: str | None
+
+
+@dataclass(frozen=True)
+class SigninRecoveryV1:
+    """GET /signin/recovery (api/accountrecovery.py): whether a recovery of the caller's tickr.bot
+    account is open. While it is, `opens_at` is when the account opens for a new setup that
+    signs every device out, and `started_from` where it was started; both null otherwise."""
+
+    pending: bool
+    opens_at: datetime | None
+    started_from: RecoveryStartV1 | None
+    api_version: int = _const(API_VERSION)
+
+
+@dataclass(frozen=True)
+class SigninRecoveryCancelV1:
+    """POST /signin/recovery/cancel after a fresh step-up: the token the app posts as `cancel` to
+    tickr-auth's `recovery/cancel`, which ends the open recovery. Good while it is open."""
+
+    cancel: str
+    api_version: int = _const(API_VERSION)
+
+
 # ---------------------------------------------------------------- broker keys
 
 
@@ -4174,6 +4204,8 @@ SCHEMA_TYPES: dict[str, type] = {
     "devices-places-v1": DevicePlacesV1,
     "onboarding-v1": OnboardingV1,
     "command-challenge-v1": CommandChallengeV1,
+    "signin-recovery-v1": SigninRecoveryV1,
+    "signin-recovery-cancel-v1": SigninRecoveryCancelV1,
     "broker-v1": BrokerV1,
     "live-intent-v1": LiveIntentV1,
     "broker-key-answer-v1": BrokerKeyAnswerV1,

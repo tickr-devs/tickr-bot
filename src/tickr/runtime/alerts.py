@@ -138,6 +138,9 @@ class AlertKind(StrEnum):
     # because a retired refresh token came back: whoever controls tickr-auth's signing key could
     # sign a device in, so every new device shows up at once.
     DEVICE_SESSION = "device-session"
+    # Raised by the API when tickr-auth says that a recovery of an account was started: after its
+    # wait, whoever has the account's mailbox sets it up anew, unless somebody cancels.
+    ACCOUNT_RECOVERY = "account-recovery"
     # Raised by the API when its standing with tickr-auth's authority changes (api/authpoll.py):
     # not set up, unreadable, distrusted as a whole, stale, accounts blocked, or restored.
     # While any but "restored" holds, tickr.bot sign-ins are refused.

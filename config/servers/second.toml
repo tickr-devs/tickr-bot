@@ -1,0 +1,23 @@
+# What the second user's server changes in config/bot.toml (tickr.serverconfig); every other value is the first
+# server's. The file's name is the server's Terraform workspace (tickr-infra ops/aws/bot). Only the keys named in
+# tickr.serverconfig.OWN may be here: the addresses, accounts and data hosts of one server, never a trading rule.
+
+[api]
+# tickr-auth account ids of this bot's user. Empty until that account exists: no app and no browser can sign in.
+remote_signin_accounts = []
+# Audience of the apps' sign-in grants: this server's own address, so a grant for another user's bot is refused here.
+remote_signin_audience = "https://second.tickr.bot"
+# This server's origin, which the apps' device proofs sign.
+bound_session_origin = "https://second.tickr.bot"
+# Off while remote_signin_accounts is empty (the API refuses to start otherwise).
+web_session_enabled = false
+# Audience of the site's grants for this bot.
+web_signin_audience = "https://second.tickr.bot/web"
+# Audience of the site's proof before device addresses are shown.
+web_places_proof_audience = "https://second.tickr.bot/places"
+# Off: the listener takes events from a tickr-auth on the same server, and this server has none.
+revoke_port = 0
+
+[broker_keys]
+# Audience of the grants that enter or remove this user's broker key.
+grant_audience = "https://second.tickr.bot/broker"
