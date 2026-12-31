@@ -32,10 +32,11 @@ site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/
                "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish",
                "/live/proof", "/broker/grant", "/places/proof", "/email/request", "/email/sign-in",
                "/recovery/register/start", "/recovery/register/finish",
-               "/recovery/codes", "/recovery/request", "/methods"]
+               "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
+               "/invite/register/finish", "/methods"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
 site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes",
-                 "broker-key", "device-places"]
+                 "broker-key", "device-places", "member-invite"]
 
 [store]
 # The service's own data folder, absolute on a server (never the bot's data_dir); relative = to the repo root; read by the store.
@@ -263,7 +264,7 @@ broken_wait_seconds = 300
 enabled = false
 # Seconds an operator's approval stays usable for one replacement passkey (15 minutes); read by recovery.
 approval_seconds = 900
-# Random bytes of a new WebAuthn user handle, 16 to 64, given to an account that has none when recovery is approved; read by recovery.
+# Random bytes of a new WebAuthn user handle, 16 to 64, given to an invited account and to one that has none when recovery is approved; read by recovery and invite.
 handle_bytes = 32
 # Recovery codes in one set, each shown once and spent once; a new set voids the old one; read by recovery.
 codes_count = 10
@@ -272,6 +273,13 @@ code_bytes = 16
 # Environment variable holding the HMAC keys of recovery code verifiers ("<version>:<base64 of 32 bytes>", newest last, like
 # [secrets]), apart from every other key; never printed; read by recovery when the switch is on.
 codes_key_variable = "TICKR_AUTH_RECOVERY_CODE_KEY"
+
+[invite]
+# Whether the owner may invite a person (POST <prefix>/invite/*, challenge purpose "member-invite"); needs [passkey], [password] and
+# [totp] enabled and [grant] web_enabled; false = all answer 404; read by the server.
+enabled = false
+# Seconds an invite's link stays usable for the account's first passkey (one day); read by invite.
+invite_seconds = 86400
 
 [sync]
 # Whether the authority snapshot is served to the trading API on a Unix socket (syncsocket.py); false = no socket is made;

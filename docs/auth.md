@@ -46,6 +46,9 @@ password and TOTP are off.
 | `/auth/v1/recovery/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 | `/auth/v1/recovery/codes` | `{proof}` (purpose `recovery-codes`) | `200 {codes}` (shown once) |
 | `/auth/v1/recovery/request` | `{email, password, code}` | `200 {status: "received"}` (no grant) |
+| `/auth/v1/invite/create` | `{proof, email}` (purpose `member-invite`, the owner) | `200 {account, email, invite, expires_in}` (`[invite] enabled`; the token is shown once) |
+| `/auth/v1/invite/register/start` | `{invite}` | `200 {registration, email, options}` |
+| `/auth/v1/invite/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 | `/auth/v1/methods` | `{}` | `200 {methods}` (always on) |
 
 `methods` lists, by name, the sign-in methods served now: `passkey`, `password` (with the
@@ -230,6 +233,28 @@ grant), and a right sign-in answers 403 `setup_required`. The write that adds th
 three ends the setup in its own transaction. The mark is written when the account is made, never derived from the factors: an
 account made by `add-account`, or before schema 13, is not held although it may lack a password
 or TOTP. `add-account` makes owners and admins only.
+
+## Invites
+
+Off while `[invite] enabled` is false: the routes and the challenge purpose answer 404. A new
+person signs up only by the owner's invite (`src/tickr/auth/invite.py`). `invite/create` needs a
+passkey proof of the owner made for inviting (an admin is refused). It makes a member account for
+that email, held in setup, and answers a one-use token once; the site mails it as a link. The
+store keeps the token's digest for `[invite] invite_seconds`. An address that already has an
+account, in any case of its letters, answers 409 `account_exists`; one that is not a plain
+address 400 `email_invalid`.
+
+`invite/register/start` takes the token in the body and spends nothing: it answers creation options
+with the account's user handle, a fresh challenge and user verification required, and the
+account's email, which the person sees and cannot change. `invite/register/finish` verifies the
+creation and, in the same transaction, stores the account's first passkey and ends the invite.
+A failed registration is one attempt; the invite stays usable for another. An unknown, used,
+ended or expired invite answers 401 `invite_refused`, which counts against the address's failure
+budget. An invite works only for an account in setup that has no passkey, and any security
+change of the account ends it. Nothing here signs a grant.
+
+An invite does not take one of the `[pending]` places: it waits for a day, and only the owner can
+make one.
 
 ## Security version and revoke
 

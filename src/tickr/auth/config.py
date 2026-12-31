@@ -18,10 +18,11 @@ ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/
           "/passkey/register/finish", "/live/proof", "/broker/grant", "/places/proof",
           "/email/request",
           "/email/sign-in", "/recovery/register/start", "/recovery/register/finish",
-          "/recovery/codes", "/recovery/request", "/methods")
+          "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
+          "/invite/register/finish", "/methods")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
 CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on",
-                      "recovery-codes", "broker-key", "device-places")
+                      "recovery-codes", "broker-key", "device-places", "member-invite")
 
 
 class ConfigError(ValueError):
@@ -199,6 +200,12 @@ class RecoveryConfig:
 
 
 @dataclass(frozen=True)
+class InviteConfig:
+    enabled: bool
+    invite_seconds: int
+
+
+@dataclass(frozen=True)
 class LimitsConfig:
     failures_per_address: int
     failures_per_account: int
@@ -242,6 +249,7 @@ class AuthConfig:
     site: SiteConfig
     email: EmailConfig
     recovery: RecoveryConfig
+    invite: InviteConfig
     sync: SyncConfig
     root: Path  # the repo root: relative paths in [store] are under it
 
@@ -285,7 +293,7 @@ def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
                 "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig,
                 "revoke": RevokeConfig, "live": LiveConfig, "broker": BrokerConfig,
                 "places": PlacesConfig, "site": SiteConfig, "email": EmailConfig,
-                "recovery": RecoveryConfig, "sync": SyncConfig}
+                "recovery": RecoveryConfig, "invite": InviteConfig, "sync": SyncConfig}
     extra = sorted(set(raw) - set(sections))
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -444,6 +452,11 @@ def _check(cfg: AuthConfig) -> None:
     if cfg.recovery.enabled:
         # The secret's handoff from the operator to the verified owner is not built yet.
         raise ConfigError("[recovery] enabled: the approval handoff is not available yet")
+    if cfg.invite.enabled and not (cfg.passkey.enabled and cfg.password.enabled
+                                   and cfg.totp.enabled and cfg.grant.web_enabled):
+        # An invited account gets no grant until it has all three factors, set up on the site.
+        raise ConfigError("[invite] enabled: needs [passkey], [password] and [totp] enabled and "
+                          "[grant] web_enabled")
     if not cfg.sync.socket_dir.startswith("/") or cfg.sync.socket_dir.endswith("/"):
         raise ConfigError("[sync] socket_dir: an absolute folder, no trailing /")
     if "/" in cfg.sync.socket_file or cfg.sync.socket_file in (".", ".."):

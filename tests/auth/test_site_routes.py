@@ -53,7 +53,8 @@ def serve(factors, rsa_key):  # noqa: F811
                       broker=replace(cfg.broker, enabled=True),
                       places=replace(cfg.places, enabled=True),
                       email=replace(cfg.email, enabled=True),
-                      recovery=replace(cfg.recovery, enabled=True))
+                      recovery=replace(cfg.recovery, enabled=True),
+                      invite=replace(cfg.invite, enabled=True))
         svc = server.Service.build(web, store, grant.signer(rsa_key, web.grant),
                                    replace(f, cfg=web))
         svc.email = emailcode.EmailCodes(web, svc.factors, KEYS)

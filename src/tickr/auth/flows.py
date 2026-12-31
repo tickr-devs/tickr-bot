@@ -93,7 +93,7 @@ class Factors:
                      account_allowed: Callable[[str], bool] = lambda _: True) -> SignedIn:
         """The account and the client the pending sign-in was started for."""
         now = now or datetime.now(UTC)
-        raw = _token(token)
+        raw = token_of(token)
         with self.store.ceremony() as work:
             found = work.pending(raw, SIGN_IN, now.timestamp()) if raw else None
             if found is None:
@@ -144,7 +144,7 @@ class Factors:
             if hashed is None:
                 work.journal(now, "password_refused_breached", signed.account.id, "breached")
                 raise Refusal("password_breached", "breached", signed.account.id)
-            _proved(work, signed.account, now)
+            proved(work, signed.account, now)
             work.set_password(signed.account.id, hashed, now)
             work.advance(signed.account.id, "password_set", now)
             work.journal(now, "password_set", signed.account.id, note)
@@ -156,7 +156,7 @@ class Factors:
         secret = secrets.token_bytes(self.cfg.totp.secret_bytes)
         sealed = self.box.seal(secret, signed.account.id, TOTP_PURPOSE)
         with self.store.ceremony() as work:
-            _proved(work, signed.account, now)
+            proved(work, signed.account, now)
             token = self._pending(work, signed.account.id, ENROLL, sealed, now,
                                   signed.account.security_version)
             work.journal(now, "totp_enroll_started", signed.account.id, "ok")
@@ -167,7 +167,7 @@ class Factors:
     def totp_enroll_confirm(self, token: object, given: object,
                             now: datetime | None = None) -> None:
         now = now or datetime.now(UTC)
-        raw = _token(token)
+        raw = token_of(token)
         with self.store.ceremony() as work:
             found = work.pending(raw, ENROLL, now.timestamp()) if raw else None
             if found is None:
@@ -220,7 +220,7 @@ def current(work: Any, account_id: str, version: int) -> Account | None:
     return account
 
 
-def _proved(work: Any, account: Account, now: datetime) -> None:
+def proved(work: Any, account: Account, now: datetime) -> None:
     """Refuse a change whose passkey proof was made at another security version (a change
     landed between the proof and this commit)."""
     if current(work, account.id, account.security_version) is None:
@@ -234,7 +234,7 @@ def email_key(email: str) -> str:
     return "email:" + hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()
 
 
-def _token(value: object) -> bytes | None:
+def token_of(value: object) -> bytes | None:
     if not isinstance(value, str) or not value:
         return None
     try:
@@ -280,7 +280,7 @@ def register_start(factors: Factors, proof: Any, now: datetime | None = None) ->
             raise Refusal(passkey.REFUSED, "no stable user handle", signed.account.id)
         challenge = secrets.token_bytes(cfg.passkey.challenge_bytes)
         # The proving credential is kept with the challenge: removing it ends the registration.
-        _proved(work, signed.account, now)
+        proved(work, signed.account, now)
         token = factors._pending(work, signed.account.id, REGISTER,
                                  _registration_data(challenge, signed.credential_id), now,
                                  signed.account.security_version)
@@ -294,7 +294,7 @@ def register_finish(factors: Factors, token: object, credential: Any,
                     now: datetime | None = None) -> None:
     now = now or datetime.now(UTC)
     cfg = factors.cfg
-    raw = _token(token)
+    raw = token_of(token)
     with factors.store.ceremony() as work:
         found = work.pending(raw, REGISTER, now.timestamp()) if raw else None
         if found is None:
