@@ -379,7 +379,9 @@ def test_every_key_has_a_comment_and_the_feed_ships_off():
 
 
 @pytest.mark.parametrize(("section", "key", "value", "says"), [
-    ("server", "listen_host", "0.0.0.0", "loopback"),
+    ("server", "listen_host", "192.0.2.1", "loopback"),
+    ("server", "listen_host", "::", "loopback"),
+    ("server", "listen_host", "localhost", "loopback"),
     ("server", "listen_port", True, "whole number"),
     ("server", "public_host", "api.massive.com", "itself"),
     ("server", "public_host", "feed.example:8443", "public_host.*without a port"),
@@ -392,6 +394,23 @@ def test_a_wrong_setting_is_refused_by_name(section, key, value, says):
     raw[section][key] = value
     with pytest.raises(config.ConfigError, match=says):
         config.parse(raw)
+
+
+def test_it_may_bind_loopback_without_a_container():
+    raw = tomllib.loads(CONFIG.read_text("utf-8"))
+    raw["server"]["listen_host"] = "127.0.0.1"
+    assert config.parse(raw).server.listen_host == "127.0.0.1"
+
+
+def test_the_container_is_reachable_from_its_host_only(cfg):
+    """The service binds every address, so its container must never be on the host's network."""
+    text = (CONFIG.parents[1] / "ops" / "feedshare" / "compose.yaml").read_text("utf-8")
+    code = [line.split("#")[0] for line in text.splitlines()]
+    assert not any("network_mode" in line for line in code)
+    port = cfg.server.listen_port
+    at = next(i for i, line in enumerate(code) if line.strip() == "ports:")
+    assert code[at + 1].strip() == f'- "127.0.0.1:{port}:{port}"'
+    assert not code[at + 2].strip().startswith("-")
 
 
 def test_tokens_must_be_there_long_and_different(cfg, monkeypatch):
