@@ -21,11 +21,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-SCHEMA_VERSION = 12  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 13  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
 SECONDS_PER_DAY = 86400
+MEMBER = "member"  # an invited person: signs in here, has no access to the trading API
+# Roles the trading API takes a sign-in of; it lists no other account, so it is sent no revoke
+# event of one (advance) and reads it as not eligible (tickr.auth.sync).
+BOT_ROLES = frozenset({"owner", "admin"})
 
 SCHEMA = """
 CREATE TABLE accounts (
@@ -256,6 +260,42 @@ BEGIN SELECT RAISE(ABORT, 'an enrollment never changes'); END;
 CREATE TRIGGER enrollments_kept BEFORE DELETE ON enrollments
 BEGIN SELECT RAISE(ABORT, 'an enrollment is never removed'); END;
 """
+# Added in version 13: the role 'member', and whether an account still has to set up its factors
+# (`setup_required`: nothing is signed for it until it has a passkey, a password and TOTP;
+# written when the account is invited and cleared by the write that adds the last of the three,
+# so an account made before this version, or by a command, is never held). A role is a CHECK of
+# the table, so `accounts` is rebuilt, with every trigger that names it; the revision does not
+# move. A member's email is the invited one and never changes.
+_DROP_TRIGGERS = "\n".join(f"DROP TRIGGER revision_{name};" for name in (
+    *(row[0] for row in REVISION_TRIGGERS), "passkeys_update"))
+_KEPT_TRIGGERS = "\n".join(_revision_trigger(*row) for row in REVISION_TRIGGERS
+                           if row[0] != "accounts_update")
+ACCOUNT_COLUMNS_12 = ("id, email, role, active, created_at, security_version, user_handle, "
+                      "changed_revision")
+SCHEMA_13 = _DROP_TRIGGERS + f"""
+CREATE TABLE accounts_13 (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+  active INTEGER NOT NULL CHECK (active IN (0, 1)),
+  created_at TEXT NOT NULL,
+  security_version INTEGER NOT NULL DEFAULT 0,
+  user_handle BLOB,
+  changed_revision INTEGER NOT NULL DEFAULT 0,
+  setup_required INTEGER NOT NULL DEFAULT 0 CHECK (setup_required IN (0, 1))
+);
+INSERT INTO accounts_13 ({ACCOUNT_COLUMNS_12}) SELECT {ACCOUNT_COLUMNS_12} FROM accounts;
+DROP TABLE accounts;
+ALTER TABLE accounts_13 RENAME TO accounts;
+CREATE TRIGGER accounts_email_fixed BEFORE UPDATE OF email ON accounts
+WHEN OLD.role = '{MEMBER}' AND NEW.email IS NOT OLD.email
+BEGIN SELECT RAISE(ABORT, 'a member''s email never changes'); END;
+""" + _KEPT_TRIGGERS + "\n" + _revision_trigger(
+    "accounts_update",
+    "UPDATE OF email, role, active, security_version, user_handle, setup_required",
+    "accounts", "NEW.id") + "\n" + _revision_trigger(
+    "passkeys_update", "UPDATE OF credential_id, account_id, user_handle, public_key",
+    "passkeys", "NEW.account_id") + "\n"
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -271,7 +311,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               8: SCHEMA_9,
               9: SCHEMA_10,
               10: SCHEMA_11,
-              11: SCHEMA_12}
+              11: SCHEMA_12,
+              12: SCHEMA_13}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -291,6 +332,14 @@ class Account:
     role: str
     active: bool
     security_version: int = 0  # rises with every security change; in every grant (`sv`)
+    setup_required: bool = False  # its passkey, password and TOTP are not all set yet: no grant
+
+
+ACCOUNT_COLUMNS = "id, email, role, active, security_version, setup_required"
+
+
+def _account(row: tuple | None) -> Account | None:
+    return Account(row[0], row[1], row[2], bool(row[3]), row[4], bool(row[5])) if row else None
 
 
 class Event(NamedTuple):
@@ -341,9 +390,17 @@ class Store:
         db = self._connect()
         try:
             version = db.execute("PRAGMA user_version").fetchone()[0]
+            # Off for the migrations only (it cannot change inside a transaction): a rebuilt
+            # table is dropped while others refer to it. Every reference is checked instead
+            # before each migration commits.
+            db.execute("PRAGMA foreign_keys = OFF")
             while version in MIGRATIONS:
                 db.executescript(f"BEGIN IMMEDIATE; {MIGRATIONS[version]} "
-                                 f"PRAGMA user_version = {version + 1}; COMMIT;")
+                                 f"PRAGMA user_version = {version + 1};")
+                if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise StoreError(f"migration to schema {version + 1} breaks a reference; "
+                                     "the store is left as it was")
+                db.execute("COMMIT")
                 version += 1
         finally:
             db.close()
@@ -432,15 +489,24 @@ class Ceremony:
     # accounts and passkeys
 
     def add_account(self, account: Account, now: datetime) -> None:
-        self.db.execute("INSERT INTO accounts (id, email, role, active, created_at) "
-                        "VALUES (?, ?, ?, ?, ?)",
+        self.db.execute("INSERT INTO accounts (id, email, role, active, created_at, "
+                        "setup_required) VALUES (?, ?, ?, ?, ?, ?)",
                         (account.id, account.email, account.role, int(account.active),
-                         now.isoformat()))
+                         now.isoformat(), int(account.setup_required)))
 
     def account(self, account_id: str) -> Account | None:
-        row = self.db.execute("SELECT id, email, role, active, security_version FROM accounts "
-                              "WHERE id = ?", (account_id,)).fetchone()
-        return Account(row[0], row[1], row[2], bool(row[3]), row[4]) if row else None
+        return _account(self.db.execute(f"SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?",
+                                        (account_id,)).fetchone())
+
+    def _factor_added(self, account_id: str) -> None:
+        """End the account's setup once it has a passkey, a password and TOTP; called by every
+        write that adds one of them, so no path can add the last one and leave setup on."""
+        self.db.execute("UPDATE accounts SET setup_required = 0 WHERE id = ? AND "
+                        "setup_required = 1 AND "
+                        "EXISTS (SELECT 1 FROM passkeys WHERE account_id = accounts.id) AND "
+                        "EXISTS (SELECT 1 FROM passwords WHERE account_id = accounts.id) AND "
+                        "EXISTS (SELECT 1 FROM totp WHERE account_id = accounts.id)",
+                        (account_id,))
 
     def disable_account(self, account_id: str) -> bool:
         return self.db.execute("UPDATE accounts SET active = 0 WHERE id = ?",
@@ -449,11 +515,19 @@ class Ceremony:
     # security versions and the revoke outbox
 
     def advance(self, account_id: str, cause: str, now: datetime) -> int:
-        """Raise the account's security version and queue its revoke event, in this
-        transaction; the new version."""
-        version = self.db.execute("UPDATE accounts SET security_version = security_version + 1 "
-                                  "WHERE id = ? RETURNING security_version",
-                                  (account_id,)).fetchone()[0]
+        """Raise the account's security version and, for a role the trading API knows
+        (BOT_ROLES), queue its revoke event, in this transaction; the new version. An event of
+        another account would be refused there for ever and so hold back all its grants."""
+        version, role = self.db.execute(
+            "UPDATE accounts SET security_version = security_version + 1 WHERE id = ? "
+            "RETURNING security_version, role", (account_id,)).fetchone()
+        if role in BOT_ROLES:
+            self._queue_revoke(account_id, version, cause, now)
+        self.end_pending_of(account_id)  # no ceremony started before the change finishes
+        self.void_email_codes(account_id)
+        return version
+
+    def _queue_revoke(self, account_id: str, version: int, cause: str, now: datetime) -> None:
         event_id = secrets.token_hex(EVENT_ID_BYTES)
         self.db.execute("INSERT INTO outbox (event_id, account_id, version, cause, created_at) "
                         "VALUES (?, ?, ?, ?, ?)",
@@ -462,9 +536,6 @@ class Ceremony:
         # at or past it includes this change.
         self.db.execute("UPDATE outbox SET revision = (SELECT revision FROM authority) "
                         "WHERE event_id = ?", (event_id,))
-        self.end_pending_of(account_id)  # no ceremony started before the change finishes
-        self.void_email_codes(account_id)
-        return version
 
     def revoke_pending(self, account_id: str) -> bool:
         """Whether a revoke event of the account is not yet acknowledged by the trading API."""
@@ -485,11 +556,12 @@ class Ceremony:
         return str(row[0]), int(row[1])
 
     def account_states(self) -> list[tuple[str, str, bool, int, int, str | None]]:
-        """Every account, never-evented ones too: (id, role, active, security version, revision
-        of its last authority change, creation time of its oldest undelivered revoke event or
-        None), ordered by id."""
+        """Every account, never-evented ones too: (id, role, active and set up, security
+        version, revision of its last authority change, creation time of its oldest undelivered
+        revoke event or None), ordered by id."""
         return [(r[0], r[1], bool(r[2]), int(r[3]), int(r[4]), r[5]) for r in self.db.execute(
-            "SELECT a.id, a.role, a.active, a.security_version, a.changed_revision, "
+            "SELECT a.id, a.role, a.active AND NOT a.setup_required, a.security_version, "
+            "a.changed_revision, "
             "(SELECT MIN(created_at) FROM outbox o WHERE o.account_id = a.id "
             "AND o.delivered_at IS NULL) FROM accounts a ORDER BY a.id")]
 
@@ -528,6 +600,7 @@ class Ceremony:
         self.db.execute("INSERT INTO passkeys VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
                         (key.credential_id, key.account_id, key.user_handle, key.public_key,
                          key.sign_count, int(key.backup_eligible), now.isoformat()))
+        self._factor_added(key.account_id)
 
     def user_handle(self, account_id: str) -> bytes | None:
         row = self.db.execute("SELECT user_handle FROM accounts WHERE id = ?",
@@ -566,11 +639,11 @@ class Ceremony:
         self.db.execute("INSERT INTO passwords VALUES (?, ?, ?) ON CONFLICT(account_id) DO "
                         "UPDATE SET hash = excluded.hash, changed_at = excluded.changed_at",
                         (account_id, hashed, now.isoformat()))
+        self._factor_added(account_id)
 
     def account_by_email(self, email: str) -> Account | None:
-        row = self.db.execute("SELECT id, email, role, active, security_version FROM accounts "
-                              "WHERE lower(email) = lower(?)", (email,)).fetchone()
-        return Account(row[0], row[1], row[2], bool(row[3]), row[4]) if row else None
+        return _account(self.db.execute(f"SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE "
+                                        "lower(email) = lower(?)", (email,)).fetchone())
 
     def totp(self, account_id: str) -> tuple[bytes, int] | None:
         row = self.db.execute("SELECT secret, last_step FROM totp WHERE account_id = ?",
@@ -582,6 +655,7 @@ class Ceremony:
                         "UPDATE SET secret = excluded.secret, last_step = excluded.last_step, "
                         "created_at = excluded.created_at",
                         (account_id, sealed, step, now.isoformat()))
+        self._factor_added(account_id)
 
     def used_totp_step(self, account_id: str, step: int) -> None:
         self.db.execute("UPDATE totp SET last_step = MAX(last_step, ?) WHERE account_id = ?",

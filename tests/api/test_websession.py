@@ -207,6 +207,15 @@ def test_an_apps_token_opens_no_socket_from_the_site(settings, serve, provider):
     assert turned_away(server, f"__Host-tickr_session={token}") == live.ACCESS_EXPIRED
 
 
+def test_a_grant_of_an_account_the_bot_does_not_list_opens_nothing(settings, serve, provider):  # noqa: F811
+    """A member of tickr-auth signs in at the site with a right grant of its own account."""
+    server = serve(settings)
+    assert web(server, "POST", websession.SESSION_ROUTE,
+               body={"grant": web_grant(provider, sub="member-1")})[0].status == 401
+    assert sign_in(server, grant(provider, sv=0, sub="member-1"))[0].status == 401
+    assert not settings.devices_path.exists()
+
+
 def test_app_and_web_grants_are_each_refused_at_the_other_route(settings, serve, provider):  # noqa: F811
     server = serve(settings)
     assert web(server, "POST", websession.SESSION_ROUTE,

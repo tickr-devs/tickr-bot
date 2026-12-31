@@ -3,12 +3,12 @@ store (`tickr.api` there), served on a Unix socket by `syncsocket` while `[sync]
 
 One read transaction gives {"generation", "revision", "accounts": {id: {"version", "eligible",
 "live", "changed_revision", "oldest_undelivered_seconds"}}}: every account, including one that
-never queued a revoke event. `eligible` is the rule a grant is signed by (active, a signing
-role), `live` whether it may also confirm Live (the owner role). `changed_revision` is the
-store revision of the account's last authority change, so a recipient can tell how current its
-copy of that account is; `oldest_undelivered_seconds` is the age of its oldest revoke event not
-yet acknowledged, or null. Account ids, versions and roles are not secret; no email, key or
-factor ever enters a snapshot.
+never queued a revoke event. `eligible` is whether the trading API may take its sign-in (active,
+set up, and a role in BOT_ROLES, so never a member), `live` whether it may also confirm Live (the
+owner role). `changed_revision` is the store revision of the account's last authority change, so
+a recipient can tell how current its copy of that account is; `oldest_undelivered_seconds` is
+the age of its oldest revoke event not yet acknowledged, or null. Account ids, versions and
+roles are not secret; no email, key or factor ever enters a snapshot.
 
 A snapshot never enrolls anyone. Enrollment (`enroll`) is its own explicit operation, asked for
 on its own socket (`syncsocket.EnrollServer`): one write transaction refuses a recipient that
@@ -25,8 +25,8 @@ import secrets
 from datetime import datetime
 from typing import Any
 
-from tickr.auth.passkey import LIVE_ROLE, SIGNING_ROLES
-from tickr.auth.store import Ceremony, Store
+from tickr.auth.passkey import LIVE_ROLE
+from tickr.auth.store import BOT_ROLES, Ceremony, Store
 
 ENROLLMENT_FORMAT = "tickr-auth-enrollment-v1"  # protocol constant of an enrollment answer
 CLAIM_BYTES = 16  # random bytes of a claim id (hex in the answer and the store)
@@ -69,7 +69,7 @@ def _render(work: Ceremony, now: datetime) -> dict[str, Any]:
     for account_id, role, active, version, changed, oldest in work.account_states():
         accounts[account_id] = {
             "version": version,
-            "eligible": active and role in SIGNING_ROLES,
+            "eligible": active and role in BOT_ROLES,
             "live": active and role == LIVE_ROLE,
             "changed_revision": changed,
             "oldest_undelivered_seconds": None if oldest is None else max(

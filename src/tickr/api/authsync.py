@@ -104,7 +104,7 @@ class SnapshotError(ValueError):
 @dataclass(frozen=True)
 class AccountState:
     version: int  # the highest security version seen; only rises
-    eligible: bool  # may sign in (active, a signing role), as of `as_of`
+    eligible: bool  # may sign in (active, set up, owner or admin), as of `as_of`
     live: bool  # may confirm Live (the owner role), as of `as_of`
     as_of: int  # the revision eligibility and role were last set from
     version_at: int  # the revision `version` was learned at (an older snapshot may be lower)
