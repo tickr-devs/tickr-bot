@@ -120,12 +120,14 @@ def _typed(where: str, value: Any, target: Any) -> Any:
 
 
 def _check(cfg: FeedConfig) -> None:
+    # loopback, or every address of the container's own network; one address of a host's network
+    # would open the feed past the proxy and its list of servers
     try:
-        loopback = ipaddress.ip_address(cfg.server.listen_host).is_loopback
+        address = ipaddress.ip_address(cfg.server.listen_host)
     except ValueError:
-        loopback = False
-    if not loopback:
-        raise ConfigError("[server] listen_host: not a loopback address")
+        address = None
+    if address is None or not (address.is_loopback or address.is_unspecified):
+        raise ConfigError("[server] listen_host: neither loopback nor 0.0.0.0")
     for where, host in (("[server] public_host", cfg.server.public_host),
                         ("[massive] api_host", cfg.massive.api_host),
                         ("[massive] stream_host", cfg.massive.stream_host)):
