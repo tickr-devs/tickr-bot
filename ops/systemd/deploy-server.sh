@@ -36,7 +36,12 @@
 # uid:gid (service-user-mismatch: the units, as the service user, must take requests from the
 # control folder the image's user owns); (1b) refuse unless ETC_DIR/compose.yaml is
 # byte for byte the copy the release image carries at /app/ops/docker/compose.yaml
-# (compose-mismatch: the host copy must come from COMMIT); (2) render the units, ports.env and
+# (compose-mismatch: the host copy must come from COMMIT); (1c) refuse
+# unless /srv/tickr/etc/aws.env, written by every server's user-data, is there and readable
+# (server-unknown, also when its TICKR_SERVER_SUFFIX is no name: without it this server cannot be
+# told from the first); on a further user's server (that suffix is not empty) refuse unless ETC_DIR/bot.toml is byte for byte what
+# `tickr.serverconfig <name>` in the release image prints (config-mismatch: with the first server's
+# file this bot would take the first server's sign-ins); (2) render the units, ports.env and
 # limits.env with `render-systemd --image --compose` in a throwaway container of the image (no
 # network; bot.toml and compose.yaml mounted read-only, compose.yaml at its own host path; only
 # a scratch folder, owned by the image's user, is writable) and refuse unless the rendered
@@ -71,7 +76,8 @@
 # (default systemctl), TICKR_DOCKER (default docker), TICKR_ENV_FILE_HOST (default
 # /run/tickr/env), TICKR_SERVICE_USER (default tickr: the units' User=), TICKR_MOUNTPOINT (default mountpoint),
 # TICKR_DEPLOY_HOLD (default /run/tickr-deploying, the path the timed units check),
-# TICKR_REGISTRY_FILE (default /srv/tickr/etc/registry.env). This script never reads the env file,
+# TICKR_REGISTRY_FILE (default /srv/tickr/etc/registry.env), TICKR_AWS_FILE (default
+# /srv/tickr/etc/aws.env). This script never reads the env file,
 # prints the environment or traces the shell (docs/deploy-server.md).
 set -eu
 
@@ -191,6 +197,32 @@ if ! "$docker" run --rm --pull never --cap-drop ALL --security-opt no-new-privil
   exit 1
 fi
 rm -f "$image_compose"
+
+# A further user's server runs the release's bot.toml with its own values (config/servers). The
+# first server has no suffix, and its aws.env may be older than the variable. The file itself is on
+# every server: without it this one cannot be told from the first.
+aws_file=${TICKR_AWS_FILE:-/srv/tickr/etc/aws.env}
+suffix=""
+if [ ! -f "$aws_file" ] || ! suffix=$(sed -n 's/^TICKR_SERVER_SUFFIX=//p' "$aws_file"); then
+  echo "refused: server-unknown: $aws_file is missing or unreadable (the server's bootstrap writes it); nothing was changed" >&2
+  exit 1
+fi
+if [ -n "$suffix" ]; then
+  if [ "$(printf '%s\n' "$suffix" | wc -l)" -ne 1 ] \
+      || ! printf '%s\n' "$suffix" | grep -Eqx -- '-[a-z][a-z0-9-]*'; then
+    echo "refused: server-unknown: TICKR_SERVER_SUFFIX in $aws_file is not a dash and a server name; nothing was changed" >&2
+    exit 1
+  fi
+  own_config="$(mktemp)"
+  if ! "$docker" run --rm --pull never --cap-drop ALL --security-opt no-new-privileges \
+      --network none --entrypoint python "$image" -m tickr.serverconfig "${suffix#-}" \
+      > "$own_config" || ! cmp -s "$own_config" "$config"; then
+    rm -f "$own_config"
+    echo "refused: config-mismatch: $config is not what tickr.serverconfig ${suffix#-} prints in the release image of $commit (docs/deploy-server.md, A further user's server); nothing was changed" >&2
+    exit 1
+  fi
+  rm -f "$own_config"
+fi
 
 # render-systemd in the release image: the templates come from the image (/app/ops/systemd),
 # bot.toml and compose.yaml from ETC_DIR (read-only), the output goes to a scratch folder that
