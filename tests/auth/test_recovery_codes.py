@@ -133,7 +133,7 @@ def test_the_codes_key_is_its_own_and_codes_carry_128_bits(cfg):
     raw = config.tomllib.loads(config.Path(config.__file__).parents[3].joinpath(
         "config", "auth.toml").read_text("utf-8"))
     for key, value, match in (("codes_key_variable", raw["secrets"]["data_key_variable"],
-                               "its own"), ("code_bytes", 15, "at least")):
+                               "same variable as"), ("code_bytes", 15, "at least")):
         changed = {**raw, "recovery": {**raw["recovery"], key: value}}
         with pytest.raises(config.ConfigError, match=match):
             config.parse(changed, cfg.root)

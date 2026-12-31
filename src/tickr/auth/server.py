@@ -34,11 +34,11 @@ from typing import Any
 from tickr.api import authlimit
 from tickr.auth import (
     accountsetup,
-    emailcode,
     flows,
     grant,
     invite,
     keygrant,
+    mail,
     passkey,
     recovery,
     recoverycodes,
@@ -71,7 +71,7 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           NO_BOT: HTTPStatus.FORBIDDEN}
 # Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
 # with the owner's address) can never block another (the owner's passkey).
-FACTORS = ("passkey", "password", "totp", "email")
+FACTORS = ("passkey", "password", "totp")
 # Refusals that count as a failed credential check against the address and account budgets.
 FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED,
                            invite.INVITE_REFUSED, accountsetup.SETUP_REFUSED})
@@ -89,7 +89,7 @@ class Service:
     slots: threading.BoundedSemaphore
     factors: flows.Factors | None = None
     revoker: Revoker | None = None  # delivers revoke events; woken after a change made here
-    email: emailcode.EmailCodes | None = None  # emailed first step; None while [email] is off
+    mails: mail.Mails | None = None  # the outbox of link mails; None while [email] is off
     codes: recoverycodes.RecoveryCodes | None = None  # None while [recovery] is off
     pruned_at: float = 0.0
     prune_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -241,7 +241,6 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def _routes(self) -> dict[str, tuple[bool, Callable[[dict[str, Any], str], Answer]]]:
             """The dispatch table: config.ROUTES, each with its switch and handler."""
             passwords_on = cfg.password.enabled and cfg.totp.enabled
-            email_on = cfg.email.enabled and cfg.totp.enabled and service.email is not None
             recovery_on = cfg.recovery.enabled and cfg.passkey.enabled \
                 and service.factors is not None
             invite_on = cfg.invite.enabled and service.factors is not None
@@ -264,8 +263,6 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                                   self._broker_grant),
                 "/places/proof": (cfg.passkey.enabled and cfg.places.enabled,
                                   self._places_proof),
-                "/email/request": (email_on, self._email_request),
-                "/email/sign-in": (email_on, self._email_sign_in),
                 "/recovery/register/start": (recovery_on, self._recovery_start),
                 "/recovery/register/finish": (recovery_on, self._recovery_finish),
                 "/recovery/codes": (codes_on, self._recovery_codes),
@@ -285,8 +282,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             as not available instead of offering a route that answers 404."""
             self._shape(body, set())
             served = self._routes()
-            named = (("passkey", "/passkey/sign-in"), ("password", "/password/sign-in"),
-                     ("email_code", "/email/sign-in"))
+            named = (("passkey", "/passkey/sign-in"), ("password", "/password/sign-in"))
             return Answer(HTTPStatus.OK, {"methods": [name for name, route in named
                                                       if served[route][0]]})
 
@@ -352,7 +348,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                                                                client=client,
                                                                binding=binding))
             except Refusal as refusal:
-                raise Answer(STATUS[refusal.code], {"error": refusal.code}) from None
+                raise Answer(STATUS[refusal.code], {"error": refusal.code},
+                             refusal.retry_after) from None
 
         def _passkey_sign_in(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"credential"})
@@ -376,25 +373,6 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             return self._guarded(address, lambda: self._grant(
                 service.factors.totp_sign_in(body["pending"], body["code"],
                                              account_allowed=self._budget("totp"))), "totp")
-
-        def _email_request(self, body: dict[str, Any], address: str) -> Answer:
-            """The same answer for every address; a code is mailed only when it can be used."""
-            self._shape(body, {"email", "client"})
-            try:
-                ceremony = service.email.request(body["email"], body["client"], address)
-            except Refusal as refusal:
-                raise Answer(STATUS[refusal.code], {"error": refusal.code}) from None
-            return Answer(HTTPStatus.OK, {"ceremony": ceremony,
-                                          "expires_in": cfg.email.code_seconds})
-
-        def _email_sign_in(self, body: dict[str, Any], address: str) -> Answer:
-            self._shape(body, {"ceremony", "code"})
-
-            def run() -> Answer:
-                token = service.email.sign_in(body["ceremony"], body["code"])
-                return Answer(HTTPStatus.OK, {"pending": token, "second_step": "totp",
-                                              "expires_in": cfg.pending.seconds})
-            return self._guarded(address, run, "email")
 
         def _recovery_start(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"secret"})
@@ -665,7 +643,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 if failed and refusal.account_id is not None:
                     self._account_failed(factor, refusal.account_id)
                 raise Answer(STATUS.get(refusal.code, HTTPStatus.BAD_REQUEST),
-                             {"error": refusal.code}) from None
+                             {"error": refusal.code}, refusal.retry_after) from None
             except HashBusy:
                 failed = False
                 raise Answer(HTTPStatus.SERVICE_UNAVAILABLE, {"error": passkey.BUSY}) from None

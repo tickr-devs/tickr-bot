@@ -206,6 +206,7 @@ def _back_to_version_12(store):
     db.executescript(ACCOUNTS_12 + "DROP TABLE accounts; ALTER TABLE old RENAME TO accounts;")
     for sql in triggers:
         db.execute(sql.replace(", setup_required", ""))
+    db.execute("DROP TABLE mails")
     db.execute("PRAGMA user_version = 12")
     db.close()
 

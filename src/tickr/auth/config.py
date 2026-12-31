@@ -17,8 +17,7 @@ from urllib.parse import urlsplit
 ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in",
           "/password/set", "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start",
           "/passkey/register/finish", "/live/proof", "/broker/grant", "/places/proof",
-          "/email/request",
-          "/email/sign-in", "/recovery/register/start", "/recovery/register/finish",
+          "/recovery/register/start", "/recovery/register/finish",
           "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
           "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
           "/invite/again", "/member/remove", "/methods")
@@ -176,10 +175,8 @@ class RevokeConfig:
 @dataclass(frozen=True)
 class EmailConfig:
     enabled: bool
-    code_digits: int
-    code_seconds: int
-    max_wrong_codes: int
     request_window_seconds: int
+    resend_seconds: int
     requests_per_account: int
     requests_per_recipient: int
     requests_per_address: int
@@ -187,8 +184,6 @@ class EmailConfig:
     max_queued_mail: int
     claim_seconds: int
     max_sends: int
-    verifier_key_variable: str
-    outbox_key_variable: str
     sender: str
     ses_region: str
     ses_connect_timeout_seconds: int
@@ -297,8 +292,6 @@ class AuthConfig:
 
 MIN_CHALLENGE_BYTES = 16  # WebAuthn L3 section 13.4.3: at least 16 random bytes
 MAX_CHALLENGE_BYTES = 255  # a pending registration stores the challenge length in one byte
-MIN_CODE_DIGITS = 6  # NIST SP 800-63B-4 section 3.1.3: an out-of-band secret of at least 6 digits
-MAX_CODE_DIGITS = 9  # a code fits the decimal length a person types
 MIN_HANDLE_BYTES = 16  # a WebAuthn user handle: random, at least 16 bytes (L3 section 14.6.1)
 MAX_HANDLE_BYTES = 64  # and at most 64 bytes (L3 section 5.4.3, user.id)
 MIN_CODE_BYTES = 16  # a recovery code carries at least 128 random bits
@@ -469,14 +462,9 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError("[revoke] enabled: sign-in needs revoke delivery on")
     if cfg.revoke.retry_seconds > cfg.revoke.max_retry_seconds:
         raise ConfigError("[revoke] retry_seconds: above max_retry_seconds")
-    if not MIN_CODE_DIGITS <= cfg.email.code_digits <= MAX_CODE_DIGITS:
-        raise ConfigError(f"[email] code_digits: {MIN_CODE_DIGITS} to {MAX_CODE_DIGITS}")
-    if cfg.email.code_seconds > cfg.email.request_window_seconds:
-        raise ConfigError("[email] code_seconds: at most request_window_seconds")
-    if cfg.email.verifier_key_variable == cfg.email.outbox_key_variable or \
-            cfg.secrets.data_key_variable in (cfg.email.verifier_key_variable,
-                                              cfg.email.outbox_key_variable):
-        raise ConfigError("[email] verifier_key_variable: three distinct key variables")
+    if cfg.email.resend_seconds > cfg.email.request_window_seconds:
+        # The wait is read from the request log, which is kept for one window.
+        raise ConfigError("[email] resend_seconds: at most request_window_seconds")
     if cfg.email.ses_connect_timeout_seconds + cfg.email.ses_read_timeout_seconds \
             >= cfg.email.claim_seconds:
         # One attempt must end inside its claim, or a second sender could take the same mail.
@@ -487,7 +475,7 @@ def _check(cfg: AuthConfig) -> None:
     if not REGION.fullmatch(cfg.email.ses_region):
         raise ConfigError("[email] ses_region: an AWS region name")
     if cfg.email.enabled:
-        # The sender (sesmail) is built and tested offline, but turning real sign-in mail on is
+        # The sender (sesmail) is built and tested offline, but turning real mail on is
         # its own reviewed change with working credentials and transport, so configuration
         # alone cannot do it.
         raise ConfigError("[email] enabled: not activated yet (activation is its own change)")
@@ -495,14 +483,8 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError(f"[recovery] handle_bytes: {MIN_HANDLE_BYTES} to {MAX_HANDLE_BYTES}")
     if cfg.recovery.code_bytes < MIN_CODE_BYTES:
         raise ConfigError(f"[recovery] code_bytes: at least {MIN_CODE_BYTES}")
-    if cfg.recovery.codes_key_variable in (cfg.secrets.data_key_variable,
-                                           cfg.email.verifier_key_variable,
-                                           cfg.email.outbox_key_variable):
-        raise ConfigError("[recovery] codes_key_variable: its own key variable")
     seen: dict[str, str] = {}
     for key, name in (("[secrets] data_key_variable", cfg.secrets.data_key_variable),
-                      ("[email] verifier_key_variable", cfg.email.verifier_key_variable),
-                      ("[email] outbox_key_variable", cfg.email.outbox_key_variable),
                       ("[recovery] codes_key_variable", cfg.recovery.codes_key_variable),
                       ("[grant] key_variable", cfg.grant.key_variable),
                       ("[revoke] token_variable", cfg.revoke.token_variable),

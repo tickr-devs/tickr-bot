@@ -196,6 +196,16 @@ def _post(port: int, path: str, body: object, host: str = "api.tickr.bot"):
     return response.status, json.loads(response.read()), response.getheader("Retry-After")
 
 
+@pytest.mark.parametrize(("path", "body", "call"), [
+    ("/passkey/challenge", {"client": "tickr-ios"}, "challenge"),
+    ("/passkey/sign-in", {"credential": {}}, "sign_in")])
+def test_a_refusal_that_knows_how_long_to_wait_says_so(service, monkeypatch, path, body, call):
+    def refuse(*_, **__):
+        raise Refusal(passkey.LIMITED, "budget spent", retry_after=7)
+    monkeypatch.setattr(passkey, call, refuse)
+    assert _post(service[0], path, body) == (429, {"error": passkey.LIMITED}, "7")
+
+
 def test_the_grant_passes_the_bot_check(service, cfg):
     port, device, signer = service
     status, body, _ = _post(port, "/passkey/challenge", {"client": "tickr-ios"})
