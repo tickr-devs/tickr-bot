@@ -123,17 +123,22 @@ def test_the_site_profile_stays_apart(tmp_path, change, match):
         config.parse(raw, tmp_path)
 
 
-def test_the_bot_accepts_a_site_grant_at_no_route(cfg, rsa_key):
+@pytest.mark.parametrize("kind", ["site grant", "member receipt"])
+def test_the_bot_accepts_a_token_for_the_site_at_no_route(cfg, rsa_key, kind):
     """POST /session and POST /web/session run signin.check with the app and web rules; the Live
     and places checks and the credentials worker's broker-grant check have their own. None takes
-    a site grant, even with its own audience."""
+    a site grant or a member receipt, even with its own audience."""
     from tickr.api import brokergrant, signin
     on = replace(cfg, grant=replace(cfg.grant, web_enabled=True))
     signer = grant.signer(rsa_key, on.grant)
     key = signin.load_key(grant.public_pem(signer).decode())
     live, app, web = _bot_rules(on)
     now = datetime.now(UTC)
-    token, _ = signer.site_grant(on.site, OWNER, "owner@example.com", "tickr-web", now, 3)
+    if kind == "site grant":
+        token, _ = signer.site_grant(on.site, OWNER, "owner@example.com", "tickr-web", now, 3)
+    else:
+        token = signer.member_receipt(on.site, "remove", OWNER, "owner@example.com",
+                                      "owner@example.com", None, now)
     for rules in (app, web, replace(web, audience=on.site.grant_audience)):
         with pytest.raises(signin.SignInRefused):
             signin.check(token, key, rules, now)
