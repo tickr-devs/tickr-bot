@@ -236,7 +236,7 @@ def test_the_shipped_config_keeps_mail_off_and_refuses_turning_it_on(cfg):
         "config", "auth.toml").read_text("utf-8"))
     for key, value, cause in (
             ("enabled", True, "not activated yet"),
-            ("outbox_key_variable", raw["secrets"]["data_key_variable"], "same variable as"),
+            ("ses_secret_variable", raw["secrets"]["data_key_variable"], "same variable as"),
             ("resend_seconds", raw["email"]["request_window_seconds"] + 1, "resend_seconds")):
         with pytest.raises(config.ConfigError, match=cause):
             config.parse({**raw, "email": {**raw["email"], key: value}}, cfg.root)
