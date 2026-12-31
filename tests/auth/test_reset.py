@@ -50,7 +50,7 @@ def _sent(mails, now):
 
 def _link(mails, now):
     (_, message), = _sent(mails, now)
-    return message.text.split("/reset/")[1].split()[0]
+    return message.text.split("/account/reset#")[1].split()[0]
 
 
 def _refused(run):

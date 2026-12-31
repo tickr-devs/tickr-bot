@@ -54,12 +54,12 @@ class _Text:
 @dataclass(frozen=True)
 class _Kind:
     symbol: str  # static/web/mail/<symbol>-<theme>.png on the site
-    path: str  # the button's page on the site; $token is the link's token
+    path: str  # the button's page on the site; $token is in the fragment, which no server or log sees
     texts: dict[str, _Text]
 
 
 KINDS = {
-    PASSWORD_RESET: _Kind("lock", "/account/reset/$token", {
+    PASSWORD_RESET: _Kind("lock", "/account/reset#$token", {
         ENGLISH: _Text(
             "Reset your tickr.bot password",
             "Open the link, enter the code from your authenticator app, and choose a new "
