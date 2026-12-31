@@ -246,6 +246,29 @@ sign-in. `401` (token), `403` (not loopback, or a Host other than this listener'
 unreadable), `503 cleanup_pending` (above), `404` for any other
 route or method.
 
+`POST /internal/recovery {"account", "recovery"}` on the same port, with the same token and
+refusals, tells whether a self-service recovery of the account is open at tickr-auth
+(`api/accountrecovery.py`): `recovery` is null or exactly `{"opens_at", "browser", "system",
+"cancel"}`, when its wait ends, the browser and system it was started from (null when not known) and
+the token that cancels it there. The state is kept in `[api] account_recovery_file`, `204`; a
+repeat changes nothing, and a new recovery raises the `account-recovery` alert, whose text never
+holds the token. The state decides no access.
+
+`GET /signin/recovery` (on the live socket, as every read) answers `signin-recovery-v1` for the caller's own
+account: `pending`, and while it is true `opens_at` and `started_from` `{browser, system}`. A
+signed-in app cancels the recovery in three steps: `POST /signin/recovery/challenge {}` answers
+`command-challenge-v1` (one open per sign-in, `[api] step_up_challenge_seconds`); `POST
+/signin/recovery/cancel {"challenge", "signature"}`, signed with the sign-in's step-up key over
+`tickr-recovery-cancel\n<challenge>`, answers `signin-recovery-cancel-v1` `{cancel}`; and the app
+posts that token to tickr-auth's `recovery/cancel` itself, since this API never calls tickr-auth.
+`pending` turns false once tickr-auth's next notice arrives. Both posts are plain HTTP with
+the bearer token on the remote port, never on the live socket. `409 conflict` when no recovery is open
+(asked before the challenge, so no Face ID is asked in vain) or for a caller that is not a bound
+sign-in, `409 step_up_expired` / `step_up_invalid` and `403 biometric_required` as for `POST
+/devices/places`, `503` for an unreadable file. The listener refuses a notice with `503` too while the file is
+unreadable (a notice names one account, the file holds every account's), but still alerts a new
+recovery, once. To repair it, remove the file and restart tickr-auth, which says every open recovery again.
+
 The device list (`api/devicelist.py`, off while `[api] devices_enabled` is false, then `404`).
 Every sign-in records what the device says about itself, display only: at `POST /session` and
 `POST /session/refresh` the app's `Tickr-Device-Model` (`^[A-Za-z]+[0-9]+,[0-9]+$`),

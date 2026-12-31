@@ -51,6 +51,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import tickr.version as running_code
 from tickr.api import (
+    accountrecovery,
     attest,
     authlimit,
     authpoll,
@@ -227,6 +228,13 @@ PLACES_BINDING_BYTES = 32
 # .../tour-seen sets the tour's once. A caller without a tickr.bot account gets 409.
 ONBOARDING_ROUTE = "/account/onboarding"
 TOUR_SEEN_ROUTE = "/account/onboarding/tour-seen"
+# GET: whether a recovery of the caller's account is open (signin-recovery-v1,
+# api/accountrecovery.py). POST on the remote port, for an app's sign-in with a step-up key:
+# .../challenge {} a one-use challenge, then .../cancel {"challenge", "signature"} the token that
+# cancels it at tickr-auth (signin-recovery-cancel-v1).
+RECOVERY_ROUTE = "/signin/recovery"
+RECOVERY_CHALLENGE_ROUTE = "/signin/recovery/challenge"
+RECOVERY_CANCEL_ROUTE = "/signin/recovery/cancel"
 # On the remote port only: POST with a signed-in device's refresh token buys a new token pair.
 REFRESH_ROUTE = "/session/refresh"
 # POST on the remote port: a one-use live-on challenge for a signed-in device with a step-up key.
@@ -340,6 +348,7 @@ class ApiSettings:
     journal_rows: int  # GET /journal: latest journal rows served
     devices_enabled: bool  # [api] devices_enabled: GET and DELETE /devices answer
     onboarding_path: Path  # each account's first-run tour mark (api/onboarding.py)
+    recovery_path: Path  # each account's open recovery (api/accountrecovery.py)
     sign_out_limit: int  # DELETE /devices calls per sign-in per window (api/devicelist.py)
     sign_out_window_seconds: int
     # [api] device_addresses_enabled: sign-ins keep their addresses and POST /devices/places
@@ -597,6 +606,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         journal_rows=api.journal_rows,
         devices_enabled=api.devices_enabled,
         onboarding_path=data / api.onboarding_file,
+        recovery_path=data / api.account_recovery_file,
         sign_out_limit=api.device_sign_out_limit,
         sign_out_window_seconds=api.device_sign_out_window_seconds,
         device_addresses=api.device_addresses_enabled,
@@ -732,6 +742,11 @@ class ApiServer(ThreadingHTTPServer):
             else stepup.ChallengeBook(lifetime_seconds=step_up.challenge_seconds,
                                       challenge_bytes=step_up.challenge_bytes,
                                       max_open=step_up.max_open)
+        # Open challenges for cancelling an account's recovery, apart from the other two books.
+        self.recovery_challenges = shared.recovery_challenges if shared is not None \
+            else stepup.ChallengeBook(lifetime_seconds=step_up.challenge_seconds,
+                                      challenge_bytes=step_up.challenge_bytes,
+                                      max_open=step_up.max_open)
         # The IP-to-city file the places are named from (api/places.py), opened once.
         self.places = shared.places if shared is not None else places.PlaceBook(
             settings.places_file)
@@ -756,6 +771,11 @@ class ApiServer(ThreadingHTTPServer):
         self.revoke_alerted: dict[str, str] = {}
         # One onboarding write at a time across both listeners (api/onboarding.py).
         self.onboarding_lock = shared.onboarding_lock if shared is not None else threading.Lock()
+        # One reader or writer of the open recoveries at a time (api/accountrecovery.py).
+        self.recovery_lock = shared.recovery_lock if shared is not None else threading.Lock()
+        # Each account's recovery already alerted, for a notice that is refused and sent again
+        # (api/revoke.py, tell_recovery, under the lock above).
+        self.recovery_alerted: dict[str, accountrecovery.Recovery] = {}
         # DELETE /devices calls per calling sign-in (api/devicelist.py), shared by both listeners.
         self.sign_outs = shared.sign_outs if shared is not None else devicelist.SignOutBudget(
             settings.sign_out_limit, settings.sign_out_window_seconds)
@@ -828,10 +848,11 @@ class ApiServer(ThreadingHTTPServer):
         super().__init__((settings.host, port), Handler, bind_and_activate=listen)
 
     def void_challenges(self, name: str) -> None:
-        """Void every open challenge of `name`, live-on's and device-places': no challenge
-        outlives its device's sign-in."""
+        """Void every open challenge of `name`, of every purpose: no challenge outlives its
+        device's sign-in."""
         self.challenges.void(name)
         self.place_challenges.void(name)
+        self.recovery_challenges.void(name)
 
     def auth_blocked(self, kind: str, key: str) -> None:
         """One log line and the `remote-auth-blocked` alert when `key` used up its `kind`
@@ -1466,7 +1487,7 @@ GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/d
               "/watching", "/performance", "/chart", CHART_LIVE, "/jobs", "/system", "/journal",
               "/config", "/readiness",
               "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
-              LIVE_ACTIVITY, LAB_REPLAY, DEVICES_ROUTE, ONBOARDING_ROUTE,
+              LIVE_ACTIVITY, LAB_REPLAY, DEVICES_ROUTE, ONBOARDING_ROUTE, RECOVERY_ROUTE,
               "/settings/schema", "/settings/values", "/settings/history", "/alerts")
 MAX_NICENESS = 19  # POSIX nice: 19 is the lowest priority (protocol constant)
 MAX_PORT = 65535  # TCP ports are 16-bit (protocol constant)
@@ -2082,6 +2103,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._devices()
             elif path == ONBOARDING_ROUTE:
                 self._onboarding(None)
+            elif path == RECOVERY_ROUTE:
+                self._recovery()
+            elif path in (RECOVERY_CHALLENGE_ROUTE, RECOVERY_CANCEL_ROUTE):
+                self._error("method_not_allowed", "use POST", {"Allow": "POST"})
             elif path == TOUR_SEEN_ROUTE:
                 self._error("method_not_allowed", "use POST", {"Allow": "POST"})
             elif path == "/journal":
@@ -2182,6 +2207,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == CHALLENGE_ROUTE and self.server.remote:
                 self._challenge()
+                return
+            if path in (RECOVERY_CHALLENGE_ROUTE, RECOVERY_CANCEL_ROUTE) and self.server.remote \
+                    and not self._live_inner:
+                self._recovery_cancel(path)
                 return
             if path in (PLACES_CHALLENGE_ROUTE, PLACES_ROUTE) and self.server.remote:
                 # An app over HTTP; the site's page only on its live socket, which lets the
@@ -3423,6 +3452,77 @@ class Handler(BaseHTTPRequestHandler):
                 _write_private(path, onboarding.render(changed))
                 marks = changed
         self._json(200, onboarding.document(marks, account))
+
+    def _recovery(self) -> None:
+        """GET /signin/recovery: 200 signin-recovery-v1 of the caller's account; 409 for a caller
+        without a tickr.bot account."""
+        try:
+            _query(urlsplit(self.path).query, frozenset())
+        except BadQuery as exc:
+            self._error("bad_request", safe_cause(exc))
+            return
+        found = self._my_account("has an account recovery")
+        if found is None:
+            return
+        opened = self._open_recoveries()
+        if opened is not None:
+            self._json(200, accountrecovery.document(opened.get(found[1])))
+
+    def _open_recoveries(self) -> dict[str, accountrecovery.Recovery] | None:
+        """Every account's open recovery, or None once 503 was answered."""
+        try:
+            with self.server.recovery_lock:
+                return accountrecovery.load(self.server.settings.recovery_path)
+        except (OSError, accountrecovery.RecoveryFileError) as exc:
+            kind = type(exc).__name__
+            sys.stderr.write(f"api: the account recoveries are unreadable ({kind})\n")
+            self._error("unavailable", f"account_recovery_unreadable:{kind}")
+            return None
+
+    def _recovery_cancel(self, path: str) -> None:
+        """POST /signin/recovery/challenge {}: 200 command-challenge-v1, a one-use challenge for
+        this app sign-in, replacing any it had open. POST /signin/recovery/cancel {"challenge",
+        "signature"}, the challenge signed with the sign-in's step-up key over
+        `stepup.recovery_cancel_text`: 200 signin-recovery-cancel-v1. The challenge is spent
+        whatever the outcome. 409 when no recovery of the account is open (asked first, so the
+        app asks for no Face ID in vain), 409 step_up_expired / step_up_invalid, 403
+        biometric_required without a usable step-up key (a browser's session never has one)."""
+        body = self._read_json_body()
+        if body is None:
+            return
+        fields = frozenset() if path == RECOVERY_CHALLENGE_ROUTE \
+            else frozenset({"challenge", "signature"})
+        if set(body) != fields or not all(isinstance(v, str) for v in body.values()):
+            self._error("bad_request", "body must be exactly {}" if not fields else
+                        "body must be exactly challenge, signature, texts")
+            return
+        now = self.server.clock()
+        with self.server.pair_lock, _pairing_lock(self.server.settings):
+            found = self._my_account("has an account recovery")
+            if found is None:
+                return
+            session = self._step_up_session()
+            if session is None:
+                return
+            opened = self._open_recoveries()
+            if opened is None:
+                return
+            mine = opened.get(found[1])
+            if mine is None:
+                self._error("conflict", "no recovery of this account is open")
+                return
+            if path == RECOVERY_CHALLENGE_ROUTE:
+                issued = self.server.recovery_challenges.issue(self.device_name, now)
+                self._json(200, contract.CommandChallengeV1(issued.text, issued.expires_at))
+                return
+            try:
+                self.server.recovery_challenges.redeem(body["challenge"], self.device_name, now)
+                stepup.verify(stepup.parse_key(session.step_up_key or ""), body["signature"],
+                              stepup.recovery_cancel_text(body["challenge"]))
+            except stepup.StepUpRefused as refused:
+                self._error("conflict", stepup.CAUSE_TEXT[refused.cause])
+                return
+        self._json(200, contract.SigninRecoveryCancelV1(mine.cancel))
 
     def _devices_off(self) -> bool:
         """True once answered 404 because `[api] devices_enabled` is false (checked first, so
