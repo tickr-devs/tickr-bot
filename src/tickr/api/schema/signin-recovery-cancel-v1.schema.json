@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tickr:signin-recovery-cancel-v1",
+  "title": "SigninRecoveryCancelV1",
+  "type": "object",
+  "properties": {
+    "cancel": {
+      "type": "string"
+    },
+    "api_version": {
+      "type": "integer",
+      "const": 1
+    }
+  },
+  "required": [
+    "cancel",
+    "api_version"
+  ],
+  "additionalProperties": false
+}
