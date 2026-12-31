@@ -29,7 +29,7 @@ password and TOTP are off.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{purpose}` (a proof for one change) | `200 {challenge, rp_id, timeout_ms, user_verification}` |
-| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup `200 {setup, missing, email, expires_in}` |
+| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup, while `[invite] enabled`, `200 {setup, missing, email, expires_in}` |
 | `/auth/v1/password/sign-in` | `{email, password, client}` | `200 {pending, second_step: "totp", expires_in}` |
 | `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
 | `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
@@ -233,9 +233,9 @@ key or a places showing. A member's email is the invited one; the store refuses 
 
 An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
 TOTP nothing is signed for it (no grant for an app or the site, no Live or places proof, no broker
-grant). A right sign-in from an app answers 403 `setup_required`; a right passkey sign-in from
-the site answers a setup token and what is missing (`password`, `totp`, in the order to ask)
-instead of a grant, so a person who stopped half way goes on. The write that adds the last of
+grant). A right sign-in answers 403 `setup_required`. While `[invite] enabled`, a right passkey
+sign-in from the site answers a setup token and what is missing instead (`password`, `totp`, in
+the order to ask), so a person who stopped half way goes on. The write that adds the last of
 the three ends the setup in its own transaction. The mark is written when the account is made,
 never derived from the factors: an
 account made by `add-account`, or before schema 13, is not held although it may lack a password
@@ -290,7 +290,10 @@ transaction, end the account's open ceremonies (pending sign-ins, enrolments, re
 queue one outbox event (event id, account, version, cause). A ceremony records the version it
 started at and is refused if the version moved before it finishes; a passkey proof is checked
 again against the version when its change is written, so a proof never carries past another
-change. Every grant carries the version in claim `sv`, and the bot refuses a session below the
+change. While an account is in setup, `setup/password` and any confirmed TOTP enrolment leave the
+version as it is, since there is no session to end; `password/set` and the rest raise it, which
+ends a setup token too. The end of the setup ends the account's open ceremonies without a new
+version. Every grant carries the version in claim `sv`, and the bot refuses a session below the
 account's floor (docs/api.md, "Revocation floors"). An account the trading API does not list (a
 member) gets the new version but no event.
 
