@@ -45,7 +45,7 @@ class _Kind:
 
 
 KINDS = {
-    PASSWORD_RESET: _Kind("lock", "/reset/$token", {
+    PASSWORD_RESET: _Kind("lock", "/account/reset/$token", {
         ENGLISH: _Text(
             "Reset your tickr.bot password",
             "Open the link, enter the code from your authenticator app, and choose a new "
