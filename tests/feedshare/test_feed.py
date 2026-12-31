@@ -380,6 +380,8 @@ def test_every_key_has_a_comment_and_the_feed_ships_off():
 
 @pytest.mark.parametrize(("section", "key", "value", "says"), [
     ("server", "listen_host", "192.0.2.1", "loopback"),
+    ("server", "listen_host", "::", "loopback"),
+    ("server", "listen_host", "localhost", "loopback"),
     ("server", "listen_port", True, "whole number"),
     ("server", "public_host", "api.massive.com", "itself"),
     ("server", "public_host", "feed.example:8443", "public_host.*without a port"),
@@ -392,6 +394,12 @@ def test_a_wrong_setting_is_refused_by_name(section, key, value, says):
     raw[section][key] = value
     with pytest.raises(config.ConfigError, match=says):
         config.parse(raw)
+
+
+def test_it_may_bind_loopback_without_a_container():
+    raw = tomllib.loads(CONFIG.read_text("utf-8"))
+    raw["server"]["listen_host"] = "127.0.0.1"
+    assert config.parse(raw).server.listen_host == "127.0.0.1"
 
 
 def test_the_container_is_reachable_from_its_host_only(cfg):
