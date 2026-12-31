@@ -263,14 +263,15 @@ class AuthConfig:
     root: Path  # the repo root: relative paths in [store] are under it
 
     def for_account(self, account_id: str) -> tuple[AuthConfig, str] | None:
-        """These settings with every audience a bot checks at the account's own bot, and that
-        bot's origin; None when the account has no bot. The audiences in the file are those of
-        the bot at [grant] audience; another bot's differ only in the origin they begin with, so
-        nothing signed for one bot is accepted by another."""
+        """The settings `at` the account's own bot, and that bot's origin; None when the account
+        has no bot."""
         origin = next((b.origin for b in self.bots.values() if account_id in b.accounts), None)
-        if origin is None:
-            return None
+        return None if origin is None else (self.at(origin), origin)
 
+    def at(self, origin: str) -> AuthConfig:
+        """These settings with every audience a bot checks at the bot of `origin`. The audiences
+        in the file are those of the bot at [grant] audience; another bot's differ only in the
+        origin they begin with, so nothing signed for one bot is accepted by another."""
         def own(audience: str) -> str:
             return origin + audience.removeprefix(self.grant.audience)
 
@@ -280,7 +281,7 @@ class AuthConfig:
             live=replace(self.live, proof_audience=own(self.live.proof_audience)),
             broker=replace(self.broker, grant_audience=own(self.broker.grant_audience)),
             places=replace(self.places, proof_audience=own(self.places.proof_audience)),
-        ), origin
+        )
 
     @property
     def data_dir(self) -> Path:

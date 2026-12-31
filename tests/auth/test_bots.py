@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 from authenticator import OWNER
 from conftest import CONFIG
-from test_live_proof import _call, _parts
+from test_live_proof import BINDING, _call, _parts
 
-from tickr.api import signin
+from tickr.api import brokergrant, signin
 from tickr.auth import config, grant, server
 from tickr.auth.config import BotConfig
 
@@ -31,25 +31,35 @@ def _with(cfg, **bots):
 
 
 @pytest.fixture
-def sign_in(cfg, setup, rsa_key):
-    store, device = setup
+def serve(setup, rsa_key):
+    store, _ = setup
     started = []
 
-    def run(rules, client):
+    def start(rules):
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(server.Service.build(
             rules, store, grant.signer(rsa_key, rules.grant))))
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         started.append(httpd)
-        port = httpd.server_address[1]
+        return httpd.server_address[1]
+
+    yield start
+    for httpd in started:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@pytest.fixture
+def sign_in(serve, setup):
+    _, device = setup
+
+    def run(rules, client):
+        port = serve(rules)
         origin = {} if client == "tickr-web" else {"origin": None}  # an app sends no Origin
         _, body = _call(port, "/passkey/challenge", {"client": client}, **origin)
         return _call(port, "/passkey/sign-in",
                      {"credential": device.assertion(body["challenge"])}, **origin)
 
-    yield run
-    for httpd in started:
-        httpd.shutdown()
-        httpd.server_close()
+    return run
 
 
 @pytest.mark.parametrize("client", ["tickr-ios", "tickr-web"])
@@ -105,6 +115,73 @@ def test_an_account_without_a_bot_opens_the_site_only(cfg, sign_in):
         assert refused == (403, {"error": "no_bot"})
 
 
+# Each route only the owner may use: its challenge, the tokens it answers, how their `aud` ends.
+OWNER_ROUTES = {
+    "/live/proof": ({"purpose": "live-on", "binding": BINDING}, ("proof",), "/live"),
+    "/places/proof": ({"purpose": "device-places", "binding": BINDING}, ("proof",), "/places"),
+    "/broker/grant": ({"purpose": "broker-key", "request": {
+        "action": "remove", "environment": "sandbox", "generation": 3, "mode": "when_flat"}},
+        ("grant", "read_grant"), "/broker"),
+}
+
+
+def _confirmed(port, device, route):
+    asked = OWNER_ROUTES[route][0]
+    status, body = _call(port, "/passkey/challenge", {**asked, "client": "tickr-web"})
+    assert status == 200, body
+    return _call(port, route, {"credential": device.assertion(body["challenge"])})
+
+
+def _confirming(cfg, **bots):
+    on = _with(cfg, **bots)
+    return replace(on, live=replace(on.live, enabled=True),
+                   places=replace(on.places, enabled=True),
+                   broker=replace(on.broker, enabled=True))
+
+
+@pytest.mark.parametrize("route", OWNER_ROUTES)
+def test_what_the_owner_confirms_is_for_the_owners_bot_only(cfg, setup, serve, rsa_key, route):
+    rules = _confirming(cfg, first=(FIRST, ("77",)), second=(SECOND, (OWNER,)))
+    status, answer = _confirmed(serve(rules), setup[1], route)
+    assert status == 200, answer
+    _, tokens, end = OWNER_ROUTES[route]
+    for token in tokens:
+        assert _parts(answer[token])[1]["aud"] == SECOND + end
+    key = signin.load_key(grant.public_pem(grant.signer(rsa_key, cfg.grant)).decode())
+
+    def check(origin):  # the bot's own check, with this account as its owner
+        if route == "/broker/grant":
+            at_bot = brokergrant.Rules(
+                issuer=cfg.grant.issuer, audience=origin + end, owners=frozenset({OWNER}),
+                environments=frozenset({"sandbox"}), max_lifetime_seconds=300,
+                max_read_lifetime_seconds=3600, clock_skew_seconds=5)
+            return brokergrant.check(answer["grant"], key, at_bot, brokergrant.Action.REMOVE,
+                                     datetime.now(UTC))
+        at_bot = signin.LiveRules(
+            issuer=cfg.grant.issuer, audience=origin + end, clients=frozenset({"tickr-web"}),
+            accounts=frozenset({OWNER}), max_lifetime_seconds=60, clock_skew_seconds=5)
+        took = signin.check_live_proof if route == "/live/proof" else signin.check_places_proof
+        return took(answer["proof"], key, at_bot, datetime.now(UTC))
+
+    assert check(SECOND)
+    with pytest.raises((signin.SignInRefused, brokergrant.BrokerGrantRefused), match="audience"):
+        check(FIRST)
+
+
+def test_an_owner_without_a_bot_confirms_nothing_and_is_not_locked_out(cfg, setup, serve):
+    store, device = setup
+    rules = _confirming(cfg, first=(FIRST, ("77",)))
+    port = serve(rules)
+    tries = [*OWNER_ROUTES] * 4
+    assert len(tries) > max(rules.limits.failures_per_address, rules.limits.failures_per_account)
+    for route in tries:  # were one counted as a failure, the last would answer 429
+        assert _confirmed(port, device, route) == (403, {"error": "no_bot"})
+    events = [row[0] for row in store.read().db.execute(
+        "SELECT event FROM journal WHERE cause = 'no bot'")]
+    assert sorted(events) == sorted(
+        ["live_proof_refused", "places_proof_refused", "broker_grant_refused"] * 4)
+
+
 @pytest.mark.parametrize(("bots", "match"), [
     (None, "bots"), ({}, "bots"),
     ({"First": {"origin": FIRST, "accounts": ["1"]}}, "name"),
@@ -143,3 +220,16 @@ def test_each_bot_lists_the_accounts_that_are_sent_to_it(cfg):
     at_bots = {name: (api["bound_session_origin"], tuple(api["remote_signin_accounts"]))
                for name, api in served.items() if api["remote_signin_accounts"]}
     assert at_bots == {name: (bot.origin, bot.accounts) for name, bot in cfg.bots.items()}
+
+
+@pytest.mark.parametrize("name", ["first", *sorted(p.stem for p in SERVERS.glob("*.toml"))])
+def test_each_bot_checks_the_audiences_signed_for_it(cfg, name):
+    """A further server's file states its audiences; tickr-auth derives them from its origin."""
+    path = CONFIG.parent / "bot.toml" if name == "first" else SERVERS / f"{name}.toml"
+    raw = tomllib.loads(path.read_text("utf-8"))  # serverconfig: a server's file has all of these
+    api = raw["api"]
+    own = cfg.at(api["bound_session_origin"])
+    assert (api["remote_signin_audience"], api["web_signin_audience"],
+            api["web_places_proof_audience"], raw["broker_keys"]["grant_audience"]) == (
+        own.grant.audience, own.grant.web_audience, own.places.proof_audience,
+        own.broker.grant_audience)

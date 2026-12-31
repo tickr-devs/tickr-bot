@@ -92,7 +92,7 @@ def test_a_change_of_a_member_queues_no_event_the_bot_would_refuse(setup, servin
         assert work.advance(MEMBER, "password_set", NOW) == 1
     assert store.read().undelivered() == []
     status, answer = _sign_in(port, device)  # so nothing holds back the next grant
-    assert status == 200 and "site_grant" in answer
+    assert status == 200 and _parts(answer["site_grant"])[1]["sv"] == 1
 
 
 @pytest.mark.parametrize("client", ["tickr-web", "tickr-ios"])

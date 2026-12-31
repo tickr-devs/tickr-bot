@@ -114,8 +114,9 @@ Which bot: each user's bot has a server and an address of its own, and `config/a
 names every bot's origin and its accounts. A sign-in answers the account's bot as `bot` (its origin),
 and everything signed for a bot (the grants, the Live and places proofs, the broker grants) carries an
 audience that begins with that origin, so no other user's bot accepts it, even one that lists the same
-account. An account in no table has no bot: the site gets `bot: null` and only the site grant, an app
-gets `403 {error: "no_bot"}`, which counts against no failure budget.
+account. An account in no table has no bot: while `[site] enabled`, the site gets `bot: null` and only the
+site grant. An app, and the site while `[site]` is off, get `403 {error: "no_bot"}`, as do the Live, places
+and broker routes; it counts against no failure budget.
 
 Site grant (off while `[site] enabled` is false; the answer then carries only the web grant):
 every sign-in that ends in a grant for a `[grant] web_clients` client (passkey, or password and
