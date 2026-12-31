@@ -3,6 +3,7 @@ names, and what an account without a bot gets."""
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import tomllib
 from dataclasses import replace
@@ -20,12 +21,15 @@ from tickr.auth import config, grant, server
 from tickr.auth.config import BotConfig
 
 FIRST, SECOND = "https://api.tickr.bot", "https://second.tickr.bot"
+TOKEN = "the-second-bots-token"
+DIGEST = hashlib.sha256(TOKEN.encode()).hexdigest()
 SERVERS = CONFIG.parent / "servers"
 
 
 def _with(cfg, **bots):
-    return replace(cfg, bots={name: BotConfig(origin, accounts)
-                              for name, (origin, accounts) in bots.items()},
+    return replace(cfg, bots={
+        name: BotConfig(origin, accounts, config.POSTED if origin == FIRST else DIGEST)
+        for name, (origin, accounts) in bots.items()},
                    grant=replace(cfg.grant, web_enabled=True),
                    site=replace(cfg.site, enabled=True))
 
@@ -192,11 +196,21 @@ def test_an_owner_without_a_bot_confirms_nothing_and_is_not_locked_out(cfg, setu
     ({"first": {"origin": FIRST, "accounts": ["1"]},
       "second": {"origin": FIRST, "accounts": ["2"]}}, "one origin"),
     ({"first": {"origin": FIRST, "accounts": ["1"]},
-      "second": {"origin": SECOND, "accounts": ["1"]}}, "listed twice"),
+      "second": {"origin": SECOND, "accounts": ["1"], "events_token_sha256": DIGEST}},
+     "listed twice"),
+    ({"first": {"origin": FIRST, "accounts": ["1"], "events_token_sha256": DIGEST}},
+     "for the bot at"),
+    ({"first": {"origin": FIRST, "accounts": ["1"]},
+      "second": {"origin": SECOND, "accounts": ["2"]}}, "64 lowercase"),
+    ({"first": {"origin": FIRST, "accounts": ["1"]},
+      "second": {"origin": SECOND, "accounts": ["2"], "events_token_sha256": DIGEST},
+      "third": {"origin": "https://third.tickr.bot", "accounts": ["3"],
+                "events_token_sha256": DIGEST}}, "one events_token"),
 ])
 def test_a_wrong_bots_table_is_refused(tmp_path, bots, match):
     raw = tomllib.loads(CONFIG.read_text("utf-8"))
-    raw["bots"] = bots
+    raw["bots"] = bots and {name: {"events_token_sha256": config.POSTED, **table}
+                            for name, table in bots.items()}
     if bots is None:
         del raw["bots"]
     with pytest.raises(config.ConfigError, match=match):

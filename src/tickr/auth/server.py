@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
+import hmac
 import json
 import sys
 import threading
@@ -45,14 +47,15 @@ from tickr.auth import (
     recoverycodes,
     reset,
 )
-from tickr.auth.config import AuthConfig
+from tickr.auth.config import POSTED, AuthConfig
 from tickr.auth.grant import Signer
 from tickr.auth.passkey import LIVE_ROLE
 from tickr.auth.password import HashBusy
-from tickr.auth.revoker import Revoker
+from tickr.auth.revoker import Revoker, as_sent
 from tickr.auth.store import SECONDS_PER_DAY, Account, Ceremony, Refusal, Store
 
 JSON = "application/json"
+BEARER = "Bearer "  # the scheme of the token a bot fetches its events with
 # A grant is refused while a revoke of its account waits to reach the trading API.
 REVOCATION_PENDING = "revocation_pending"
 # A right sign-in of an account that has not set up all its factors yet (store.setup_required).
@@ -284,7 +287,38 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/password/reset/finish": (reset_on, self._reset_finish),
                 "/password/reset/sign-in": (reset_on, self._reset_sign_in),
                 "/methods": (True, self._methods),
+                "/bot/events": (cfg.revoke.enabled, self._bot_events),
             }
+
+        def _bot_events(self, body: dict[str, Any], address: str) -> Answer:
+            """The revoke events of one bot on another server, which proves itself with its token.
+            `delivered`: ids it has applied since it last asked. `newest`: also the newest event of
+            each of its accounts, applied before or not (it asks so when it starts, so a bot
+            restored from an older backup gets its floors back). The answer holds only events of
+            the bot's own accounts, and an acknowledgment counts for those only."""
+            header = self.headers.get("Authorization") or ""
+            digest = hashlib.sha256(header.removeprefix(BEARER).encode("utf-8")).hexdigest()
+            bot = next((b for b in cfg.bots.values() if header.startswith(BEARER)
+                        and b.events_token_sha256 != POSTED
+                        and hmac.compare_digest(b.events_token_sha256, digest)), None)
+            if bot is None:
+                raise Answer(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+            self._shape(body, {"delivered", "newest"})
+            delivered, newest = body["delivered"], body["newest"]
+            if not isinstance(newest, bool) or not isinstance(delivered, list) \
+                    or not all(isinstance(event_id, str) for event_id in delivered):
+                raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
+            store = service.store.read()
+            mine = [e for e in store.undelivered() if e.account in bot.accounts]
+            if applied := [e for e in mine if e.event_id in delivered]:
+                with service.store.ceremony() as work:
+                    for event in applied:
+                        work.delivered(event.event_id, datetime.now(UTC))
+            due = [e for e in mine if e not in applied][:cfg.revoke.events_per_answer]
+            if newest:
+                due += [e for e in store.newest_events()
+                        if e.account in bot.accounts and e not in due]
+            return Answer(HTTPStatus.OK, {"events": [as_sent(e) for e in due]})
 
         def _methods(self, body: dict[str, Any], address: str) -> Answer:
             """The sign-in methods this service serves now, by name, so an app shows the others
@@ -619,8 +653,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                         or not well_formed:
                     work.journal(now, f"{event}_refused", account.id, "not the owner's site")
                     raise Refusal(passkey.REFUSED, "not the owner's site", account.id)
-                _may_sign(work, account, event, now)
                 own = cfg.for_account(account.id)
+                _may_sign(work, account, event, now, own is not None)
                 if own is None:
                     work.journal(now, f"{event}_refused", account.id, "no bot")
                     raise Refusal(NO_BOT, "no bot")
@@ -650,8 +684,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     if held is not None and held.setup_required:
                         return Answer(HTTPStatus.OK, accountsetup.begin(
                             service.factors, work, held, now))
-                _may_sign(work, account, "grant", now)
                 own = cfg.for_account(account.id)
+                _may_sign(work, account, "grant", now, own is not None)
                 to_site = cfg.site.enabled and client in cfg.grant.web_clients
                 if own is None and not to_site:
                     work.journal(now, "grant_refused", account.id, "no bot")
@@ -732,17 +766,19 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def _may_sign(work: Ceremony, account: Account, event: str, now: datetime) -> None:
+def _may_sign(work: Ceremony, account: Account, event: str, now: datetime,
+              has_bot: bool) -> None:
     """Refuses to sign anything (a grant or a proof, named by `event`) for an account
     that changed since it proved itself (its version must still be the one it proved
-    at), that is still in setup, or whose revoke waits for the trading API."""
+    at), that is still in setup, or whose revoke waits for its bot (`has_bot`: without one
+    there is no sign-in to end, so nothing to wait for)."""
     held = flows.current(work, account.id, account.security_version)
     code, cause = None, ""
     if held is None:
         code, cause = passkey.REFUSED, "account changed"
     elif held.setup_required:
         code, cause = SETUP_REQUIRED, "setup not finished"
-    elif work.revoke_pending(account.id):
+    elif has_bot and work.revoke_pending(account.id):
         code, cause = REVOCATION_PENDING, "revocation pending"
     if code is not None:
         work.journal(now, f"{event}_refused", account.id, cause)

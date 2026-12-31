@@ -306,6 +306,7 @@ class ApiSettings:
     revocation_path: Path  # each account's revocation floor (api/revocation.py)
     revoke_port: int  # tickr-auth's loopback port for POST /internal/revoke; 0 = off
     revoke_token_hash_path: Path  # SHA-256 of tickr-auth's revoke bearer token
+    revoke_pull: RevokePull | None  # where its events are fetched instead; None = they are not
     # Reconciliation with tickr-auth (api/authsync.py): its checkpoint file, freshness, where
     # snapshots come from (api/authsocket.py) and how often (api/authpoll.py); None while
     # [api] auth_sync_enabled is false.
@@ -519,6 +520,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
                           "two different folders")
     if api.revoke_port and api.revoke_port in (api.port, api.remote_port, api.demo_port):
         raise ConfigError("[api] revoke_port must be 0 or a port of its own")
+    revoke_pull = _revoke_pull(cfg)
     signin_rules, signin_key = _signin(cfg)
     web = _web(cfg, signin_rules)
     return ApiSettings(
@@ -553,6 +555,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         revocation_path=data / api.remote_revocation_file,
         revoke_port=api.revoke_port,
         revoke_token_hash_path=data / api.revoke_token_hash_file,
+        revoke_pull=revoke_pull,
         auth_sync=_auth_sync(cfg),
         web=web,
         session_lifetimes=_session_lifetimes(cfg),
@@ -4292,6 +4295,39 @@ def _auth_sync(cfg: Config) -> authpoll.SyncSettings | None:
         authsocket.Source(enroll_path, api.auth_sync_uid, api.auth_sync_timeout_seconds,
                           api.auth_sync_max_snapshot_bytes),
         api.auth_sync_deployment, api.auth_sync_recipient)
+
+
+@dataclass(frozen=True)
+class RevokePull:
+    """`[api] revoke_pull_*`: how this bot fetches its revoke events (api/revokepull.py)."""
+    url: str
+    token_path: Path
+    seconds: int
+    timeout_seconds: int
+    max_bytes: int
+    alert_seconds: int
+
+
+def _revoke_pull(cfg: Config) -> RevokePull | None:
+    """How revoke events are fetched, or None while `[api] revoke_pull_url` is empty."""
+    api = cfg.api
+    if not api.revoke_pull_url:
+        return None
+    if api.revoke_port:
+        raise ConfigError("[api] revoke_pull_url and revoke_port: revoke events come one way only")
+    url = urlsplit(api.revoke_pull_url)
+    if url.scheme != "https" or not url.hostname or not url.path or url.query or url.fragment \
+            or url.username is not None:
+        raise ConfigError("[api] revoke_pull_url must be https://<host>/<path>")
+    if min(api.revoke_pull_seconds, api.revoke_pull_timeout_seconds, api.revoke_pull_max_bytes,
+           api.revoke_pull_alert_seconds) <= 0:
+        raise ConfigError("[api] revoke_pull_* numbers must be positive")
+    return RevokePull(url=api.revoke_pull_url,
+                      token_path=cfg.root / cfg.run.data_dir / api.revoke_pull_token_file,
+                      seconds=api.revoke_pull_seconds,
+                      timeout_seconds=api.revoke_pull_timeout_seconds,
+                      max_bytes=api.revoke_pull_max_bytes,
+                      alert_seconds=api.revoke_pull_alert_seconds)
 
 
 def _web(cfg: Config, app: signin.Rules | None) -> websession.WebRules | None:

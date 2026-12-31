@@ -260,6 +260,10 @@ NETWORK_IMPORTERS = {
                       "from config, answered only for one uid (SO_PEERCRED); never a network host",
     "broker/keysocket.py": "the credentials worker's end of such a socket: one request and one "
                            "answer per connection from the API's account; never a network host",
+    "api/revokepull.py": "the revoke events of a bot on another server than tickr-auth: one "
+                         "HTTPS POST every few seconds to [api] revoke_pull_url, which config "
+                         "checks is https; no redirect, capped read, token from a private file in "
+                         "data_dir",
     "api/authsocket.py": "the API's snapshot fetch and one enrollment request: connects only "
                          "to the Unix sockets [api] auth_sync_socket and "
                          "auth_sync_enroll_socket and checks their owner's uid; never a "

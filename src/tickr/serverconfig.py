@@ -30,7 +30,7 @@ FOLDER = Path("config") / "servers"
 OWN = frozenset({
     "api.remote_signin_accounts", "api.remote_signin_audience", "api.bound_session_origin",
     "api.web_session_enabled", "api.web_signin_audience", "api.web_places_proof_audience",
-    "api.revoke_port", "broker_keys.grant_audience",
+    "api.revoke_port", "api.revoke_pull_url", "broker_keys.grant_audience",
     "massive.api_host", "massive.stream_host",
 })
 # A further server must say these itself: with the first server's value it would take the sign-ins
@@ -86,6 +86,9 @@ def text_for(name: str, root: Path = CODE_ROOT) -> str:
     first = flatten(tomllib.loads(base))
     if same := sorted(k for k in REQUIRED if k not in own or own[k] == first[k]):
         raise ConfigError(f"{own_file.name}: {', '.join(same)} must be this server's own")
+    if not own.get("api.revoke_pull_url"):  # the same on every further server, and never empty
+        raise ConfigError(f"{own_file.name}: api.revoke_pull_url must be set: tickr-auth does not "
+                          "post this server's revoke events")
     try:
         text = overrides.overlaid(base, {key: json.dumps(value) for key, value in own.items()})
     except overrides.OverridesRefused as exc:

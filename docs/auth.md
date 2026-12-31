@@ -40,6 +40,7 @@ password and TOTP are off.
 | `/auth/v1/live/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[live] enabled`) |
 | `/auth/v1/places/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[places] enabled`) |
 | `/auth/v1/broker/grant` | `{credential}` | `200 {grant, expires_in, read_grant, read_expires_in}` (site only, `[broker] enabled`; a `read` gets the last two) |
+| `/auth/v1/bot/events` | `{delivered, newest}`, bearer token of one bot | `200 {events}` (a bot on another server, below) |
 | `/auth/v1/recovery/register/start` | `{secret}` | `200 {registration, options}` (`[recovery] enabled`) |
 | `/auth/v1/recovery/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 | `/auth/v1/recovery/codes` | `{proof}` (purpose `recovery-codes`) | `200 {codes}` (shown once) |
@@ -239,11 +240,9 @@ locked past its timeout) answers 503 `busy`; only its type name reaches stderr.
 
 An account has a role. `owner` and `admin` are accounts of the trading API on this server; a
 `member` is an invited person who signs in here and to the site and has no access to that trading
-API: the snapshot says `eligible: false`, and no revoke event of a member is queued (the bot would
-refuse it, and an undelivered event holds back every grant of its account). An invite puts nobody
-in `[bots]`, so a member has no bot and gets no grant for one until the config names the account;
-from then on it gets the grants of its own bot like any other account, still without revoke
-events. Only the owner confirms Live, a broker
+API: the snapshot says `eligible: false`. An invite puts nobody in `[bots]`, so a member has no bot
+and gets no grant for one until the config names the account; from then on it gets the grants and
+the revoke events of its own bot like any other account. Only the owner confirms Live, a broker
 key or a places showing. A member's email is the invited one; the store refuses to change it.
 
 An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
@@ -318,8 +317,8 @@ change. While an account is in setup, `setup/password` and any confirmed TOTP en
 version as it is, since there is no session to end; `password/set` and the rest raise it, which
 ends a setup token too. The end of the setup ends the account's open ceremonies without a new
 version. Every grant carries the version in claim `sv`, and the bot refuses a session below the
-account's floor (docs/api.md, "Revocation floors"). A member, whether `[bots]`
-names it or not, gets the new version but no event.
+account's floor (docs/api.md, "Revocation floors"). The event of an account with no bot
+is marked delivered unsent and holds back nothing.
 
 The sender (`[revoke]`, `src/tickr/auth/revoker.py`) posts each undelivered event to the trading
 API's loopback `POST /internal/revoke` with the bearer token in `[revoke] token_variable`, and
@@ -337,6 +336,21 @@ cause (a wrong token, an account the trading API does not list, a refused body) 
 account without grants. stderr says so once per event and outcome, and again when the event is
 finally delivered; no error ends the sender's thread. The service needs SQLite 3.35 or later. Passkey or password sign-in
 cannot be on without `[revoke] enabled`, and the url must be http to a loopback address.
+
+Only the bot on this server is posted to. A bot on another server (`[bots.<name>]
+events_token_sha256` not "none") fetches its own events (`src/tickr/api/revokepull.py`): every `[api]
+revoke_pull_seconds` its API posts to `/auth/v1/bot/events` with its bearer token,
+`{"delivered": [<event ids it applied>], "newest": <true until its first good round>}`, and gets
+`{"events": [<bodies as posted>]}`: the waiting events of its own accounts, at most `[revoke]
+events_per_answer`, and with `newest` also each account's newest one. An event counts as delivered
+once its id comes back, so the account gets no grant before that, as with a posted one. Neither
+server opens a port for this, and tickr-auth still connects nowhere but the loopback route. A token
+opens only that route and only its bot's accounts. It is made on the bot's server by `python -m
+tickr.api events-token`, which prints the digest for this config and never the token; a new one
+replaces the old at once. Without a good round for `[api] revoke_pull_alert_seconds` the bot alerts
+once, and once when events arrive again. A bot with no sign-in
+account fetches nothing. An event of an account in no `[bots]` table is marked
+delivered unsent: there is no sign-in to end.
 
 ## Store and secrets
 

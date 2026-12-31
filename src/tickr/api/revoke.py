@@ -64,6 +64,10 @@ FIELDS = frozenset({"event_id", "account", "security_version", "cause", "generat
 SYNC_FIELDS = frozenset({"generation", "revision"})  # optional while auth sync is off
 EVENT_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")  # tickr-auth's outbox row id
 CAUSE = re.compile(r"^[a-z_]{1,32}$")  # e.g. password_set, passkey_removed, account_disabled
+# Why an event is not acknowledged (`take`); the listener answers it as `error`.
+UNKNOWN_ACCOUNT = "unknown_account"
+UNAVAILABLE = "unavailable"
+CLEANUP_PENDING = "cleanup_pending"
 MIN_VERSION = 1  # a revoke always raises the floor above a fresh account's 0
 MIN_REVISION = 1  # queuing the event itself is a step of the store revision
 
@@ -120,28 +124,11 @@ class RevokeHandler(BaseHTTPRequestHandler):
         if not parse_event(body, sync=settings.auth_sync is not None):
             self._error(400, "bad_request")
             return
-        if settings.signin_rules is None or body["account"] not in settings.signin_rules.accounts:
-            self._error(409, "unknown_account")
+        cause = take(self.server.api, body)
+        if cause is not None:
+            self._error(409 if cause == UNKNOWN_ACCOUNT else 503, cause)
             return
-        try:
-            ended = apply(self.server.api, body["account"], body["security_version"])
-        except (OSError, devices.DeviceFileError, revocation.FloorFileError) as exc:
-            sys.stderr.write(f"api revoke: event {body['event_id']} not applied "
-                             f"({type(exc).__name__})\n")
-            self._error(503, "unavailable")
-            return
-        except CleanupPending:
-            # The floor is in force; only the acknowledgement waits, so tickr-auth sends the
-            # same event again and the repeat finishes the sweep.
-            sys.stderr.write(f"api revoke: event {body['event_id']} applied, push tokens not "
-                             "yet swept; answering 503 until a repeat sweeps them\n")
-            self._error(503, "cleanup_pending")
-            return
-        sys.stderr.write(f"api revoke: event {body['event_id']} ({body['cause']}) applied for "
-                         f"account {body['account']!r} at version {body['security_version']}: "
-                         f"{len(ended)} sign-in(s) ended\n")
-        if self._reconcile(body):
-            self._done()
+        self._done()
 
     def _done(self) -> None:
         self.send_response(204)
@@ -168,26 +155,6 @@ class RevokeHandler(BaseHTTPRequestHandler):
             sys.stderr.write(f"api revoke: a recovery of account {account!r} is "
                              f"{'open' if recovery is not None else 'over'}\n")
         self._done()
-
-    def _reconcile(self, body: dict[str, Any]) -> bool:
-        """Hand the event to the authority checkpoint (api/authsync.py) after the floor: the
-        account's version rises there and it is held until a complete snapshot at or past the
-        event's revision. False (503 answered, so tickr-auth sends it again) only when the
-        checkpoint could not be written; any other cause is logged and the event acknowledged,
-        since repeating it cannot change that cause."""
-        reconciler = self.server.api.reconciler
-        if reconciler is None:
-            return True
-        cause = reconciler.event(body["generation"], body["account"],
-                                 body["security_version"], body["revision"], None)
-        if cause is None:
-            return True
-        sys.stderr.write(f"api revoke: event {body['event_id']} not kept for reconciliation "
-                         f"({cause})\n")
-        if cause == authsync.UNREADABLE:
-            self._error(503, "unavailable")
-            return False
-        return True
 
     def _token_matches(self) -> bool:
         header = self.headers.get("Authorization") or ""
@@ -228,6 +195,47 @@ class RevokeHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+
+def take(api: ApiServer, event: dict[str, Any]) -> str | None:
+    """Apply one event `parse_event` read; None once it may be acknowledged, else why not (it is
+    then sent, or fetched, again)."""
+    rules = api.settings.signin_rules
+    if rules is None or event["account"] not in rules.accounts:
+        return UNKNOWN_ACCOUNT
+    try:
+        ended = apply(api, event["account"], event["security_version"])
+    except (OSError, devices.DeviceFileError, revocation.FloorFileError) as exc:
+        sys.stderr.write(f"api revoke: event {event['event_id']} not applied "
+                         f"({type(exc).__name__})\n")
+        return UNAVAILABLE
+    except CleanupPending:
+        # The floor is in force; only the acknowledgement waits, so the same event comes again
+        # and the repeat finishes the sweep.
+        sys.stderr.write(f"api revoke: event {event['event_id']} applied, push tokens not "
+                         "yet swept; not acknowledged until a repeat sweeps them\n")
+        return CLEANUP_PENDING
+    sys.stderr.write(f"api revoke: event {event['event_id']} ({event['cause']}) applied for "
+                     f"account {event['account']!r} at version {event['security_version']}: "
+                     f"{len(ended)} sign-in(s) ended\n")
+    return None if _reconciled(api, event) else UNAVAILABLE
+
+
+def _reconciled(api: ApiServer, event: dict[str, Any]) -> bool:
+    """Hand the event to the authority checkpoint (api/authsync.py) after the floor: the
+    account's version rises there and it is held until a complete snapshot at or past the
+    event's revision. False (the event comes again) only when the checkpoint could not be
+    written; any other cause is logged and the event acknowledged, since repeating it cannot
+    change that cause."""
+    if api.reconciler is None:
+        return True
+    cause = api.reconciler.event(event["generation"], event["account"],
+                                 event["security_version"], event["revision"], None)
+    if cause is None:
+        return True
+    sys.stderr.write(f"api revoke: event {event['event_id']} not kept for reconciliation "
+                     f"({cause})\n")
+    return cause != authsync.UNREADABLE
 
 
 def parse_event(body: Any, sync: bool) -> bool:

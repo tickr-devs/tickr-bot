@@ -124,7 +124,8 @@ def test_the_site_reaches_only_its_listed_routes_and_purposes(serve, cfg):
 def test_the_shipped_list_lets_the_site_run_every_ceremony(serve, cfg):
     roomy = len(config.CHALLENGE_PURPOSES)  # one waiting challenge each from this address
     port = serve(replace(cfg, passkey=replace(cfg.passkey, max_waiting_per_address=roomy)))
-    for route in config.ROUTES:
+    assert _preflight(port, "/bot/events") == 404  # for another user's bot, never for a page
+    for route in set(config.ROUTES) - {"/bot/events"}:
         assert _preflight(port, route) == 204, route
     for named in config.CHALLENGE_PURPOSES:
         body = {"client": "tickr-web"} if named == "sign-in" else {"purpose": named}
