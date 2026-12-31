@@ -32,6 +32,9 @@ ALGORITHM = "ecdsa-p256-sha256"  # the one step-up algorithm (protocol name)
 POINT_BYTES = 65  # X9.63 uncompressed P-256 point: 0x04 then X and Y (protocol constant)
 UNCOMPRESSED = 0x04  # first byte of an uncompressed point (protocol constant)
 PURPOSE = "tickr-live-on"  # first line of the signed text: a signature for nothing else
+# First line of the text an app signs to see its devices' addresses and places once (POST
+# /devices/places): a live-on signature never shows them, and one of these never turns live on.
+PLACES_PURPOSE = "tickr-device-places"
 
 
 class StepUpCause(StrEnum):
@@ -94,6 +97,14 @@ def signed_text(challenge: str, environment: str, generation: int, account_diges
             raise StepUpRefused(StepUpCause.INVALID)
     return "\n".join((PURPOSE, challenge, environment, str(generation), account_digest,
                       device)).encode("utf-8")
+
+
+def places_text(challenge: str) -> bytes:
+    """The bytes the app signs to see its account's device places once: the purpose, then the
+    one-use challenge issued to this device (`ChallengeBook.redeem` checks whose it is)."""
+    if not challenge or "\n" in challenge:
+        raise StepUpRefused(StepUpCause.INVALID)
+    return "\n".join((PLACES_PURPOSE, challenge)).encode("utf-8")
 
 
 def verify(key: bytes, signature: str, text: bytes) -> None:

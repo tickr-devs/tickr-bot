@@ -66,6 +66,7 @@ from tickr.api import (
     live,
     livetrading,
     onboarding,
+    places,
     revocation,
     sessions,
     settled,
@@ -215,6 +216,11 @@ SESSION_ROUTE = "/session"
 # GET: the account's signed-in devices (devices-v1, api/devicelist.py); DELETE ?id=<row id>
 # signs one out, DELETE ?others=1 every one but the caller. Off unless [api] devices_enabled.
 DEVICES_ROUTE = "/devices"
+# POST on the remote port, for an app's sign-in with a step-up key: .../challenge {} a one-use
+# challenge, then {"challenge", "signature"} the account's sign-ins' addresses and places once
+# (devices-places-v1). Off unless [api] devices_enabled and device_addresses_enabled.
+PLACES_CHALLENGE_ROUTE = "/devices/places/challenge"
+PLACES_ROUTE = "/devices/places"
 # GET: the caller's account's onboarding marks (onboarding-v1, api/onboarding.py); POST
 # .../tour-seen sets the tour's once. A caller without a tickr.bot account gets 409.
 ONBOARDING_ROUTE = "/account/onboarding"
@@ -334,6 +340,11 @@ class ApiSettings:
     onboarding_path: Path  # each account's first-run tour mark (api/onboarding.py)
     sign_out_limit: int  # DELETE /devices calls per sign-in per window (api/devicelist.py)
     sign_out_window_seconds: int
+    # [api] device_addresses_enabled: sign-ins keep their addresses and POST /devices/places
+    # answers; the IP-to-city file places are named from (None: no place), and its attribution.
+    device_addresses: bool
+    places_file: Path | None
+    places_attribution: str
     advisor_dir: Path  # [advisor] proposals_dir: one folder per AI advisor run, GET /advisor
     advisor_runs: int  # GET /advisor: newest runs served
     closeness_places: int  # decimal places of GET /watching closeness
@@ -586,6 +597,9 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         onboarding_path=data / api.onboarding_file,
         sign_out_limit=api.device_sign_out_limit,
         sign_out_window_seconds=api.device_sign_out_window_seconds,
+        device_addresses=api.device_addresses_enabled,
+        places_file=cfg.root / api.device_places_file if api.device_places_file else None,
+        places_attribution=api.device_places_attribution,
         advisor_dir=data / cfg.advisor.proposals_dir,
         advisor_runs=api.advisor_runs,
         closeness_places=api.watching_closeness_decimal_places,
@@ -710,6 +724,15 @@ class ApiServer(ThreadingHTTPServer):
         self.challenges = shared.challenges if shared is not None else stepup.ChallengeBook(
             lifetime_seconds=step_up.challenge_seconds, challenge_bytes=step_up.challenge_bytes,
             max_open=step_up.max_open)
+        # Open device-places challenges (api/stepup.py), apart from live-on's so neither replaces
+        # the other's; one book for both listeners, in memory.
+        self.place_challenges = shared.place_challenges if shared is not None \
+            else stepup.ChallengeBook(lifetime_seconds=step_up.challenge_seconds,
+                                      challenge_bytes=step_up.challenge_bytes,
+                                      max_open=step_up.max_open)
+        # The IP-to-city file the places are named from (api/places.py), opened once.
+        self.places = shared.places if shared is not None else places.PlaceBook(
+            settings.places_file)
         # DPoP nonces and the proofs taken (in memory: a restart voids every nonce).
         self.proofs = dpop.ProofBook(origin=settings.bound_sessions.origin,
                                      nonce_seconds=settings.bound_sessions.nonce_seconds)
@@ -1586,8 +1609,19 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get("Host")
         origin = self.headers.get("Origin")
         web = self.server.settings.web if self.server.remote else None
+        # The caller's whole address, kept with its sign-in while [api] device_addresses_enabled
+        # (api/devices.py About); None otherwise, or when the proxy names none.
+        self._address: str | None = None
         if self.server.remote:
             settings = self.server.settings
+            if settings.device_addresses:
+                try:
+                    self._address = authlimit.client_address(
+                        self.client_address[0],
+                        self.headers.get_all(authlimit.FORWARDED_FOR) or [],
+                        settings.auth_trusted_proxy)
+                except (authlimit.BadForwardedFor, ValueError):
+                    self._address = None
             try:
                 self._client = authlimit.client_key(
                     self.client_address[0], self.headers.get_all(authlimit.FORWARDED_FOR) or [],
@@ -1900,7 +1934,10 @@ class Handler(BaseHTTPRequestHandler):
             return paired, None
         device = devices.match(paired, header[len(BEARER):])
         if device is not None:
-            marked = devices.used(paired, device.name, self.server.clock())
+            now = self.server.clock()
+            marked = devices.used(paired, device.name, now, self._address)
+            # Any device's use also drops the addresses of sign-ins that ended meanwhile.
+            marked = devices.without_ended_addresses(marked or paired, now) or marked
             try:
                 if marked is not None:
                     _write_private(settings.devices_path, devices.render(marked))
@@ -2134,6 +2171,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == CHALLENGE_ROUTE and self.server.remote:
                 self._challenge()
+                return
+            if path in (PLACES_CHALLENGE_ROUTE, PLACES_ROUTE) and self.server.remote \
+                    and not self._live_inner:
+                self._device_places(path)
                 return
             if path not in COMMAND_ROUTES:
                 if path in GET_ROUTES or path.startswith(DAY_PREFIX):
@@ -2751,10 +2792,12 @@ class Handler(BaseHTTPRequestHandler):
         else:
             device, issued = websession.new_device(now, web, settings.token_bytes)
             name = device.name
-        about = (devicelist.web_about(self.headers.get("User-Agent"), now) if web is not None
+        about = (devicelist.web_about(self.headers.get("User-Agent"), now, self._address)
+                 if web is not None
                  else devicelist.app_about(self.headers.get(devicelist.MODEL_HEADER),
                                            self.headers.get(devicelist.OS_HEADER),
-                                           self.headers.get(APP_HEADER), APP_HEADER_VALUE, now))
+                                           self.headers.get(APP_HEADER), APP_HEADER_VALUE, now,
+                                           self._address))
         if device.session is not None:  # a sign-in always has one; the key belongs to it
             device = replace(device, session=replace(
                 device.session, step_up_key=None if key is None else key.key,
@@ -3382,6 +3425,53 @@ class Handler(BaseHTTPRequestHandler):
         found = self._my_devices()
         if found is not None:
             self._json(200, devicelist.document(found[0], found[1], self.device_name))
+
+    def _device_places(self, path: str) -> None:
+        """POST /devices/places/challenge {}: 200 command-challenge-v1, a one-use challenge for
+        this app sign-in, replacing any it had open. POST /devices/places {"challenge",
+        "signature"}, the challenge signed with the sign-in's step-up key over
+        `stepup.places_text` (Face ID or Touch ID): 200 devices-places-v1, the account's sign-ins'
+        addresses and their places, for one showing. The challenge is spent whatever the outcome.
+        404 while off; 403 biometric_required without a usable step-up key (a browser's session
+        never has one); 409 step_up_expired / step_up_invalid. Neither the addresses nor the
+        answer is logged or kept; the answer carries Cache-Control: no-store as every answer."""
+        settings = self.server.settings
+        if not (settings.devices_enabled and settings.device_addresses):
+            self._error("not_found", f"{PLACES_ROUTE} is off: [api] devices_enabled and "
+                        "device_addresses_enabled must both be true")
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        fields = frozenset() if path == PLACES_CHALLENGE_ROUTE \
+            else frozenset({"challenge", "signature"})
+        if set(body) != fields or not all(isinstance(v, str) for v in body.values()):
+            self._error("bad_request", "body must be exactly {}" if not fields else
+                        "body must be exactly challenge, signature, texts")
+            return
+        now = self.server.clock()
+        with self.server.pair_lock, _pairing_lock(settings):
+            # A bound sign-in of a tickr.bot account first, then its step-up key.
+            found = self._my_devices()
+            if found is None:
+                return
+            mine = found[1]
+            session = self._step_up_session()
+            if session is None:
+                return
+            if path == PLACES_CHALLENGE_ROUTE:
+                issued = self.server.place_challenges.issue(self.device_name, now)
+                self._json(200, contract.CommandChallengeV1(issued.text, issued.expires_at))
+                return
+            try:
+                self.server.place_challenges.redeem(body["challenge"], self.device_name, now)
+                stepup.verify(stepup.parse_key(session.step_up_key or ""), body["signature"],
+                              stepup.places_text(body["challenge"]))
+            except stepup.StepUpRefused as refused:
+                self._error("conflict", stepup.CAUSE_TEXT[refused.cause])
+                return
+        self._json(200, devicelist.places_document(mine, self.server.places,
+                                                   settings.places_attribution))
 
     def _sign_out_devices(self) -> None:
         """DELETE /devices?id=<row id>: sign that device of the caller's account out; DELETE

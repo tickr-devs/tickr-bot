@@ -333,6 +333,9 @@ class ApiConfig:
     onboarding_file: str
     device_sign_out_limit: int
     device_sign_out_window_seconds: int
+    device_addresses_enabled: bool
+    device_places_file: str
+    device_places_attribution: str
     remote_access_token_seconds: int
     remote_refresh_token_seconds: int
     remote_session_max_seconds: int

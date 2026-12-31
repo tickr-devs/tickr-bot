@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import re
 from dataclasses import dataclass, replace
@@ -48,6 +49,9 @@ REFRESH_KEY = "refresh_key"  # optional session field (api/dpop.py)
 # session written before it existed has none and lists as an unknown device.
 ABOUT = "about"
 ABOUT_FIELDS = frozenset({"kind", "model", "os", "app", "signed_in_at"})
+# Optional `about` fields: the address a sign-in came from and the one it was last used from
+# (`About`), kept only while `[api] device_addresses_enabled`.
+ADDRESS_FIELDS = frozenset({"signed_in_from", "last_from"})
 KINDS = frozenset({"app", "web"})  # an app's sign-in (POST /session) or a browser's
 # Optional session fields of a sign-in bound to its account (api/revocation.py); a session
 # written before they existed has none of them and is "unbound".
@@ -105,6 +109,12 @@ class About:
     os: str | None  # "iOS 26.1", "macOS 26.1"; a browser's system without its version
     app: str | None  # the app's Tickr-App header ("ios 1.0 (42)"); None for a browser
     signed_in_at: datetime
+    # The client address the sign-in came from and the one its token was last used from (the
+    # proxy's X-Forwarded-For, api/authlimit.py). Personal data: kept with the sign-in only, so
+    # they go when it ends, shown only after a fresh step-up (POST /devices/places), never
+    # logged. None: not recorded (off, or a sign-in made before).
+    signed_in_from: str | None = None
+    last_from: str | None = None
 
 
 @dataclass(frozen=True)
@@ -146,15 +156,45 @@ def match(devices: tuple[Device, ...], token: str) -> Device | None:
     return found
 
 
-def used(devices: tuple[Device, ...], name: str, now: datetime) -> tuple[Device, ...] | None:
+def used(devices: tuple[Device, ...], name: str, now: datetime,
+         address: str | None = None) -> tuple[Device, ...] | None:
     """The registry with `name` marked used at `now`, kept to the minute so a busy phone does
-    not rewrite the file on every request; None when nothing changes."""
+    not rewrite the file on every request, and, given an `address`, used from it (a signed-in
+    device's `About.last_from`); None when nothing changes."""
     minute = now.astimezone(UTC).replace(second=0, microsecond=0)
     changed = False
     out = []
     for device in devices:
-        if device.name == name and device.last_used_at != minute:
-            device = replace(device, last_used_at=minute)
+        if device.name == name:
+            moved = device
+            if device.last_used_at != minute:
+                moved = replace(moved, last_used_at=minute)
+            session = moved.session
+            if address is not None and session is not None and session.about is not None \
+                    and session.about.last_from != address:
+                moved = replace(moved, session=replace(
+                    session, about=replace(session.about, last_from=address)))
+            changed = changed or moved != device
+            device = moved
+        out.append(device)
+    return tuple(out) if changed else None
+
+
+def without_ended_addresses(devices: tuple[Device, ...],
+                            now: datetime) -> tuple[Device, ...] | None:
+    """The registry with the addresses of every sign-in that can no longer be used dropped: an
+    app's whose refresh token ran out, a browser's past its idle or absolute end. Its row stays
+    (a late refresh is still told the sign-in ended); None when nothing changes."""
+    changed = False
+    out = []
+    for device in devices:
+        s = device.session
+        if s is not None and s.about is not None and (
+                s.about.signed_in_from is not None or s.about.last_from is not None) and (
+                now >= s.refresh_expires_at
+                or (device.name.startswith(WEB_PREFIX) and now >= s.access_expires_at)):
+            device = replace(device, session=replace(s, about=replace(
+                s.about, signed_in_from=None, last_from=None)))
             changed = True
         out.append(device)
     return tuple(out) if changed else None
@@ -205,20 +245,40 @@ def _row(d: Device) -> dict[str, object]:
             session["client"] = s.client
             session["security_version"] = s.security_version
         if s.about is not None:
-            session[ABOUT] = {"kind": s.about.kind, "model": s.about.model, "os": s.about.os,
-                              "app": s.about.app,
-                              "signed_in_at": contract.format_time(s.about.signed_in_at)}
+            about: dict[str, object] = {
+                "kind": s.about.kind, "model": s.about.model, "os": s.about.os,
+                "app": s.about.app, "signed_in_at": contract.format_time(s.about.signed_in_at)}
+            if s.about.signed_in_from is not None:
+                about["signed_in_from"] = s.about.signed_in_from
+            if s.about.last_from is not None:
+                about["last_from"] = s.about.last_from
+            session[ABOUT] = about
         row["session"] = session
     return row
 
 
 def _about(raw: object) -> About:
-    if not isinstance(raw, dict) or set(raw) != ABOUT_FIELDS or raw["kind"] not in KINDS:
+    if not isinstance(raw, dict) or not ABOUT_FIELDS <= set(raw) <= ABOUT_FIELDS | ADDRESS_FIELDS \
+            or raw["kind"] not in KINDS:
         raise ValueError("about fields")
     texts = (raw["model"], raw["os"], raw["app"])
     if not all(t is None or (isinstance(t, str) and t) for t in texts):
         raise ValueError("about text")
-    return About(raw["kind"], *texts, contract.parse_time(raw["signed_in_at"]))
+    addresses = (raw.get("signed_in_from"), raw.get("last_from"))
+    for field in ADDRESS_FIELDS & set(raw):
+        if not isinstance(raw[field], str) or not plain_address(raw[field]):
+            raise ValueError("about address")
+    return About(raw["kind"], *texts, contract.parse_time(raw["signed_in_at"]), *addresses)
+
+
+def plain_address(text: str) -> bool:
+    """Whether `text` is one IP address in its own canonical form (no prefix, no zone)."""
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    zoned = isinstance(address, ipaddress.IPv6Address) and address.scope_id is not None
+    return not zoned and str(address) == text
 
 
 def _session(raw: object) -> Session:

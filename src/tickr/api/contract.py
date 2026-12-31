@@ -953,9 +953,43 @@ class DeviceV1:
 @dataclass(frozen=True)
 class DevicesV1:
     """GET /devices: the caller's account's signed-in devices, the caller's own first, then the
-    most recently active. No address or place."""
+    most recently active. No address or place: those are shown only by POST /devices/places
+    (DevicePlacesV1)."""
 
     devices: tuple[DeviceV1, ...]
+    api_version: int = _const(API_VERSION)
+
+
+@dataclass(frozen=True)
+class DeviceAddressV1:
+    """One address of a sign-in (api/places.py): the IP address, and the city, region (state or
+    province) and country (ISO 3166-1 alpha-2) the bot's local IP-to-city file names for it, each
+    null when it names none."""
+
+    address: str
+    city: str | None
+    region: str | None
+    country: str | None
+
+
+@dataclass(frozen=True)
+class DevicePlaceV1:
+    """Where one row of devices-v1 (same `id`) signed in from and was last used from; null for a
+    sign-in whose address was not kept."""
+
+    id: str
+    signed_in_from: DeviceAddressV1 | None
+    last_from: DeviceAddressV1 | None
+
+
+@dataclass(frozen=True)
+class DevicePlacesV1:
+    """POST /devices/places: the addresses and places of the caller's account's sign-ins, for one
+    showing after a fresh step-up; never cached (Cache-Control: no-store). `attribution` is the
+    text to show beside the places, null when no place can be named."""
+
+    places: tuple[DevicePlaceV1, ...]
+    attribution: str | None
     api_version: int = _const(API_VERSION)
 
 
@@ -4137,6 +4171,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "paired-v1": PairedV1,
     "session-v1": SessionV1,
     "devices-v1": DevicesV1,
+    "devices-places-v1": DevicePlacesV1,
     "onboarding-v1": OnboardingV1,
     "command-challenge-v1": CommandChallengeV1,
     "broker-v1": BrokerV1,
