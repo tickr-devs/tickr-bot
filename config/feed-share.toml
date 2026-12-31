@@ -6,8 +6,9 @@
 [server]
 # Whether `serve` runs; false = it refuses to start, and every bot talks to Massive itself; read by the command at start.
 enabled = false
-# Address the service binds; loopback only (the HTTPS proxy in front publishes it); read by the server at start.
-listen_host = "127.0.0.1"
+# Address the service binds: every one of its container's own network, whose port ops/feedshare/compose.yaml publishes on the
+# host's loopback only, for the HTTPS proxy; 127.0.0.1 to run it without a container; read by the server at start.
+listen_host = "0.0.0.0"
 # TCP port of the service on that address; read by the server at start and by the proxy's config.
 listen_port = 8780
 # The name bots reach it by over HTTPS (their [massive] api_host and stream_host), on port 443, so without a port; put in place
@@ -28,8 +29,9 @@ api_host = "api.massive.com"
 stream_host = "socket.massive.com"
 # Path of the stocks stream on stream_host, and the path bots open here; read by the upstream connection and the server.
 stream_path = "/stocks"
-# NAME of the variable holding the one Massive API key; never sent to a bot; read by the upstream connection and the server.
-api_key_variable = "MASSIVE_API_KEY"
+# NAME of the variable holding the one Massive API key; never sent to a bot; not MASSIVE_API_KEY, the name under which the bots
+# hold their tokens, since both are kept in one secret; read by the upstream connection and the server.
+api_key_variable = "TICKR_FEED_MASSIVE_KEY"
 # REST paths a bot may read, by their beginning: those the bot's code asks for; any other answers 404; read by the server.
 rest_paths = ["/v2/aggs/", "/v2/snapshot/locale/us/markets/stocks/", "/v2/last/nbbo/", "/v2/reference/news",
               "/v3/reference/", "/v3/trades/", "/v3/quotes/", "/benzinga/"]

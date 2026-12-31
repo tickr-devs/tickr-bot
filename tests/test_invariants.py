@@ -253,7 +253,7 @@ NETWORK_IMPORTERS = {
     "feedshare/hub.py": "tickr-feed's one Massive connection: host from [massive] in "
                         "config/feed-share.toml, key by variable name only; socket only to shut a "
                         "stalled bot's connection; a process of its own (checked below)",
-    "feedshare/server.py": "tickr-feed's loopback listener, and its REST reads: only [massive] "
+    "feedshare/server.py": "tickr-feed's listener for the bots, and its REST reads: only [massive] "
                            "api_host on the paths config lists, no redirects",
     "feedshare/__main__.py": "tickr-feed's start: hands websockets' connect to the hub",
     "localsocket.py": "the Unix socket server tickr-auth and the credentials worker share: a path "
