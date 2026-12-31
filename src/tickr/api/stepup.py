@@ -35,6 +35,9 @@ PURPOSE = "tickr-live-on"  # first line of the signed text: a signature for noth
 # First line of the text an app signs to see its devices' addresses and places once (POST
 # /devices/places): a live-on signature never shows them, and one of these never turns live on.
 PLACES_PURPOSE = "tickr-device-places"
+# First line of the text an app signs to cancel its account's recovery
+# (POST /signin/recovery/cancel).
+RECOVERY_CANCEL_PURPOSE = "tickr-recovery-cancel"
 
 
 class StepUpCause(StrEnum):
@@ -100,11 +103,21 @@ def signed_text(challenge: str, environment: str, generation: int, account_diges
 
 
 def places_text(challenge: str) -> bytes:
-    """The bytes the app signs to see its account's device places once: the purpose, then the
-    one-use challenge issued to this device (`ChallengeBook.redeem` checks whose it is)."""
+    """The bytes the app signs to see its account's device places once."""
+    return _purpose_text(PLACES_PURPOSE, challenge)
+
+
+def recovery_cancel_text(challenge: str) -> bytes:
+    """The bytes the app signs to cancel its account's open recovery."""
+    return _purpose_text(RECOVERY_CANCEL_PURPOSE, challenge)
+
+
+def _purpose_text(purpose: str, challenge: str) -> bytes:
+    """The purpose, then the one-use challenge issued to this device (`ChallengeBook.redeem`
+    checks whose it is)."""
     if not challenge or "\n" in challenge:
         raise StepUpRefused(StepUpCause.INVALID)
-    return "\n".join((PLACES_PURPOSE, challenge)).encode("utf-8")
+    return "\n".join((purpose, challenge)).encode("utf-8")
 
 
 def verify(key: bytes, signature: str, text: bytes) -> None:
