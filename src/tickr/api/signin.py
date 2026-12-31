@@ -1,9 +1,9 @@
-"""A device's sign-in at the remote port: the tickr.bot account grant the apps bring to
-POST /session, checked here before the api server gives the device its own bearer token.
+"""A device's sign-in at the remote port: the account grant the apps bring to POST /session,
+checked here before the api server gives the device its own bearer token.
 
-The grant is the 60-second JWT access token tickr.bot's OpenID provider (allauth.idp.oidc)
-signs with RS256 for the audience `[api] remote_signin_audience`. The bot never asks tickr.bot
-anything: it pins the provider's public key (`[api] remote_signin_key_file`, a PEM file that is
+The grant is the 60-second JWT tickr-auth (`tickr.auth.grant`) signs with RS256 for the audience
+`[api] remote_signin_audience`. The bot never asks the issuer anything: it pins the issuer's
+public key (`[api] remote_signin_key_file`, a PEM file that is
 not a secret) and checks every claim itself. The standard library has no RSA, so the signature is
 checked here (RFC 8017 RSASSA-PKCS1-v1_5 with SHA-256): the expected encoding of the digest is
 built and compared whole, never parsed out of the signature, so no lenient parse can accept a
@@ -155,7 +155,7 @@ def signed_claims(token: str, key: PublicKey) -> tuple[dict, dict]:
         raise SignInRefused(f"the grant is not signed with {ALGORITHM}")
     signed = f"{parts[0]}.{parts[1]}".encode("ascii")
     if not _verified(signed, _bytes(parts[2]), key):
-        raise SignInRefused("the grant's signature is not tickr.bot's")
+        raise SignInRefused("the grant's signature is not the issuer's")
     return header, payload
 
 
@@ -167,7 +167,7 @@ def lifetime(payload: dict, max_lifetime_seconds: int, clock_skew_seconds: int,
     if not _whole(issued) or not _whole(expires) or expires <= issued:
         raise SignInRefused("the grant's times are missing")
     if expires - issued > max_lifetime_seconds:
-        raise SignInRefused("the grant lives longer than tickr.bot's tokens do")
+        raise SignInRefused("the grant lives longer than the issuer's grants do")
     try:
         issued_at = datetime.fromtimestamp(issued, UTC)
         expires_at = datetime.fromtimestamp(expires, UTC)
@@ -203,7 +203,7 @@ def check(token: str, key: PublicKey, rules: Rules, now: datetime) -> Grant:
     if not isinstance(client, str) or client not in rules.clients:
         raise SignInRefused("the grant is for another app")
     if not isinstance(account, str) or account not in rules.accounts:
-        raise SignInRefused("this tickr.bot account may not reach the bot")
+        raise SignInRefused("this account may not reach the bot")
     if not isinstance(jti, str) or not jti:
         raise SignInRefused("the grant has no id")
     version = payload.get(VERSION_CLAIM)

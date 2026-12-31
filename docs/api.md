@@ -100,13 +100,14 @@ before `pair` refused one: the code and the link file are deleted); `503` when t
 an error or the log. A missing or empty `remote_hosts_file` (the default) turns remote access off; an unreadable
 one, or a name in it that is not a lowercase DNS name, stops the API at start.
 
-`POST /session` (remote port only): signing a device in with the owner's tickr.bot account instead
-of a pairing link. The app signs in at tickr.bot on its own screens with the site's methods
-(passkey, email and password, email code, then a second factor) and asks tickr.bot for a grant:
-a 60-second RS256 token for `https://api.tickr.bot`, client `tickr-ios` or `tickr-mac`. Body
+`POST /session` (remote port only): signing a device in with the owner's account instead of a
+pairing link. The app signs in at tickr-auth (`docs/auth.md`) on its own screens with the methods
+the server offers (a passkey today) and gets a grant: a 60-second RS256 token for
+`https://api.tickr.bot`, client `tickr-ios` or `tickr-mac`, carrying the account's security
+version (`sv`). Body
 exactly `{"grant": "<grant>", "name": "<device name>"}`, no bearer token.
-The bot checks the grant itself (`api/signin.py`) against the provider key pinned in
-`[api] remote_signin_key_file` and never calls tickr.bot. It checks the signature, `iss`, `aud`,
+The bot checks the grant itself (`api/signin.py`) against tickr-auth's key pinned in
+`[api] remote_signin_key_file` and never calls the issuer. It checks the signature, `iss`, `aud`,
 `token_use` "access", the `scope`, the lifetime, `iat` and `exp` (out of range is a refusal),
 `client_id` among `remote_signin_clients` and `sub` among `remote_signin_accounts`. Each grant is
 redeemed once: its `jti` digest is kept in `remote_signin_used_file` until it expires. `200` with
@@ -187,8 +188,8 @@ kill switch for a lost phone is `python -m tickr.api revoke --name <device>` on 
 
 Revocation floors (`api/revocation.py`, `api/revoke.py`). A sign-in is bound to the grant's
 account (`sub`), app (`client_id`) and the account's security version (claim `sv`, 0 when the
-grant has none; a grant without it is refused once `[api] remote_signin_require_version` is true,
-and a malformed one always). `[api] remote_revocation_file` keeps each account's floor, the lowest
+grant has none; a grant without it is refused while `[api] remote_signin_require_version` is true,
+as shipped, and a malformed one always). `[api] remote_revocation_file` keeps each account's floor, the lowest
 version a signed-in device may hold; it is written before the device that relies on it, and only
 ever rises. A sign-in below its floor gets `401` on every route and on refresh at once, before
 any cleanup, and a grant below the floor is refused at `POST /session`. A bound sign-in whose
@@ -201,7 +202,7 @@ per account (key `web-<account>`): while they sign in through another issuer tha
 (`web_signin_issuer` against `remote_signin_issuer`), the two version counts are not comparable,
 so a revoke or a site sign-in at a higher version ends only the site's sessions and never refuses
 an app's grant that carries no version, nor winds down the Live trading an app turned on. While
-both sign in through one issuer, the versions are one count again: every sign-in checks and
+both sign in through one issuer, as shipped (both tickr-auth), the versions are one count: every sign-in checks and
 raises both floors, and a revoke raises both, ends the unbound sign-ins and winds down Live
 turned on by an older sign-in. While web sessions are off, a revoke is the apps' (their floor,
 the unbound sign-ins, Live) and also raises a site floor already recorded, so a browser session
@@ -278,8 +279,8 @@ Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
 web_session_enabled` is false). The site signs in at tickr-auth with a web client and redeems the
 grant, whose audience is `[api] web_signin_audience` (POST /session refuses it, and this route
 refuses an app's), at `POST /web/session {"grant"}`. The grant is checked against the site's own
-issuer and pinned key (`web_signin_issuer`, `web_signin_key_file`, apart from the apps'
-`remote_signin_*`), and its security version is required when `web_signin_require_version` is
+issuer and pinned key (`web_signin_issuer`, `web_signin_key_file`, set apart from the apps'
+`remote_signin_*` though shipped with the same values, the two kept apart by audience), and its security version is required when `web_signin_require_version` is
 true; the API refuses to start with an empty issuer or an unusable key file while web sessions are
 on. The broker key process checks the site's broker grants against the same issuer. The grant
 is spent once and floors first like POST /session; the route adds a device `web-<8 hex>` bound to the account, client and security version, and
@@ -297,22 +298,21 @@ reading a credential. A web session's secret is refused as a bearer token, an ap
 without spending the address's failure budget (only a cookie that matches nothing counts), and a
 browser session past its idle or absolute end is removed at the next sign-in.
 
-Which tokens expire: only those of a device signed in with tickr.bot. A device paired with `pair`
+Which tokens expire: only those of a device signed in with an account grant. A device paired with `pair`
 and the Simulator's token (`pair-simulator`) do not expire; they stay until revoked.
 
-Turning sign-in on: tickr.bot's grant key (RSA 3072, RS256) is shipped at `remote_signin_key_file`
-(`config/signin/tickr-bot-provider.pem`), the SubjectPublicKeyInfo PEM the site serves at
-`https://tickr.bot/api/app/grant-key.pem` (there is no JWKS); `tests/api/test_signin.py` checks
-that its RFC 7638 thumbprint is the `kid` of tickr.bot's grants. A new key on the site means a new
-file here, its thumbprint in that test, and a restart. Make sure the watchdog runs:
+Turning sign-in on: the apps' grant key is tickr-auth's, the same file as the site's
+(`remote_signin_key_file` = `config/signin/tickr-auth.pem`, see below). tickr.bot's old provider
+key (`config/signin/tickr-bot-provider.pem`, checked by `tests/api/test_signin.py`) stays in the
+checkout for a way back only: pointing `remote_signin_*` at it again does not bring back app
+sign-ins through tickr.bot once the shared floors have risen above 0, because those grants carry no
+version. Make sure the watchdog runs:
 it relays every alert the API raises from the alerts feed to Telegram (the API holds no credential
-variable, so it cannot send one itself). Then set `remote_signin_accounts` to the owner's tickr.bot
-account id (`sub`). With accounts listed and no usable key file the API refuses to start. The key
+variable, so it cannot send one itself). Then set `remote_signin_accounts` to the owner's account id (`sub`). With accounts listed and no usable key file the API refuses to start. The key
 is read from the checkout the running code is loaded from (`tickr.version.CODE_ROOT`, `/app` in the
 release image, which carries `config/`), never from the data root, so it ships with the code of
-the same release. Before that, measure the
-clock offset of both servers (`chronyc tracking` on the bot's and on tickr.bot's) and write it,
-with the margin, into the comment of `remote_signin_clock_skew_seconds`.
+the same release. tickr-auth runs on the bot's server and reads
+the same clock, so `remote_signin_clock_skew_seconds` covers that clock's own steps only.
 
 The site's sign-in key: `web_signin_key_file` (`config/signin/tickr-auth.pem`) is the public half
 of tickr-auth's grant key, printed on the server by `python -m tickr.auth public-key` (not a

@@ -211,7 +211,7 @@ def test_the_causes_with_a_code_are_the_workers_own():
 
 def test_a_grant_no_new_passkey_check_cures_does_not_ask_for_one():
     for text in ("the grant is issued in the future; check the bot's clock",
-                 "the grant lives longer than tickr.bot's tokens do",
+                 "the grant lives longer than the issuer's grants do",
                  "the grant is for an environment this bot does not have",
                  "the grant is from another issuer"):
         assert text in _sources(brokergrant, signin)

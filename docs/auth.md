@@ -1,7 +1,7 @@
 # tickr-auth: accounts and sign-in behind api.tickr.bot
 
 tickr-auth (`src/tickr/auth`, `python -m tickr.auth`, settings `config/auth.toml`) is the one
-place people sign in: the tickr.bot site now (passkey), the Mac and iPhone apps later. It replaces
+place people sign in: the tickr.bot site and the Mac and iPhone apps (passkey). It replaces
 the site's own sign-in, so a new sign-in no longer needs tickr.bot to be up.
 
 ## Shape
@@ -355,8 +355,7 @@ writes one like the grant key. New values are sealed with the newest; to rotate,
 version, run `reseal`, then drop the old entry. The grant signing key: base64 PKCS#8 DER in the variable named by
 `[grant] key_variable`, read once at start, never logged. `new-grant-key --out <file>` writes a
 new one to a 0600 file (never the terminal); `public-key` prints its public half for the bot's
-`[api] web_signin_key_file` (the site's grants) and, once the apps sign in here,
-`remote_signin_key_file`.
+`[api] web_signin_key_file` (the site's grants) and `remote_signin_key_file` (the apps').
 
 ## Commands
 
@@ -472,5 +471,4 @@ running `recover`.
 ## Not yet here
 
 Mail activation (SES egress, IAM principal, the worker started by the service), and the recovery handoff (codes and approvals stay off with it); the service's image,
-OS user, secret delivery and proxy path (tickr-infra); the apps calling it (the bot's
-`remote_signin_issuer` and key still tickr.bot's) and allauth retired. The site's sign-in is on.
+OS user, secret delivery and proxy path (tickr-infra); and allauth retired. The site's and the apps' sign-in are on.
