@@ -104,14 +104,16 @@ class Signer:
         return self._signed(PLACES_TYPE, claims), places.proof_lifetime_seconds
 
     def site_grant(self, site: SiteConfig, account_id: str, email: str, client: str,
-                   now: datetime, security_version: int) -> tuple[str, int]:
+                   now: datetime, security_version: int, bot: str | None) -> tuple[str, int]:
         """A signed site grant: the account `account_id` with `email` signed in on the site
-        `client` at `security_version`; the web app opens its session for that email once."""
+        `client` at `security_version`; the web app opens its session for that email once.
+        `bot`: the origin of the account's own bot (None without one), which the web app's pages
+        may then connect to."""
         issued = int(now.timestamp())
         claims = {
             "iss": self.rules.issuer, "aud": site.grant_audience, "sub": account_id,
-            "email": email, "client_id": client, "token_use": SITE_USE, "iat": issued,
-            "exp": issued + site.grant_lifetime_seconds,
+            "email": email, "bot": bot, "client_id": client, "token_use": SITE_USE,
+            "iat": issued, "exp": issued + site.grant_lifetime_seconds,
             "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,
         }
         return self._signed(SITE_TYPE, claims), site.grant_lifetime_seconds

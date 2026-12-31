@@ -175,6 +175,7 @@ def serving(factors, cfg, rsa_key):
 
     def start(enabled=True):
         on = replace(cfg, grant=replace(cfg.grant, web_enabled=True),
+                     site=replace(cfg.site, enabled=True),
                      invite=replace(cfg.invite, enabled=enabled))
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(server.Service.build(
             on, store, grant.signer(rsa_key, on.grant), f)))
@@ -347,6 +348,33 @@ def test_only_a_member_is_invited_again_or_removed(factors, cfg, email):
         assert refused.value.code == invite.NO_MEMBER
         assert _last_journal(store) == (event, "1", "no such member")
     assert store.read().authority() == before
+
+
+def test_a_member_with_a_bot_is_not_removed(factors, cfg):
+    f, store, owner = factors
+    account = _invited(f, store, cfg, owner)["account"]
+    first = cfg.bots["first"]
+    f.cfg = replace(cfg, bots={"first": replace(first, accounts=(*first.accounts, account))})
+    before = store.read().authority()
+    with pytest.raises(Refusal) as refused:
+        _remove(f, store, cfg, owner)
+    assert refused.value.code == invite.HAS_BOT
+    assert _last_journal(store) == ("member_remove_refused", "1", "member has a bot")
+    assert store.read().authority() == before and store.read().account(account).active
+
+
+def test_the_site_is_told_a_member_has_a_bot_and_nobody_is_locked_out(factors, serving, cfg):
+    f, store, owner = factors
+    port = serving[0]()
+    account = _invited(f, store, cfg, owner)["account"]
+    first = cfg.bots["first"]
+    f.cfg = replace(cfg, bots={"first": replace(first, accounts=(*first.accounts, account))})
+    limits = cfg.limits
+    for _ in range(max(limits.failures_per_address, limits.failures_per_account) + 1):
+        assert _call(port, "/member/remove", {
+            "proof": _owner_proof(port, owner, "member-remove"), "email": EMAIL}) == \
+            (409, {"error": "has_bot"})
+    assert store.read().account(account).active
 
 
 def _last_journal(store):

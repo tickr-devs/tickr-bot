@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -58,6 +58,7 @@ JSON = "application/json"
 REVOCATION_PENDING = "revocation_pending"
 # A right sign-in of an account that has not set up all its factors yet (store.setup_required).
 SETUP_REQUIRED = "setup_required"
+NO_BOT = "no_bot"  # the credentials are right, and the account has no bot to sign in to
 STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           flows.PASSWORD_REFUSED: HTTPStatus.UNAUTHORIZED,
           flows.CODE_REFUSED: HTTPStatus.UNAUTHORIZED,
@@ -70,7 +71,9 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           reset.RESET_REFUSED: HTTPStatus.UNAUTHORIZED,
           selfrecovery.RECOVERY_REFUSED: HTTPStatus.UNAUTHORIZED,
           invite.ACCOUNT_EXISTS: HTTPStatus.CONFLICT,
-          invite.NO_MEMBER: HTTPStatus.NOT_FOUND}
+          invite.NO_MEMBER: HTTPStatus.NOT_FOUND,
+          invite.HAS_BOT: HTTPStatus.CONFLICT,
+          NO_BOT: HTTPStatus.FORBIDDEN}
 # Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
 # with the owner's address) can never block another (the owner's passkey).
 FACTORS = ("passkey", "password", "totp")
@@ -609,9 +612,9 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def _proof(self, signed: passkey.SignedIn) -> Answer:
             now = datetime.now(UTC)
             account = signed.account
-            self._owner_confirmed(signed, "live_proof", now,
-                                  well_formed=_binding_ok(signed.binding))
-            proof, lifetime = service.signer.live_proof(cfg.live, account.id, signed.client,
+            own = self._owner_confirmed(signed, "live_proof", now,
+                                        well_formed=_binding_ok(signed.binding))
+            proof, lifetime = service.signer.live_proof(own.live, account.id, signed.client,
                                                         signed.binding, now,
                                                         account.security_version)
             return Answer(HTTPStatus.OK, {"proof": proof, "expires_in": lifetime})
@@ -630,10 +633,10 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                                          purpose=passkey.PLACES,
                                          account_allowed=self._budget("passkey"))
                 now = datetime.now(UTC)
-                self._owner_confirmed(signed, "places_proof", now,
-                                      well_formed=_binding_ok(signed.binding))
+                own = self._owner_confirmed(signed, "places_proof", now,
+                                            well_formed=_binding_ok(signed.binding))
                 proof, lifetime = service.signer.places_proof(
-                    cfg.places, signed.account.id, signed.client, signed.binding, now,
+                    own.places, signed.account.id, signed.client, signed.binding, now,
                     signed.account.security_version)
                 return Answer(HTTPStatus.OK, {"proof": proof, "expires_in": lifetime})
             return self._guarded(address, run)
@@ -652,10 +655,10 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def _key_grants(self, signed: passkey.SignedIn) -> Answer:
             now = datetime.now(UTC)
             request = keygrant.unbound(signed.binding)
-            self._owner_confirmed(signed, "broker_grant", now, request["action"])
+            own = self._owner_confirmed(signed, "broker_grant", now, request["action"])
 
             def sign(wanted: dict[str, Any]) -> tuple[str, int]:
-                return service.signer.broker_grant(cfg.broker, signed.account.id, wanted, now)
+                return service.signer.broker_grant(own.broker, signed.account.id, wanted, now)
             read, read_lifetime = sign({"action": keygrant.READ,
                                         "environment": request["environment"]})
             answer = {"read_grant": read, "read_expires_in": read_lifetime}
@@ -664,9 +667,10 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             return Answer(HTTPStatus.OK, answer)
 
         def _owner_confirmed(self, signed: passkey.SignedIn, event: str, now: datetime,
-                             note: str = "ok", well_formed: bool = True) -> None:
+                             note: str = "ok", well_formed: bool = True) -> AuthConfig:
             """Refuses unless the owner account confirmed from the site, at its current security
-            version and with no revoke waiting; either way it is in the journal."""
+            version and with no revoke waiting; either way it is in the journal. Returns the
+            settings with the audiences of the account's own bot."""
             account = signed.account
             with service.store.ceremony() as work:
                 if account.role != LIVE_ROLE or signed.client not in cfg.grant.web_clients \
@@ -674,18 +678,25 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     work.journal(now, f"{event}_refused", account.id, "not the owner's site")
                     raise Refusal(passkey.REFUSED, "not the owner's site", account.id)
                 _may_sign(work, account, event, now)
+                own = cfg.for_account(account.id)
+                if own is None:
+                    work.journal(now, f"{event}_refused", account.id, "no bot")
+                    raise Refusal(NO_BOT, "no bot")
                 work.journal(now, f"{event}_signed", account.id, note)
+            return own[0]
 
         def _shape(self, body: dict[str, Any], keys: set[str]) -> None:
             if set(body) != keys or ("client" in keys and not self._client_ok(body["client"])):
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
 
         def _grant(self, signed: passkey.SignedIn, once: str | None = None) -> Answer:
-            """A grant for the account, for the client the ceremony was started for (bound
-            at its start, never taken from the finishing request); for an account in setup, a
-            setup token instead when it signed in on the site with its passkey while [invite]
-            or [self_recovery] is on, else a refusal. `once` is a sign-in token, spent only
-            when the grant is signed."""
+            """A grant for the account at its own bot (`bot`: where the client takes it), for the
+            client the ceremony was started for (bound at its start, never taken from the
+            finishing request). An account with no bot gets only the site's own grant, and while
+            [site] is off, or in an app, a refusal. For an account in setup, a setup token
+            instead when it signed in on the site with its passkey while [invite] or
+            [self_recovery] is on, else a refusal. `once` is a sign-in token, spent only when the
+            grant is signed."""
             now = datetime.now(UTC)
             account, client = signed.account, signed.client
             with service.store.ceremony() as work:
@@ -699,16 +710,25 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                         return Answer(HTTPStatus.OK, accountsetup.begin(
                             service.factors, work, held, now))
                 _may_sign(work, account, "grant", now)
+                own = cfg.for_account(account.id)
+                to_site = cfg.site.enabled and client in cfg.grant.web_clients
+                if own is None and not to_site:
+                    work.journal(now, "grant_refused", account.id, "no bot")
+                    raise Refusal(NO_BOT, "no bot")
                 if once is not None and not work.end_pending(flows.token_of(once)):
                     raise Refusal(reset.RESET_REFUSED, "sign-in token already spent")
-            grant, lifetime = service.signer.grant(account.id, client, now,
-                                                   account.security_version)
-            answer = {"grant": grant, "expires_in": lifetime, "email": account.email}
-            if cfg.site.enabled and client in cfg.grant.web_clients:
+            answer: dict[str, Any] = {"email": account.email, "bot": None}
+            if own is not None:
+                mine, answer["bot"] = own
+                answer["grant"], answer["expires_in"] = replace(
+                    service.signer, rules=mine.grant).grant(account.id, client, now,
+                                                            account.security_version)
+            if to_site:
                 # The same sign-in opens the web app's own session: a grant of its own type and
                 # audience, which the bot accepts nowhere.
                 answer["site_grant"], answer["site_expires_in"] = service.signer.site_grant(
-                    cfg.site, account.id, account.email, client, now, account.security_version)
+                    cfg.site, account.id, account.email, client, now, account.security_version,
+                    answer["bot"])
             return Answer(HTTPStatus.OK, answer)
 
         def _guarded(self, address: str, run: Callable[[], Answer],
