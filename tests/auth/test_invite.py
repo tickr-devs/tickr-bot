@@ -174,6 +174,7 @@ def serving(factors, cfg, rsa_key):
 
     def start(enabled=True):
         on = replace(cfg, grant=replace(cfg.grant, web_enabled=True),
+                     site=replace(cfg.site, enabled=True),
                      invite=replace(cfg.invite, enabled=enabled))
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(server.Service.build(
             on, store, grant.signer(rsa_key, on.grant), f)))

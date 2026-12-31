@@ -54,9 +54,7 @@ def _sign_in(port, device, client="tickr-web"):
 
 
 @pytest.mark.parametrize("client", ["tickr-web", "tickr-ios"])
-def test_the_bot_refuses_every_grant_of_a_member(setup, serving, rsa_key, client):
-    """The grants a member's sign-in answers name an account the bot does not list, which its
-    POST /session and POST /web/session answer with 401 (tests/api: other_account)."""
+def test_a_member_without_a_bot_gets_no_grant_for_one(setup, serving, rsa_key, client):
     from tickr.api import signin
     store, owner = setup
     port, on = serving
@@ -65,10 +63,10 @@ def test_the_bot_refuses_every_grant_of_a_member(setup, serving, rsa_key, client
     _, app, web = _bot_rules(on)
     rules = web if client == "tickr-web" else app
     status, answer = _sign_in(port, device, client)
-    assert status == 200, answer
-    with pytest.raises(signin.SignInRefused, match="account"):
-        signin.check(answer["grant"], key, rules, datetime.now(UTC))
-    if client == "tickr-web":
+    if client == "tickr-ios":
+        assert (status, answer) == (403, {"error": server.NO_BOT})
+    else:
+        assert status == 200 and "grant" not in answer and answer["bot"] is None
         assert _parts(answer["site_grant"])[1]["email"] == EMAIL
     _, answer = _sign_in(port, owner, client)  # the same check takes the owner's
     assert signin.check(answer["grant"], key, rules, datetime.now(UTC)).account == OWNER
@@ -94,7 +92,7 @@ def test_a_change_of_a_member_queues_no_event_the_bot_would_refuse(setup, servin
         assert work.advance(MEMBER, "password_set", NOW) == 1
     assert store.read().undelivered() == []
     status, answer = _sign_in(port, device)  # so nothing holds back the next grant
-    assert status == 200 and _parts(answer["grant"])[1]["sv"] == 1
+    assert status == 200 and "site_grant" in answer
 
 
 @pytest.mark.parametrize("client", ["tickr-web", "tickr-ios"])
@@ -109,7 +107,10 @@ def test_no_grant_while_a_factor_is_missing(setup, serving, client):
         with store.ceremony() as work:
             step(work)
     status, answer = _sign_in(port, device, client)
-    assert status == 200 and "grant" in answer
+    if client == "tickr-web":
+        assert status == 200 and "site_grant" in answer
+    else:  # out of setup; it still has no bot to open
+        assert (status, answer) == (403, {"error": server.NO_BOT})
 
 
 @pytest.mark.parametrize("last", ["passkey", "password", "totp"])

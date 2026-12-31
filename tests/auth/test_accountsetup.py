@@ -158,9 +158,10 @@ def test_a_person_who_stopped_goes_on_from_a_passkey_sign_in(factors, cfg, servi
     assert _call(port, "/totp/enroll/confirm", {
         "enrollment": started["enrollment"],
         "code": _code(_secret(started), cfg, datetime.now(UTC))}) == (200, {"status": "ok"})
-    for client in ("tickr-web", "tickr-ios"):
-        status, answer = _sign_in(port, device, client)
-        assert status == 200 and "grant" in answer and "setup" not in answer
+    status, answer = _sign_in(port, device, "tickr-web")
+    assert status == 200 and "site_grant" in answer and "setup" not in answer
+    # the setup is over; an app has nothing to open until the account has a bot
+    assert _sign_in(port, device, "tickr-ios") == (403, {"error": server.NO_BOT})
     _acknowledged(store)
     assert "grant" in _sign_in(port, owner, "tickr-web")[1]
 

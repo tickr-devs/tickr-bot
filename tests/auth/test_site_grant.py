@@ -133,7 +133,7 @@ def test_the_bot_accepts_a_site_grant_at_no_route(cfg, rsa_key):
     key = signin.load_key(grant.public_pem(signer).decode())
     live, app, web = _bot_rules(on)
     now = datetime.now(UTC)
-    token, _ = signer.site_grant(on.site, OWNER, "owner@example.com", "tickr-web", now, 3)
+    token, _ = signer.site_grant(on.site, OWNER, "owner@example.com", "tickr-web", now, 3, None)
     for rules in (app, web, replace(web, audience=on.site.grant_audience)):
         with pytest.raises(signin.SignInRefused):
             signin.check(token, key, rules, now)

@@ -29,9 +29,9 @@ password and TOTP are off.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{purpose}` (a proof for one change) | `200 {challenge, rp_id, timeout_ms, user_verification}` |
-| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup, while `[invite] enabled`, `200 {setup, missing, email, expires_in}` |
+| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email, bot}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup, while `[invite] enabled`, `200 {setup, missing, email, expires_in}` |
 | `/auth/v1/password/sign-in` | `{email, password, client}` | `200 {pending, second_step: "totp", expires_in}` |
-| `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
+| `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email, bot}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
 | `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
 | `/auth/v1/totp/enroll` | `{proof}` | `200 {enrollment, secret, uri, expires_in}` |
 | `/auth/v1/totp/enroll/confirm` | `{enrollment, code}` | `200 {status: "ok"}` |
@@ -110,12 +110,19 @@ only and under the same checks, a token of its own type (`typ` `tickr-places-pro
 `[places] proof_lifetime_seconds`). The bot's `signin.check_places_proof` accepts only it; the
 grant and Live checks refuse it.
 
+Which bot: each user's bot has a server and an address of its own, and `config/auth.toml` `[bots]`
+names every bot's origin and its accounts. A sign-in answers the account's bot as `bot` (its origin),
+and everything signed for a bot (the grants, the Live and places proofs, the broker grants) carries an
+audience that begins with that origin, so no other user's bot accepts it, even one that lists the same
+account. An account in no table has no bot: the site gets `bot: null` and only the site grant, an app
+gets `403 {error: "no_bot"}`, which counts against no failure budget.
+
 Site grant (off while `[site] enabled` is false; the answer then carries only the web grant):
 every sign-in that ends in a grant for a `[grant] web_clients` client (passkey, or password and
 TOTP) also carries `site_grant`, so one sign-in opens both the bot's web session and the tickr.bot
 web app's own session. It is a token of its own type (`typ` `tickr-site-grant+jwt`, `token_use`
 `site-session`, no `scope`) with `aud` `[site] grant_audience`, `sub`, the account's `email`,
-`client_id`, `sv`, its own `jti` and a lifetime of `[site] grant_lifetime_seconds`, answered as
+`bot` (its bot's origin, null without one: where the web app's pages may connect), `client_id`, `sv`, its own `jti` and a lifetime of `[site] grant_lifetime_seconds`, answered as
 `site_expires_in`. The web app
 checks it with the pinned grant key and opens its session for the account with that email; the
 bot accepts it at no route (`signin.check`, the Live and places checks and the credentials worker's
@@ -224,8 +231,8 @@ locked past its timeout) answers 503 `busy`; only its type name reaches stderr.
 
 An account has a role. `owner` and `admin` are accounts of the trading API; a `member` is an
 invited person who signs in here and to the site and has no access to the trading API: the
-snapshot says `eligible: false`, the bot does not list the account, so it answers a member's grant
-with 401, and no revoke event of a member is queued (the bot would refuse it, and an
+snapshot says `eligible: false`, `[bots]` does not name the account, so no grant for a bot is signed
+for it, and no revoke event of a member is queued (the bot would refuse it, and an
 undelivered event holds back every grant of its account). Only the owner confirms Live, a broker
 key or a places showing. A member's email is the invited one; the store refuses to change it.
 
