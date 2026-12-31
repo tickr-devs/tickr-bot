@@ -461,6 +461,8 @@ def documents() -> dict[str, object]:
         # The account finished the first-run tour; null while it has not.
         "onboarding-v1": contract.OnboardingV1(tour_seen_at=T0 - timedelta(days=1)),
         "onboarding-v1.not-seen": contract.OnboardingV1(tour_seen_at=None),
+        "onboarding-v1.setup": contract.OnboardingV1(
+            tour_seen_at=T0 - timedelta(days=1), setup=contract.BotSetupV1(alert_phone=False)),
         "session-v1.step-up-key": SessionV1(
             access_token="example-access-not-a-secret_0123456789-abcdef",
             access_expires_in=900,

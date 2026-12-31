@@ -4,6 +4,8 @@ account, shared by its apps and its browser sessions, set once."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -79,3 +81,31 @@ def test_each_account_reads_only_its_own_mark(tmp_path):
         path.write_text(bad, "utf-8")
         with pytest.raises(onboarding.OnboardingFileError):
             onboarding.load(path)
+
+
+def test_the_setup_says_whether_a_phone_gets_the_alerts_until_the_first_start(settings, serve):  # noqa: F811
+    server = serve(settings)
+    phone = sign_in(server, "valid", "Dana iPhone", PHONE)
+    assert doc(over_live(server, "GET", ONBOARDING, phone)[1])["setup"] is None  # Telegram is main
+    server.settings = replace(settings, alerts=replace(settings.alerts, push_is_main=True))
+
+    def setup():
+        resp, payload = over_live(server, "GET", ONBOARDING, phone)
+        assert resp.status == 200, payload
+        return doc(payload)["setup"]
+
+    assert setup() == {"alert_phone": False}
+    store = settings.alerts.push_tokens
+    resp, payload = remote(server, "POST", "/push-token", token=phone, body={
+        "token": "ab" * 32, "kind": "alert", "platform": "ios",
+        "environment": sorted(settings.alerts.apns_environments)[0],
+        "bundle_id": settings.alerts.apns_topics[0]})
+    assert resp.status == 200, payload
+    assert setup() == {"alert_phone": True}
+    assert not store.phone_registered(NOW + timedelta(days=3650))  # its sign-in is over by then
+    kept = store.path.read_text("utf-8")
+    store.path.write_text("{", "utf-8")
+    assert setup() == {"alert_phone": None}
+    store.path.write_text(kept, "utf-8")
+    settings.status_path.write_text("{}", "utf-8")  # the bot has started
+    assert setup() is None
