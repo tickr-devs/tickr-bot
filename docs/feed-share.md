@@ -40,9 +40,9 @@ The feed knows which symbols a bot follows. It never learns positions, orders or
 Each step on a server is the owner's.
 
 1. The server has a `tickr-feed` account, and the HTTPS proxy serves `[server] public_host` to
-   `127.0.0.1:8780`, open only to the bots' servers.
+   `127.0.0.1:8780`, open only to the bots' servers (tickr-infra `ops/aws/bot`, "Shared market feed").
 2. `python -m tickr.feedshare new-token --out <file>` once per name in `[bots] names`. The feed's env
-   file holds `MASSIVE_API_KEY` and each `TICKR_FEED_TOKEN_<NAME>`.
+   file holds Massive's key as `TICKR_FEED_MASSIVE_KEY` and each `TICKR_FEED_TOKEN_<NAME>`.
 3. Set `[server] enabled = true` and start `ops/feedshare/compose.yaml`. Stop the first bot before
    this: while it still connects to Massive itself, the two end each other's connection.
 4. In each bot's `[massive]`, set `api_host` and `stream_host` to the public name, and its

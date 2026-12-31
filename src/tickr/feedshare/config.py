@@ -15,6 +15,7 @@ NAME = re.compile(r"[a-z][a-z0-9]{0,31}")  # a bot's name in [bots] names (fullm
 # A host without a port (fullmatch): a bot follows a next-page link only when the link's host name,
 # which never holds the port, is its own api_host.
 HOST = re.compile(r"[a-z0-9.-]+")
+EVERY_ADDRESS = ipaddress.IPv4Address("0.0.0.0")
 
 
 class ConfigError(ValueError):
@@ -120,12 +121,15 @@ def _typed(where: str, value: Any, target: Any) -> Any:
 
 
 def _check(cfg: FeedConfig) -> None:
+    # 0.0.0.0 is safe only in the container of ops/feedshare/compose.yaml, which has a network of
+    # its own and publishes the port on the host's loopback (tests/feedshare/test_feed.py holds
+    # that); run without it, the wildcard opens the feed past the proxy and its list of servers.
     try:
-        loopback = ipaddress.ip_address(cfg.server.listen_host).is_loopback
+        address = ipaddress.IPv4Address(cfg.server.listen_host)
     except ValueError:
-        loopback = False
-    if not loopback:
-        raise ConfigError("[server] listen_host: not a loopback address")
+        address = None
+    if address is None or not (address.is_loopback or address == EVERY_ADDRESS):
+        raise ConfigError("[server] listen_host: neither an IPv4 loopback address nor 0.0.0.0")
     for where, host in (("[server] public_host", cfg.server.public_host),
                         ("[massive] api_host", cfg.massive.api_host),
                         ("[massive] stream_host", cfg.massive.stream_host)):

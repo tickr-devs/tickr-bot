@@ -143,7 +143,7 @@ def test_environments_have_identical_keys():
 # settings_schema.toml only describes keys that live elsewhere, so it is not scanned.
 # Add a name here only after checking that the two keys really are different settings.
 TWO_WORKERS = "two processes under two accounts: tickr-auth, [broker_keys] credentials worker"
-TWO_LISTENERS = "two loopback services: tickr-auth and tickr-feed, a port each"
+TWO_LISTENERS = "two services behind the proxy: tickr-auth and tickr-feed, a port each"
 THE_FEEDS_UPSTREAM = ("tickr-feed's side of Massive; a bot's own [massive] key names the feed "
                       "instead once it reads through it (docs/feed-share.md)")
 SAME_NAME_DIFFERENT_MEANING = {
