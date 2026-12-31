@@ -160,15 +160,14 @@ def used(devices: tuple[Device, ...], name: str, now: datetime,
          address: str | None = None) -> tuple[Device, ...] | None:
     """The registry with `name` marked used at `now`, kept to the minute so a busy phone does
     not rewrite the file on every request, and, given an `address`, used from it (a signed-in
-    device's `About.last_from`); None when nothing changes."""
+    device's `About.last_from`), moved with the minute too: a client whose requests alternate
+    between two addresses writes the file at most once a minute. None when nothing changes."""
     minute = now.astimezone(UTC).replace(second=0, microsecond=0)
     changed = False
     out = []
     for device in devices:
-        if device.name == name:
-            moved = device
-            if device.last_used_at != minute:
-                moved = replace(moved, last_used_at=minute)
+        if device.name == name and device.last_used_at != minute:
+            moved = replace(device, last_used_at=minute)
             session = moved.session
             if address is not None and session is not None and session.about is not None \
                     and session.about.last_from != address:
@@ -180,18 +179,19 @@ def used(devices: tuple[Device, ...], name: str, now: datetime,
     return tuple(out) if changed else None
 
 
-def without_ended_addresses(devices: tuple[Device, ...],
-                            now: datetime) -> tuple[Device, ...] | None:
+def without_ended_addresses(devices: tuple[Device, ...], now: datetime, *,
+                            kept: bool = True) -> tuple[Device, ...] | None:
     """The registry with the addresses of every sign-in that can no longer be used dropped: an
-    app's whose refresh token ran out, a browser's past its idle or absolute end. Its row stays
-    (a late refresh is still told the sign-in ended); None when nothing changes."""
+    app's whose refresh token ran out, a browser's past its idle or absolute end; with `kept`
+    false (addresses are not kept any more) those of every sign-in. Its row stays (a late
+    refresh is still told the sign-in ended); None when nothing changes."""
     changed = False
     out = []
     for device in devices:
         s = device.session
         if s is not None and s.about is not None and (
                 s.about.signed_in_from is not None or s.about.last_from is not None) and (
-                now >= s.refresh_expires_at
+                not kept or now >= s.refresh_expires_at
                 or (device.name.startswith(WEB_PREFIX) and now >= s.access_expires_at)):
             device = replace(device, session=replace(s, about=replace(
                 s.about, signed_in_from=None, last_from=None)))

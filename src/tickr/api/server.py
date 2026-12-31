@@ -825,6 +825,12 @@ class ApiServer(ThreadingHTTPServer):
         port = settings.remote_port if remote else settings.port
         super().__init__((settings.host, port), Handler, bind_and_activate=listen)
 
+    def void_challenges(self, name: str) -> None:
+        """Void every open challenge of `name`, live-on's and device-places': no challenge
+        outlives its device's sign-in."""
+        self.challenges.void(name)
+        self.place_challenges.void(name)
+
     def auth_blocked(self, kind: str, key: str) -> None:
         """One log line and the `remote-auth-blocked` alert when `key` used up its `kind`
         budget. The address is the caller's (never a token or code); `kind` names the budget."""
@@ -1936,8 +1942,10 @@ class Handler(BaseHTTPRequestHandler):
         if device is not None:
             now = self.server.clock()
             marked = devices.used(paired, device.name, now, self._address)
-            # Any device's use also drops the addresses of sign-ins that ended meanwhile.
-            marked = devices.without_ended_addresses(marked or paired, now) or marked
+            # Any device's use also drops the addresses of sign-ins that ended meanwhile, and of
+            # every sign-in once addresses are no longer kept.
+            marked = devices.without_ended_addresses(
+                marked or paired, now, kept=settings.device_addresses) or marked
             try:
                 if marked is not None:
                     _write_private(settings.devices_path, devices.render(marked))
@@ -2804,7 +2812,7 @@ class Handler(BaseHTTPRequestHandler):
                 step_up_attested=key is not None and key.attested, account=checked.account,
                 client=checked.client, security_version=version, about=about))
         # A challenge issued under the earlier sign-in (and key) of this name never serves this one.
-        self.server.challenges.void(name)
+        self.server.void_challenges(name)
         kept, ended = revocation.swept(paired, floors)
         # Browser sessions past their idle or absolute end are removed with this write.
         lapsed = tuple(d.name for d in kept
@@ -2815,7 +2823,7 @@ class Handler(BaseHTTPRequestHandler):
         left = drop_push_tokens(settings, name)
         swept = tuple(other for other in ended + lapsed if other != name)
         for other in swept:  # sign-ins a raised floor or a lapse ended, swept here
-            self.server.challenges.void(other)
+            self.server.void_challenges(other)
             left += drop_push_tokens(settings, other)
         if swept:  # the owner learns of every sign-in this one removed, not only its own
             left += f"; ended the sign-in of {', '.join(repr(o) for o in swept)}"
@@ -2870,7 +2878,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if kept is not None:
                 _write_private(settings.devices_path, devices.render(kept))
-        self.server.challenges.void(name)
+        self.server.void_challenges(name)
         self._end_live(name, live.Closing(live.REVOKED, "this browser signed out"))
         left = drop_push_tokens(settings, name)
         self._device_session_alert(f"browser {name!r} signed out on the site{left}")
@@ -2994,7 +3002,7 @@ class Handler(BaseHTTPRequestHandler):
             # to no device), the cleanup a crash after the floor write may have left undone.
             _write_private(settings.devices_path, devices.render(paired))
             for name in ended:
-                self.server.challenges.void(name)
+                self.server.void_challenges(name)
                 self._end_live(name, live.Closing(live.REVOKED, "this sign-in was ended"))
                 left = drop_push_tokens(settings, name)
                 self._device_session_alert(f"device {name!r} signed out: a security change on "
@@ -3005,7 +3013,7 @@ class Handler(BaseHTTPRequestHandler):
                                                None if proof is None else proof.key)
         except sessions.RefreshRefused as exc:
             if exc.revoked is not None:
-                self.server.challenges.void(exc.revoked)
+                self.server.void_challenges(exc.revoked)
                 self._end_live(exc.revoked, live.Closing(live.REVOKED, "this sign-in was ended"))
                 kept = devices.without(paired, exc.revoked)
                 if kept is not None:
@@ -3332,7 +3340,7 @@ class Handler(BaseHTTPRequestHandler):
     def _signed_out(self, name: str, said: str) -> None:
         """After `name` left the registry: its challenge, sockets and push tokens go, then the
         alert is recorded (the caller answers after it, so a client never gets ahead of it)."""
-        self.server.challenges.void(name)  # no challenge outlives its device's sign-in
+        self.server.void_challenges(name)  # no challenge outlives its device's sign-in
         self._end_live(name, live.Closing(live.REVOKED, "this device signed out"))
         left = drop_push_tokens(self.server.settings, name)
         self._device_session_alert(f"{said}{left}")

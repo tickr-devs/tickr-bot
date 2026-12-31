@@ -235,8 +235,11 @@ def test_use_from_a_new_address_moves_last_from_only():
     assert moved.session.about.last_from == "198.51.100.9"
     # Same minute, same address: nothing to write.
     assert devices.used((moved,), "Dana iPhone", later, "198.51.100.9") is None
-    # Same minute, new address: written.
-    assert devices.used((moved,), "Dana iPhone", later, "203.0.113.8") is not None
+    # Same minute, new address: held to the minute too, so two alternating addresses never
+    # rewrite the file on every request.
+    assert devices.used((moved,), "Dana iPhone", later, "203.0.113.8") is None
+    (again,) = devices.used((moved,), "Dana iPhone", later + timedelta(minutes=1), "203.0.113.8")
+    assert again.session.about.last_from == "203.0.113.8"
 
 
 def test_the_client_address_is_whole_and_the_proxys_last_entry():
@@ -246,6 +249,10 @@ def test_the_client_address_is_whole_and_the_proxys_last_entry():
     assert authlimit.client_address("192.0.2.9", ["203.0.113.7"], proxy) == "192.0.2.9"
     with pytest.raises(authlimit.BadForwardedFor):
         authlimit.client_address(proxy, ["unknown"], proxy)
+    # A zone names this host's interface: dropped, so the registry can read the address back.
+    for zoned in (authlimit.client_address(proxy, ["fe80::1%eth0"], proxy),
+                  authlimit.client_address("fe80::1%eth0", [], proxy)):
+        assert zoned == "fe80::1" and devices.plain_address(zoned)
     # The budgets still count an IPv6 client by its prefix.
     assert authlimit.client_key(proxy, ["2001:db8::7"], proxy, 64) == "2001:db8::/64"
 
@@ -280,3 +287,64 @@ def test_a_configured_file_that_is_missing_names_no_place_and_no_attribution(tmp
     answer = devicelist.places_document(devicelist.Mine((("Dana iPhone", session),)), book, "x")
     assert answer.attribution is None
     assert answer.places[0].signed_in_from.city is None
+
+
+def test_a_zoned_address_is_kept_without_its_zone(on, serve):  # noqa: F811
+    server = serve(on)
+    phone = sign_in(server, "valid", "Dana iPhone", PHONE, Key(), address="fe80::1%eth0")
+    assert listed(server, phone)  # the registry still reads
+    (row,) = devices.parse(on.devices_path.read_text("utf-8"))
+    assert row.session.about.signed_in_from == "fe80::1"
+
+
+def test_turned_off_every_kept_address_goes_at_the_next_request(on, serve):  # noqa: F811
+    server = serve(on)
+    phone = sign_in(server, "valid", "Dana iPhone", PHONE, Key())
+    assert "203.0.113.7" in on.devices_path.read_text("utf-8")
+    later = serve(replace(on, device_addresses=False))  # restarted with the setting off
+    listed(later, phone)
+    (row,) = devices.parse(on.devices_path.read_text("utf-8"))
+    assert row.session.about.signed_in_from is None and row.session.about.last_from is None
+    assert row.session.about.kind == "app"  # the sign-in itself stays
+
+
+def test_a_browser_past_its_idle_end_loses_its_addresses_an_app_waiting_to_refresh_keeps_them():
+    about = devicelist.app_about(None, None, None, APP_HEADER_VALUE, ISSUED, "203.0.113.7")
+    later = ISSUED + timedelta(hours=1)
+    session = devices.Session("0" * 32, "a" * 64, ISSUED, later + timedelta(days=1),
+                              later + timedelta(days=1), about=about)
+    web = devices.Device(devices.WEB_PREFIX + "x", "b" * 64, ISSUED, None, session)
+    app = devices.Device("Dana iPhone", "c" * 64, ISSUED, None, session)
+    # Both access tokens expired an hour ago; only the app may still refresh.
+    out = devices.without_ended_addresses((web, app), later)
+    assert out is not None
+    assert out[0].session.about.signed_in_from is None
+    assert out[1].session.about.signed_in_from == "203.0.113.7"
+
+
+def test_a_new_sign_in_or_a_sign_out_voids_the_open_places_challenge(on, serve):  # noqa: F811
+    server = serve(on)
+    key = Key()
+    phone = sign_in(server, "valid", "Dana iPhone", PHONE, key)
+    old = doc(remote(server, "POST", "/devices/places/challenge", token=phone, body={})[1])
+    again = sign_in(server, "valid_mac_list_audience", "Dana iPhone", MAC, key)
+    with pytest.raises(stepup.StepUpRefused):
+        server.place_challenges.redeem(old["challenge"], "Dana iPhone", ISSUED)
+    pending = doc(remote(server, "POST", "/devices/places/challenge", token=again, body={})[1])
+    assert remote(server, "DELETE", "/session", token=again)[0].status == 204
+    with pytest.raises(stepup.StepUpRefused):
+        server.place_challenges.redeem(pending["challenge"], "Dana iPhone", ISSUED)
+
+
+def test_a_broken_city_file_shows_addresses_without_attribution(on, serve, tmp_path):  # noqa: F811
+    broken = tmp_path / "broken.mmdb"
+    broken.write_bytes(b"not a city file")
+    server = serve(replace(on, places_file=broken))
+    key = Key()
+    phone = sign_in(server, "valid", "Dana iPhone", PHONE, key)
+    resp, payload = shown(server, phone, key)
+    assert resp.status == 200, payload
+    (row,) = doc(payload)["places"]
+    assert row["signed_in_from"]["address"] == "203.0.113.7" and row["signed_in_from"]["city"] \
+        is None
+    assert doc(payload)["attribution"] is None

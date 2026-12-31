@@ -60,7 +60,8 @@ def client_key(peer: str, forwarded_for: list[str], trusted_proxy: str,
 
 def client_address(peer: str, forwarded_for: list[str], trusted_proxy: str) -> str:
     """The client's own address, as `client_key` finds it but whole: an IPv6 address is not cut
-    to its prefix, an IPv4-mapped one is its IPv4 address. In canonical text. Raises
+    to its prefix, an IPv4-mapped one is its IPv4 address, a zone is dropped. In canonical text
+    (`devices.plain_address` holds for it). Raises
     BadForwardedFor as `client_key` does."""
     if forwarded_for and _same_address(peer, trusted_proxy):
         text = LIST_SEPARATOR.join(forwarded_for).rsplit(LIST_SEPARATOR, 1)[-1].strip()
@@ -70,8 +71,11 @@ def client_address(peer: str, forwarded_for: list[str], trusted_proxy: str) -> s
             raise BadForwardedFor(BAD_FORWARDED_FOR) from exc
     else:
         address = ipaddress.ip_address(peer)
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        return str(address.ipv4_mapped)
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        # A link-local peer's zone (fe80::1%eth0) names this host's interface, not the client.
+        return str(ipaddress.IPv6Address(address.packed))
     return str(address)
 
 

@@ -267,12 +267,13 @@ web_read_routes`, never over HTTP. The sign-in authority gate applies.
 
 Device addresses and places (`api/places.py`, off while `[api] device_addresses_enabled` or
 `devices_enabled` is false, then `404`). While on, a sign-in keeps the client address it came from
-(`signed_in_from`) and the one its token was last used from (`last_from`, moved at most once a
-minute like the last-used time): the last `X-Forwarded-For` entry from the trusted proxy, whole
-(an IPv6 address is not cut to its prefix), kept in the device registry with the sign-in and
-nowhere else. They go when the sign-in ends: with its row at a sign-out, or, for a sign-in whose
-refresh token ran out (a browser's past its idle or absolute end), at the next request of any
-device. No address is logged and `GET /devices` never carries one. An app shows them once
+(`signed_in_from`) and the one its token was last used from (`last_from`, moved only with the
+last-used time, so at most once a minute): the last `X-Forwarded-For` entry from the trusted
+proxy, whole (an IPv6 address is not cut to its prefix, a zone is dropped), kept in the device
+registry with the sign-in and nowhere else. They go when the sign-in ends: with its row at a
+sign-out, or, for a sign-in whose refresh token ran out (a browser's past its idle or absolute
+end), at the next request of any device. Turned off, every kept address goes at the next
+request of any device. No address is logged and `GET /devices` never carries one. An app shows them once
 after a fresh step-up: `POST /devices/places/challenge {}` answers `command-challenge-v1` (one
 open per sign-in, `[api] step_up_challenge_seconds`, replacing the earlier one), and `POST
 /devices/places {"challenge", "signature"}`, the challenge signed with the sign-in's step-up key
