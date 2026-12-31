@@ -19,7 +19,8 @@ ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/
           "/recovery/register/start", "/recovery/register/finish",
           "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
           "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
-          "/invite/again", "/member/remove", "/methods")
+          "/invite/again", "/member/remove", "/password/reset/request", "/password/reset/code",
+          "/password/reset/finish", "/password/reset/sign-in", "/methods")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
 CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on",
                       "recovery-codes", "broker-key", "device-places", "member-invite",
@@ -177,6 +178,7 @@ class EmailConfig:
     max_queued_mail: int
     claim_seconds: int
     max_sends: int
+    notice_seconds: int
     outbox_key_variable: str
     sender: str
     ses_region: str
@@ -202,6 +204,14 @@ class RecoveryConfig:
 class InviteConfig:
     enabled: bool
     invite_seconds: int
+
+
+@dataclass(frozen=True)
+class ResetConfig:
+    enabled: bool
+    link_seconds: int
+    max_wrong_codes: int
+    password_seconds: int
 
 
 @dataclass(frozen=True)
@@ -249,6 +259,7 @@ class AuthConfig:
     email: EmailConfig
     recovery: RecoveryConfig
     invite: InviteConfig
+    reset: ResetConfig
     sync: SyncConfig
     root: Path  # the repo root: relative paths in [store] are under it
 
@@ -290,7 +301,8 @@ def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
                 "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig,
                 "revoke": RevokeConfig, "live": LiveConfig, "broker": BrokerConfig,
                 "places": PlacesConfig, "site": SiteConfig, "email": EmailConfig,
-                "recovery": RecoveryConfig, "invite": InviteConfig, "sync": SyncConfig}
+                "recovery": RecoveryConfig, "invite": InviteConfig,
+                "reset": ResetConfig, "sync": SyncConfig}
     extra = sorted(set(raw) - set(sections))
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -443,6 +455,10 @@ def _check(cfg: AuthConfig) -> None:
                                    and cfg.totp.enabled and cfg.grant.web_enabled):
         # An invited account gets no grant until it has all three factors, set up on the site.
         raise ConfigError("[invite] enabled: needs [passkey], [password] and [totp] enabled and "
+                          "[grant] web_enabled")
+    if cfg.reset.enabled and not (cfg.email.enabled and cfg.password.enabled
+                                  and cfg.totp.enabled and cfg.grant.web_enabled):
+        raise ConfigError("[reset] enabled: needs [email], [password] and [totp] enabled and "
                           "[grant] web_enabled")
     if not cfg.sync.socket_dir.startswith("/") or cfg.sync.socket_dir.endswith("/"):
         raise ConfigError("[sync] socket_dir: an absolute folder, no trailing /")

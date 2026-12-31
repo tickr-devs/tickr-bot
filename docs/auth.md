@@ -51,12 +51,17 @@ password and TOTP are off.
 | `/auth/v1/setup/totp/enroll` | `{setup}` | `200 {enrollment, secret, uri, expires_in}`, confirmed at `totp/enroll/confirm` |
 | `/auth/v1/invite/again` | `{proof, email}` (purpose `member-invite-again`, the owner) | as `invite/create` |
 | `/auth/v1/member/remove` | `{proof, email}` (purpose `member-remove`, the owner) | `200 {status: "ok"}` |
+| `/auth/v1/password/reset/request` | `{email, client, language}` (`en` or `es`) | `200 {status: "received", expires_in}` (every address alike, site only, `[reset] enabled`) |
+| `/auth/v1/password/reset/code` | `{reset, code}` (the link's token) | `200 {reset, email, expires_in}` (the token of the next step) |
+| `/auth/v1/password/reset/finish` | `{reset, password}` | `200 {sign_in, expires_in}` |
+| `/auth/v1/password/reset/sign-in` | `{sign_in}` | as `totp/sign-in`; 503 `revocation_pending`: ask again with the same token |
 | `/auth/v1/methods` | `{}` | `200 {methods}` (always on) |
 
 `methods` lists, by name, the sign-in methods served now: `passkey` and `password` (with
-the authenticator code as its second step), each only while its routes answer. An
+the authenticator code as its second step), each only while its routes answer, and
+`password_reset` while a forgotten password can be replaced from the site. An
 app shows a method missing from the list as not available, never as an error. A method this
-service does not have yet (a password reset, a passkey or recovery code as the second step) is
+service does not have yet (a passkey or recovery code as the second step) is
 never listed; it joins the list, under its own name, in the release that adds its routes.
 
 `credential` is the WebAuthn assertion in its JSON form (`id`, `rawId`, `type`, `response` with
@@ -501,6 +506,25 @@ store, no ambient proxy, endpoint or config file, one attempt per claim and time
 `[email] claim_seconds`. `[email] enabled` is still refused at load: turning mail on is its own
 change, together with the server's egress to SES and the IAM principal; the three variables are
 read only then.
+
+## Forgotten password
+
+For a person who still has the authenticator app (`src/tickr/auth/reset.py`). Only the site asks.
+`password/reset/request` answers every address the same way and mails a link, usable for
+`[reset] link_seconds`, only to an account that may sign in and has a password and TOTP. Asking
+again leaves an earlier link usable, so a stranger who asks cannot end the owner's, and links
+take no place among the account's pending sign-ins.
+
+`password/reset/code` spends the link for a right, unused authenticator code. A wrong one is 401
+`code_refused` and counts against the account's TOTP budget too; the last of
+`[reset] max_wrong_codes`, like an unknown, used, ended or expired token at any step, is 401
+`reset_refused`: ask for a new link. The link alone changes nothing.
+
+`password/reset/finish` checks the new password like any other, sets it, raises the security
+version (every sign-in and every other link of the account ends; passkeys and TOTP stay), queues
+the notice that the password changed and answers a one-use sign-in token. The grant can only be
+signed once the trading API has taken the revoke, so `password/reset/sign-in` may answer 503
+`revocation_pending` first; that leaves the token, and the site asks again.
 
 ## Recovery
 

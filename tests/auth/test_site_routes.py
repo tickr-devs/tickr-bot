@@ -14,9 +14,10 @@ import pytest
 from conftest import CONFIG
 from test_factors import GOOD, _proof
 from test_factors import factors as factors  # noqa: F401 - the fixture
+from test_mail import OUTBOX_BOX
 from test_recovery_codes import CODE_KEYS
 
-from tickr.auth import config, flows, grant, passkey, recoverycodes, server
+from tickr.auth import config, flows, grant, mail, passkey, recoverycodes, server
 from tickr.auth.store import Refusal
 
 SITE = "https://tickr.bot"
@@ -52,9 +53,12 @@ def serve(factors, rsa_key):  # noqa: F811
                       broker=replace(cfg.broker, enabled=True),
                       places=replace(cfg.places, enabled=True),
                       recovery=replace(cfg.recovery, enabled=True),
-                      invite=replace(cfg.invite, enabled=True))
+                      invite=replace(cfg.invite, enabled=True),
+                      email=replace(cfg.email, enabled=True),
+                      reset=replace(cfg.reset, enabled=True))
         svc = server.Service.build(web, store, grant.signer(rsa_key, web.grant),
                                    replace(f, cfg=web))
+        svc.mails = mail.Mails(web, store, OUTBOX_BOX)
         svc.codes = recoverycodes.RecoveryCodes(web, svc.factors, CODE_KEYS)
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(svc))
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -148,7 +152,7 @@ def test_a_site_list_names_only_known_entries_once(tmp_path, key, value):
 def test_methods_names_what_is_served_now(serve, cfg):
     port = serve(cfg)
     assert _call(port, "POST", "/methods", {}) == (
-        200, {"methods": ["passkey", "password"]})
+        200, {"methods": ["passkey", "password", "password_reset"]})
     assert _call(port, "POST", "/methods", {"client": "tickr-ios"})[0] == 400
     passkey_only = replace(cfg, password=replace(cfg.password, enabled=False),
                            totp=replace(cfg.totp, enabled=False))

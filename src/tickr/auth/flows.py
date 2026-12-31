@@ -8,7 +8,8 @@ account's last TOTP step in the same transaction, so a code never works twice. O
 the caller get the account for a grant: a password alone never yields one.
 
 Factor changes need a passkey assertion made for that one change (challenge purpose
-"password-set", "totp-enroll" or "passkey-register"), in the same request: `set_password`
+"password-set", "totp-enroll" or "passkey-register"), in the same request (a forgotten password
+is `reset`): `set_password`
 (length rule and breach check), TOTP enrolment (`totp_enroll_start` seals a new secret into a
 pending enrolment, `totp_enroll_confirm` stores it once a code from it is right) and passkey
 registration. An emailed link, a recovery code or a password never authorises
@@ -93,40 +94,50 @@ class Factors:
                      account_allowed: Callable[[str], bool] = lambda _: True) -> SignedIn:
         """The account and the client the pending sign-in was started for."""
         now = now or datetime.now(UTC)
-        raw = token_of(token)
         with self.store.ceremony() as work:
-            found = work.pending(raw, SIGN_IN, now.timestamp()) if raw else None
-            if found is None:
-                work.journal(now, "totp_refused", None, "no such pending sign-in")
-                raise Refusal(CODE_REFUSED, "no pending sign-in")
-            account_id, bound, attempts, version = found
-            if not account_allowed(account_id):
-                raise Refusal(passkey.LIMITED, "account budget spent")
-            stored = work.totp(account_id)
-            step = None
-            if stored is not None:
-                try:
-                    secret = self.box.open(stored[0], account_id, TOTP_PURPOSE)
-                except Unsealed:
-                    work.journal(now, "totp_refused", account_id, "secret does not open")
-                    raise Refusal(CODE_REFUSED, "secret does not open", account_id) from None
-                step = totp.matching_step(secret, given, now.timestamp(), stored[1],
-                                          self.cfg.totp)
-            if step is None:
-                work.pending_attempt(raw)
-                if attempts + 1 >= self.cfg.pending.max_attempts:
-                    work.end_pending(raw)
-                work.journal(now, "totp_refused", account_id,
-                             "no TOTP enrolled" if stored is None else "wrong or reused code")
-                raise Refusal(CODE_REFUSED, "code refused", account_id)
-            work.end_pending(raw)
-            account = current(work, account_id, version)
-            if account is None:
-                work.journal(now, "totp_refused", account_id, "account changed or may not sign in")
-                raise Refusal(CODE_REFUSED, "account may not sign in", account_id)
-            work.used_totp_step(account_id, step)
-            work.journal(now, "totp_signed_in", account_id, "ok")
+            account, bound = self.code_step(work, SIGN_IN, token, given, now, account_allowed,
+                                            self.cfg.pending.max_attempts)
+            work.journal(now, "totp_signed_in", account.id, "ok")
         return SignedIn(account, b"", (bound or b"").decode("ascii"))
+
+    def code_step(self, work: Any, kind: str, token: object, given: object, now: datetime,
+                  account_allowed: Callable[[str], bool], max_wrong: int,
+                  gone: str = CODE_REFUSED) -> tuple[Account, bytes | None]:
+        """Spend the pending ceremony of `kind` for a right, unused TOTP code: its account and
+        data. `gone` is the refusal when the ceremony is not there (unknown, expired, ended by a
+        change, or by this the last of `max_wrong` wrong codes)."""
+        raw = token_of(token)
+        found = work.pending(raw, kind, now.timestamp()) if raw else None
+        if found is None:
+            work.journal(now, "totp_refused", None, f"no such pending {kind}")
+            raise Refusal(gone, "no pending sign-in")
+        account_id, bound, attempts, version = found
+        if not account_allowed(account_id):
+            raise Refusal(passkey.LIMITED, "account budget spent")
+        stored = work.totp(account_id)
+        step = None
+        if stored is not None:
+            try:
+                secret = self.box.open(stored[0], account_id, TOTP_PURPOSE)
+            except Unsealed:
+                work.journal(now, "totp_refused", account_id, "secret does not open")
+                raise Refusal(CODE_REFUSED, "secret does not open", account_id) from None
+            step = totp.matching_step(secret, given, now.timestamp(), stored[1], self.cfg.totp)
+        if step is None:
+            work.pending_attempt(raw)
+            last = attempts + 1 >= max_wrong
+            if last:
+                work.end_pending(raw)
+            work.journal(now, "totp_refused", account_id,
+                         "no TOTP enrolled" if stored is None else "wrong or reused code")
+            raise Refusal(gone if last else CODE_REFUSED, "code refused", account_id)
+        work.end_pending(raw)
+        account = current(work, account_id, version)
+        if account is None:
+            work.journal(now, "totp_refused", account_id, "account changed or may not sign in")
+            raise Refusal(gone, "account may not sign in", account_id)
+        work.used_totp_step(account_id, step)
+        return account, bound
 
     def set_password(self, proof: Any, new: object, now: datetime | None = None) -> None:
         now = now or datetime.now(UTC)
