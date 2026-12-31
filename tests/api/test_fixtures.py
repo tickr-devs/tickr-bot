@@ -440,6 +440,24 @@ def documents() -> dict[str, object]:
                               T0 - timedelta(hours=3), T0 - timedelta(minutes=25), False),
             contract.DeviceV1("1a2b3c4d5e6f708192a3b4c5d6e7f809", None, None, None, None, None,
                               None, False))),
+        # The addresses of the same rows, shown once after Face ID: an IPv4 and an IPv6 address
+        # with places, one the city file does not cover, and the old sign-in without addresses.
+        "devices-places-v1": contract.DevicePlacesV1(places=(
+            contract.DevicePlaceV1(
+                "3f1c9a7e2b5d4f8a9c0e1d2b3a4f5e6d",
+                contract.DeviceAddressV1("203.0.113.7", "Brooklyn", "New York", "US"),
+                contract.DeviceAddressV1("2001:db8:85a3::8a2e:370:7334", "Jersey City",
+                                         "New Jersey", "US")),
+            contract.DevicePlaceV1(
+                "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d",
+                contract.DeviceAddressV1("198.51.100.23", "Miami", "Florida", "US"),
+                contract.DeviceAddressV1("198.51.100.23", "Miami", "Florida", "US")),
+            contract.DevicePlaceV1(
+                "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+                contract.DeviceAddressV1("192.0.2.44", None, None, None),
+                contract.DeviceAddressV1("192.0.2.44", None, None, None)),
+            contract.DevicePlaceV1("1a2b3c4d5e6f708192a3b4c5d6e7f809", None, None)),
+            attribution="IP Geolocation by DB-IP (db-ip.com)"),
         # The account finished the first-run tour; null while it has not.
         "onboarding-v1": contract.OnboardingV1(tour_seen_at=T0 - timedelta(days=1)),
         "onboarding-v1.not-seen": contract.OnboardingV1(tour_seen_at=None),

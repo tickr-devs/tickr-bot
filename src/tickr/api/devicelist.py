@@ -8,8 +8,9 @@ shape is dropped, never refused, and nothing here decides access.
 
 The list holds the sign-ins of the caller's own account only. Each row has an opaque id, a hash
 of the sign-in's refresh family, so the list never shows a device name, a token digest or the
-family itself; DELETE /devices names a row by that id. No address and no place is kept or shown
-here.
+family itself; DELETE /devices names a row by that id. No address and no place is in the list:
+`places` builds the separate answer of POST /devices/places, which the server gives only after a
+fresh step-up, for one showing.
 
 Signing devices out has its own budget per calling sign-in (`SignOutBudget`): one sign-in, a
 stolen one too, cannot send DELETE /devices without bound, and spending its budget never blocks
@@ -28,9 +29,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
-from tickr.api import devices
+from tickr.api import devices, places
 from tickr.api.authlimit import MIN_RETRY_AFTER_SECONDS
-from tickr.api.contract import DevicesV1, DeviceV1
+from tickr.api.contract import DeviceAddressV1, DevicePlacesV1, DevicePlaceV1, DevicesV1, DeviceV1
 
 # The apps' own headers, sent on the sign-in and refresh routes only (their docs/api.md
 # formats). An absent or malformed value is dropped.
@@ -64,17 +65,21 @@ def _first(text: str, rules: tuple[tuple[str, str], ...]) -> str | None:
 
 
 def app_about(model: str | None, system: str | None, app: str | None,
-              app_pattern: re.Pattern[str], now: datetime) -> devices.About:
-    """What an app's sign-in records from its headers; any value out of shape is dropped."""
+              app_pattern: re.Pattern[str], now: datetime,
+              address: str | None = None) -> devices.About:
+    """What an app's sign-in records from its headers, any value out of shape dropped, and the
+    `address` it came from when the server keeps addresses."""
     return devices.About("app", _shaped(model, MODEL), _shaped(system, OS),
-                         _shaped(app, app_pattern), now)
+                         _shaped(app, app_pattern), now, address, address)
 
 
-def web_about(user_agent: str | None, now: datetime) -> devices.About:
-    """What a browser's sign-in records from its User-Agent: a known browser and system name,
-    or None for each."""
+def web_about(user_agent: str | None, now: datetime,
+              address: str | None = None) -> devices.About:
+    """What a browser's sign-in records from its User-Agent (a known browser and system name, or
+    None for each), and the `address` it came from when the server keeps addresses."""
     text = user_agent or ""
-    return devices.About("web", _first(text, _BROWSERS), _first(text, _SYSTEMS), None, now)
+    return devices.About("web", _first(text, _BROWSERS), _first(text, _SYSTEMS), None, now,
+                         address, address)
 
 
 def refreshed(about: devices.About | None, model: str | None, system: str | None,
@@ -126,6 +131,27 @@ def document(paired: tuple[devices.Device, ...], mine: Mine, caller: str) -> Dev
               reverse=True)
     rows.sort(key=lambda r: not r.this_device)
     return DevicesV1(devices=tuple(rows))
+
+
+def places_document(mine: Mine, book: places.PlaceBook, attribution: str) -> DevicePlacesV1:
+    """devices-places-v1: each of the caller's account's sign-ins (devices-v1 ids, registry order)
+    with the addresses it keeps and the places `book` names for them now."""
+    def address(text: str | None) -> DeviceAddressV1 | None:
+        if text is None:
+            return None
+        found = book.place(text)
+        if found is None:
+            return DeviceAddressV1(text, None, None, None)
+        return DeviceAddressV1(text, found.city, found.region, found.country)
+
+    rows = []
+    for _, session in mine.rows:
+        about = session.about
+        rows.append(DevicePlaceV1(row_id(session),
+                                  address(None if about is None else about.signed_in_from),
+                                  address(None if about is None else about.last_from)))
+    return DevicePlacesV1(places=tuple(rows),
+                          attribution=attribution if book.available else None)
 
 
 def names(mine: Mine, wanted: str | None, caller: str) -> tuple[str, ...] | None:

@@ -245,7 +245,7 @@ def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
         if ended:
             _write_private(settings.devices_path, devices.render(kept))
         for name in ended:
-            api.challenges.void(name)
+            api.void_challenges(name)
             left += drop_push_tokens(settings, name)
         try:
             # Tokens of a sign-in an earlier, interrupted revoke ended, and tokens bound to an

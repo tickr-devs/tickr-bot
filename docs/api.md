@@ -265,6 +265,29 @@ can always sign a busy one out. The apps send it as plain HTTP with the bearer t
 /session`; the site's page sends it on its live socket while `/devices` is in `[api]
 web_read_routes`, never over HTTP. The sign-in authority gate applies.
 
+Device addresses and places (`api/places.py`, off while `[api] device_addresses_enabled` or
+`devices_enabled` is false, then `404`). While on, a sign-in keeps the client address it came from
+(`signed_in_from`) and the one its token was last used from (`last_from`, moved only with the
+last-used time, so at most once a minute): the last `X-Forwarded-For` entry from the trusted
+proxy, whole (an IPv6 address is not cut to its prefix, a zone is dropped), kept in the device
+registry with the sign-in and nowhere else. They go when the sign-in ends: with its row at a
+sign-out, or, for a sign-in whose refresh token ran out (a browser's past its idle or absolute
+end), at the next request of any device. Turned off, every kept address goes at the next
+request of any device. No address is logged and `GET /devices` never carries one. An app shows them once
+after a fresh step-up: `POST /devices/places/challenge {}` answers `command-challenge-v1` (one
+open per sign-in, `[api] step_up_challenge_seconds`, replacing the earlier one), and `POST
+/devices/places {"challenge", "signature"}`, the challenge signed with the sign-in's step-up key
+over `tickr-device-places\n<challenge>` (ECDSA P-256 SHA-256, DER, base64; Face ID or Touch ID),
+answers `devices-places-v1`: each of the account's sign-ins by its devices-v1 `id`, with each
+address and the city, region and country the local IP-to-city file (`[api] device_places_file`,
+DB-IP IP to City Lite) names for it now, and the `attribution` to show beside them (null without
+a file). Both are plain HTTP with the bearer token on the remote port, never on the live socket.
+A try spends the challenge whatever its outcome; `409 step_up_expired` for a challenge that is
+unknown, used, expired or another sign-in's, `409 step_up_invalid` for a signature that does
+not verify (a live-on signature never does: its text starts with another purpose), `403
+biometric_required` for a sign-in without a usable step-up key (a browser's has none), `409` for a
+caller that is not a bound sign-in. The site's own way to show them comes with its passkey proof.
+
 The account's onboarding marks (`api/onboarding.py`): `GET /account/onboarding` answers
 `onboarding-v1` `{"tour_seen_at": time or null}`, when the caller's tickr.bot account finished or
 skipped the first-run tour; `POST /account/onboarding/tour-seen` with body `{}` sets it to now
