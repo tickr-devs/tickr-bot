@@ -174,8 +174,26 @@ def test_what_the_owner_confirms_is_for_the_owners_bot_only(cfg, setup, serve, r
         check(FIRST)
 
 
-def test_an_owner_without_a_bot_confirms_nothing_and_is_not_locked_out(cfg, setup, serve):
-    store, device = setup
+@pytest.fixture
+def second_user(setup):
+    """second_user(role) adds the account "2" with this role; the device that confirms for it."""
+    store, _ = setup
+
+    def add(role):
+        user = Authenticator(credential_id=b"second-credential", handle=b"second-handle")
+        with store.ceremony() as work:
+            work.add_account(Account("2", "second@example.invalid", role, True), datetime.now(UTC))
+            work.add_passkey(user.passkey(account="2"), datetime.now(UTC))
+        return user
+
+    return add
+
+
+@pytest.mark.parametrize("role", ["owner", "member"])
+def test_a_user_without_a_bot_confirms_nothing_and_is_not_locked_out(
+        cfg, setup, serve, second_user, role):
+    store, seeded = setup
+    device = seeded if role == "owner" else second_user(role)
     rules = _confirming(cfg, first=(FIRST, ("77",)))
     port = serve(rules)
     tries = [*OWNER_ROUTES] * 4
@@ -192,22 +210,37 @@ def test_an_owner_without_a_bot_confirms_nothing_and_is_not_locked_out(cfg, setu
 @pytest.mark.parametrize(("role", "first", "second", "status"), [
     ("member", (OWNER,), ("2",), 200),  # an invited person, at their own bot
     ("admin", (OWNER,), ("2",), 401),  # an admin never confirms, not even at a bot of its own
+    ("admin", (OWNER,), ("77",), 401),  # nor is it told that it has none
     ("member", (OWNER, "2"), ("77",), 401),  # signs in to another user's bot, and only that
 ])
-def test_only_a_bots_owner_confirms_there(cfg, serve, setup, route, role, first, second, status):
-    store, _ = setup
-    user = Authenticator(credential_id=b"second-credential", handle=b"second-handle")
-    with store.ceremony() as work:
-        work.add_account(Account("2", "second@example.invalid", role, True), datetime.now(UTC))
-        work.add_passkey(user.passkey(account="2"), datetime.now(UTC))
+def test_only_a_bots_owner_confirms_there(cfg, serve, second_user, route, role, first, second,
+                                          status):
+    user = second_user(role)
     port = serve(_confirming(cfg, first=(FIRST, first), second=(SECOND, second)))
     got, answer = _confirmed(port, user, route)
     assert got == status, answer
     if status == 200:
-        _, tokens, end = OWNER_ROUTES[route]
-        for token in tokens:
-            claims = _parts(answer[token])[1]
-            assert (claims["sub"], claims["aud"]) == ("2", SECOND + end)
+        _confirmed_for_second_user(answer, route, SECOND)
+
+
+def _confirmed_for_second_user(answer, route, origin):
+    _, tokens, end = OWNER_ROUTES[route]
+    for token in tokens:
+        claims = _parts(answer[token])[1]
+        assert (claims["sub"], claims["aud"]) == ("2", origin + end)
+
+
+@pytest.mark.parametrize("route", OWNER_ROUTES)
+def test_the_role_owner_confirms_nothing_at_another_users_bot(cfg, setup, serve, second_user,
+                                                              route):
+    """The account with the role `owner` signs in to a bot that trades for a member."""
+    user = second_user("member")
+    port = serve(_confirming(cfg, first=(FIRST, ("2", OWNER))))
+    status, answer = _confirmed(port, setup[1], route)
+    assert status == 401, answer
+    status, answer = _confirmed(port, user, route)
+    assert status == 200, answer
+    _confirmed_for_second_user(answer, route, FIRST)
 
 
 @pytest.mark.parametrize(("bots", "match"), [
