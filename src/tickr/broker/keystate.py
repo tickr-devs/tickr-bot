@@ -15,8 +15,7 @@ settles it. A generation is given out once, even if its change is given up: a pr
 running with an old key must not pass for one that runs the new key, and a key stored for a
 change that failed must not be taken for the next one.
 
-`broker/keyprocess.py` runs it for an environment that names a `credential_state_file`; none
-does yet.
+`broker/keyprocess.py` runs it for an environment that names a `credential_state_file`.
 """
 
 from __future__ import annotations

@@ -240,6 +240,22 @@ Each step on a running server needs the owner's yes. One environment at a time, 
    the account is the same as before.
 7. tickr-auth's `[broker] enabled` and the site's release with the pinned key open the form.
 
+### A further user's server
+
+The three settings are the release's, so they are the same on every server (`tickr.serverconfig`
+lets none differ). The steps above move a server that already trades with an env file key; a further
+user's server never gets one. Nothing is moved there and `move-in` is not run: its `tickr-bot/env`
+holds no `WEBULL_*` value, and its user enters the key on the site. In this order:
+
+1. Steps 1 and 2, before its first deploy. Without them `deploy-server.sh` refuses with
+   `keys-folder-unsafe`.
+2. Its user's account is in `config/servers/<name>.toml` (`remote_signin_accounts`) and
+   `web_session_enabled` is true there, in the release it runs. Until then no grant is accepted and
+   the site's socket is closed, so no key can be entered: the server stays without a key and its bot
+   opens nothing.
+3. `set-up <environment>`, the worker is started, and the bot is deployed. It has no key yet.
+4. Step 7 with this server's own `public-key`; its user enters the key, and step 6 is read.
+
 ## Not yet done
 
 Before keys are entered on the site: the probe of what Webull answers to a wrong key

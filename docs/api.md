@@ -3004,7 +3004,8 @@ authorization is enabled and takes its keys from the site.
   (`api/livetrading.py`), with `live_state` and `limits_to_confirm`; `live_ready` is then a
   connected key with a valid authorization for it. The API holds no credential, so a stopped bot leaves the last file: a
   reader checks `/status`. A failed write is journaled `broker-write-failed` once per stretch.
-- **POST /broker/key** (off as shipped; `[api] web_broker_keys_enabled`) hands one step of a key
+- **POST /broker/key** (`[api] web_broker_keys_enabled`, on as shipped; it takes a key for an
+  environment with a `credential_state_file`, `sandbox` today) hands one step of a key
   change to the credentials worker (`docs/broker-keys.md`, `api/keyrelay.py`). Only the site's
   page reaches it, as a `request` on its live socket; over HTTP and from an app it does not
   exist. The body has exactly these text fields, always with `environment` and `grant`:

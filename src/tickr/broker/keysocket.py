@@ -18,8 +18,7 @@ needs (`FIELDS`). One answer:
 The API may lose an answer. It must not repeat the request: the grant is spent, and a read says
 what came of it: a create by its attempt, a select or a remove by generation and pending.
 
-`broker/keyprocess.py` runs it for an environment that names a `credential_state_file`; none
-does yet.
+`broker/keyprocess.py` runs it for an environment that names a `credential_state_file`.
 """
 
 from __future__ import annotations

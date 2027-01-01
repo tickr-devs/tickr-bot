@@ -223,6 +223,12 @@ def test_the_states_are_the_workers_own():
     assert {s.value for s in enrollment.AttemptState} == set(contract.BrokerKeyAttemptState)
 
 
+def test_as_shipped_the_page_reaches_the_worker_of_the_switched_over_environment_only():
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    assert cfg.api.web_broker_keys_enabled and cfg.broker_keys.grant_key_file
+    assert _web(cfg, RULES).keys.environments == {"sandbox"}
+
+
 def test_it_is_off_with_keys_in_the_env_file_and_needs_an_environment_with_entered_keys(tmp_path):
     cfg = env_keys(config.load(ROOT / "config" / "bot.toml", root=tmp_path))
     cfg = replace(cfg, api=replace(cfg.api, web_session_enabled=True))

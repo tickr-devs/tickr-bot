@@ -38,6 +38,17 @@ def test_a_server_differs_from_the_release_only_in_its_own_values(name):
     assert serverconfig.REQUIRED <= changed <= serverconfig.OWN
 
 
+@pytest.mark.parametrize("name", SERVERS)
+def test_every_server_takes_its_broker_key_from_the_site(name):
+    """The switch is the release's: a further server never starts with an env file key."""
+    base = _values((ROOT / "config" / "bot.toml").read_text("utf-8"))
+    made = _values(serverconfig.text_for(name, ROOT))
+    switch = ("environments.sandbox.credential_state_file", "api.web_broker_keys_enabled",
+              "broker_keys.grant_key_file")
+    assert all(base[key] for key in switch)
+    assert [made[key] for key in switch] == [base[key] for key in switch]
+
+
 def test_no_two_servers_accept_the_same_sign_in():
     texts = [(ROOT / "config" / "bot.toml").read_text("utf-8"),
              *(serverconfig.text_for(name, ROOT) for name in SERVERS)]

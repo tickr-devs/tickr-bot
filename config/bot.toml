@@ -2092,7 +2092,7 @@ engine_diagnostics = ["wdc-tburst 2026-11-17 WDC 19:16 tburst 1"]
 
 [broker_keys]
 # Broker keys entered on the site (docs/broker-keys.md). Used only for an environment whose credential_state_file is
-# named; none is today.
+# named.
 # Public key (PEM) that checks the owner's grants for a key change, tickr-auth's signing key, relative to the
 # checkout; read by the credentials worker, which refuses to start with "".
 grant_key_file = "config/signin/tickr-auth.pem"
