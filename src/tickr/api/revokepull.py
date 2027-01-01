@@ -14,6 +14,16 @@ Each answer also says whether a self-service recovery of each account is open (`
 and alerted as a posted notice (api/revoke.py `take_notice`). One that cannot be kept holds back no
 event.
 
+Each request names this bot's broker keys (`keys`, by the key states), unless one cannot be read or
+the bot trades with a key that is not entered on the site. While the bot's user is being removed
+tickr-auth answers each key with a broker grant to remove it once the account is flat (`removals`,
+docs/auth.md "Invites"); it goes to the credentials worker as a page's own removal does
+(api/keyrelay.py), and the worker checks it the same way. One that fails is answered with a new
+grant at the next fetch, for as long as the key state names no removal under way. A removal under
+way is alerted once, also when only the key state tells that the worker took it; one that could not
+be handed over for `revoke_pull_alert_seconds` is alerted once too, since the bot goes on buying.
+One out of shape is logged and holds back neither an event nor another removal.
+
 A failure is tried again at the next fetch and changes nothing here. stderr gets one line when the
 outcome changes, never the token or an answer's content. `revoke_pull_alert_seconds` without one
 good answer is alerted once, and so is the return. Only https to the configured url: a redirect is
@@ -34,8 +44,11 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-from tickr.api import revoke
+from tickr.api import keyrelay, revoke
+from tickr.api.brokergrant import Action
+from tickr.api.contract import BrokerChangeKind
 from tickr.api.server import ApiServer, ApiSettings, ConfigError, RevokePull, _write_private
+from tickr.broker.keystate import KeyState, KeyStateRefused
 
 FETCHED = "fetched"  # the outcome logged for a good answer
 NO_TOKEN = "no token (run events-token)"  # noqa: S105 - an outcome, not a secret
@@ -43,6 +56,13 @@ UNREADABLE = "unreadable answer"
 TOKEN_BYTES = 32  # 256 random bits: tickr-auth keeps only its plain SHA-256
 SILENT = ("sign-outs and other security changes of the account do not reach this bot "
           "({outcome}); new sign-ins may be refused until they do")
+REMOVING = ("this bot's user is being removed: it buys no more, and its broker key ({environment}) "
+            "is deleted once the account is flat")
+STUCK = ("this bot's user is being removed, but the removal of its broker key ({environment}) does "
+         "not start ({outcome}); the bot may go on buying until it does")
+# The key state's names of a removal under way.
+REMOVALS = frozenset({BrokerChangeKind.REMOVE_NOW, BrokerChangeKind.REMOVE_WHEN_FLAT})
+TAKEN = "taken"  # the logged outcome of a removal the worker accepted
 BACK = "security changes of the account reach this bot again"
 
 
@@ -100,6 +120,21 @@ def fetch(rules: RevokePull, body: dict[str, Any],
     raise FetchError(UNREADABLE)
 
 
+def held_keys(settings: ApiSettings) -> dict[str, dict[str, Any]] | None:
+    """Each environment's broker key as the request names it; None when that is not known for
+    every key this bot may trade with."""
+    if settings.history.environment not in settings.key_states:
+        return None
+    keys = {}
+    for name, path in settings.key_states.items():
+        try:
+            record = KeyState(path, name).read()
+        except KeyStateRefused:
+            return None
+        keys[name] = {"generation": record.generation or None, "pending": record.pending}
+    return keys
+
+
 class Puller:
     """One background thread fetching and applying events until stopped."""
 
@@ -119,14 +154,23 @@ class Puller:
         self._newest = True  # until the first answer: also ask for every account's newest event
         self._last: str | None = None  # the outcome last logged
         self._unkept: str | None = None  # why a recovery notice was last not kept, as logged
+        self._misshapen = False  # whether the last removals were out of shape, as logged
+        self._removal: dict[str, str] = {}  # each environment's removal: the outcome last logged
+        self._due: set[str] = set()  # a grant came, and no removal is known to be under way yet
+        self._taken: set[str] = set()  # removals under way and not yet alerted
+        self._stuck: dict[str, float] = {}  # since when a removal could not be handed over
+        self._stuck_told: set[str] = set()  # those of them already alerted
         self._good_at = clock()  # when the last good answer came (at first: the start)
         self._silent = False  # whether the silence has been alerted
 
     def pull_once(self) -> bool:
         """Fetch and apply once; True when the next request, with what to acknowledge, goes now."""
         named = list(self._applied)
+        keys = held_keys(self.api.settings)
+        self._look_for_removals(keys or {})
         try:
-            answer = self._send(self.rules, {"delivered": named, "newest": self._newest})
+            asked = {"delivered": named, "newest": self._newest}
+            answer = self._send(self.rules, asked if keys is None else {**asked, "keys": keys})
             events = answer.get("events") if isinstance(answer, dict) else None
             sync = self.api.settings.auth_sync is not None
             if not isinstance(events, list) \
@@ -147,6 +191,7 @@ class Puller:
         self._newest = self._newest and bool(causes)
         self._outcome(f"not applied: {', '.join(sorted(causes))}" if causes else FETCHED)
         self._notices(answer.get("recoveries", []))
+        self._removals(answer.get("removals", []), keys or {})
         # With one left over the next request waits its turn: it brings the others here again, so
         # asking at once would never end.
         return bool(self._applied) and not causes
@@ -159,6 +204,77 @@ class Puller:
             self._unkept = unkept
             self._log("api revoke fetch: recovery notices "
                       + (f"not kept ({unkept})" if unkept else "kept again") + "\n")
+
+    def _look_for_removals(self, keys: dict[str, dict[str, Any]]) -> None:
+        """Learn from the key states which due removal is under way, and alert it. The worker may
+        have begun one whatever its last answer was: an earlier grant's was lost, or came late."""
+        for name in self._due & keys.keys():
+            key = keys[name]
+            if key["pending"] in REMOVALS or key == {"generation": None, "pending": None}:
+                self._due.discard(name)
+                self._taken.add(name)
+                self._removal_outcome(name, TAKEN)
+        self._tell_taken()
+
+    def _tell_taken(self) -> None:
+        for name in sorted(self._taken):
+            if self._told(REMOVING.format(environment=name)):
+                self._taken.discard(name)
+
+    def _removals(self, said: Any, keys: dict[str, dict[str, Any]]) -> None:
+        """Hand each grant to the worker; `keys` are those the request named."""
+        rows = said if isinstance(said, list) else [said]
+        due = {row["environment"]: row["grant"] for row in rows
+               if isinstance(row, dict) and isinstance(row.get("grant"), str)
+               and isinstance(row.get("environment"), str) and row["environment"] in keys}
+        misshapen = len(due) != len(rows)
+        if misshapen != self._misshapen:
+            self._misshapen = misshapen
+            self._log("api revoke fetch: removals "
+                      + ("out of shape" if misshapen else "in shape again") + "\n")
+        for name, grant in due.items():
+            self._remove_key(name, grant)
+        if not misshapen:
+            for name in self._stuck.keys() - due.keys():
+                self._unstick(name)
+            # Named as held with nothing under way, and no grant: tickr-auth wants it gone no more.
+            self._due -= {name for name, key in keys.items()
+                          if key["pending"] is None and name not in due}
+        self._tell_taken()
+
+    def _remove_key(self, environment: str, grant: str) -> None:
+        self._due.add(environment)
+        web = self.api.settings.web
+        relay = None if web is None else web.keys
+        if relay is None:
+            outcome = "broker keys from the site are off"
+        else:
+            try:
+                answer = keyrelay.relay(relay, {
+                    "action": Action.REMOVE, "environment": environment, "grant": grant})
+                outcome = TAKEN if answer.refused is None else answer.refused.text
+            except (keyrelay.BadKeyRequest, keyrelay.RelayFailed) as failed:
+                outcome = failed.cause
+        self._removal_outcome(environment, outcome)
+        if outcome == TAKEN:
+            self._due.discard(environment)
+            self._taken.add(environment)
+            self._unstick(environment)
+            return
+        since = self._stuck.setdefault(environment, self._clock())
+        if environment not in self._stuck_told \
+                and self._clock() - since >= self.rules.alert_seconds \
+                and self._told(STUCK.format(environment=environment, outcome=outcome)):
+            self._stuck_told.add(environment)
+
+    def _unstick(self, environment: str) -> None:
+        self._stuck.pop(environment, None)
+        self._stuck_told.discard(environment)
+
+    def _removal_outcome(self, environment: str, outcome: str) -> None:
+        if outcome != self._removal.get(environment):
+            self._removal[environment] = outcome
+            self._log(f"api revoke fetch: removal of the broker key ({environment}): {outcome}\n")
 
     def _outcome(self, outcome: str) -> None:
         if outcome != self._last:
