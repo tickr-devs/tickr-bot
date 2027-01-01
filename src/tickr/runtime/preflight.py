@@ -11,16 +11,17 @@ Checks, all reported, the first failure is the single cause:
    "no session today", which is not a failure;
 4. credential environment variables present: only their NAMES are checked and reported, values
    are never read beyond "set and non-empty";
-4b. an alert channel exists (`alerts.default_notifier`): Telegram is set up (`[alerts]
-   bot_token_variable` or `chat_id_variable` present, presence only). The same on every
-   operating system: without it the bot would run with no way to reach the owner, so the
-   start is refused (`alert-channel-missing`);
+4b. the main alert channel (`[alerts] main_channel`) is set up (`alerts.default_notifier`):
+   Telegram (`[alerts] bot_token_variable` or `chat_id_variable` present, presence only), or the
+   APNs push. The same on every operating system: without it the bot would run with no way to
+   reach its user, so the start is refused (`alert-channel-missing`). With the push as the main
+   channel an iPhone or iPad whose sign-in holds must be registered for alerts too
+   (`alert-push-no-device`; `alert-push-unreadable` when a file that says so cannot be read),
+   unless a trade is open: its position needs the bot more than an alert. Whether the phone's own
+   settings allow notifications cannot be proved here;
 4c. when Telegram is set up, both variables are present (a half setup is refused);
 4d. when APNs push is set up (any `[alerts] apns_*_variable` present), all three are present
-   and the key variable holds a P-256 `.p8` key in base64 (loaded, never printed). The push is only
-   ever an extra channel: it never satisfies 4b, because it reaches nobody until a phone
-   registered, its token is valid and notifications are allowed, none of which preflight can
-   prove;
+   and the key variable holds a P-256 `.p8` key in base64 (loaded, never printed);
 5. broker token folder present;
 5b. no operator stop marker (runtime/stopmarker.py): after a stop-bot command the bot stays
    stopped, and this check fails every morning, until the owner runs `tickr clear-stop`;
@@ -50,21 +51,26 @@ from enum import IntEnum, StrEnum
 from pathlib import Path
 
 from tickr import config as config_module
+from tickr.api.contract import PushPlatform, PushTokenKind
 from tickr.calendar import CalendarCause, CalendarRefused, SessionCalendar, ny_date_of
 from tickr.observers.errors import ObserverError
 from tickr.observers.loader import load_active
 from tickr.runtime import stopmarker
 from tickr.runtime.alerts import (
+    PUSH,
+    TELEGRAM,
     NotifyError,
     apns_missing,
     apns_names,
     apns_on,
     default_notifier,
     load_key,
+    main_channel_names,
     telegram_missing,
     telegram_on,
 )
 from tickr.runtime.jobtimes import PRIVATE_MODE_MASK, check_timings
+from tickr.runtime.push_tokens import UNLISTED_HOLDERS, PushTokenStore, StoreError
 from tickr.store import (
     MIGRATIONS,
     EnvironmentMismatch,
@@ -95,6 +101,8 @@ class PreflightCause(StrEnum):
     CREDENTIALS_MISSING = "credentials-missing"
     ALERT_CHANNEL_MISSING = "alert-channel-missing"
     ALERT_TELEGRAM_MISSING = "alert-telegram-missing"
+    ALERT_PUSH_NO_DEVICE = "alert-push-no-device"
+    ALERT_PUSH_UNREADABLE = "alert-push-unreadable"
     ALERT_PUSH_MISSING = "alert-push-missing"
     ALERT_PUSH_KEY_UNREADABLE = "alert-push-key-unreadable"
     ALERT_PUSH_KEY_INVALID = "alert-push-key-invalid"
@@ -378,17 +386,60 @@ def _check_alert_push(cfg: config_module.Config,
     return (Check(CheckName.ALERT_PUSH, True, "set: " + ", ".join(names)),)
 
 
-def _check_alert_channel(cfg: config_module.Config, environ: Mapping[str, str]) -> Check:
-    # No data folder: the apps' push is left out, so it can never be the channel that lets
-    # the bot start (it is an extra one; `default_notifier` never returns it alone either).
+def _phone_registered(cfg: config_module.Config, now: datetime) -> bool:
+    """Whether a phone or tablet whose sign-in still holds is registered for alert pushes. A Mac
+    does not count (it is not carried along), nor do the local app and the Simulator.
+    StoreError when the registrations, the device list or the floors cannot be read."""
+    data = cfg.root / cfg.run.data_dir
+    store = PushTokenStore(data / cfg.alerts.push_tokens_file, data / cfg.api.remote_devices_file,
+                           data / cfg.api.remote_revocation_file)
+    return any(t.kind is PushTokenKind.ALERT and t.platform is PushPlatform.IOS
+               and not t.expired(now) and name not in UNLISTED_HOLDERS
+               for (name, _), t in store.held(store.read()).items())
+
+
+def _trade_open(cfg: config_module.Config) -> bool:
+    """Whether the bot's records hold a trade not closed yet. A database that cannot be read
+    counts as none here: `_check_database` names that."""
+    try:
+        store = Store.open_readonly(cfg.database)
+        try:
+            return bool(store.query("SELECT 1 FROM trades WHERE closed_at IS NULL LIMIT 1"))
+        finally:
+            store.close()
+    except sqlite3.Error:
+        return False
+
+
+def _check_alert_channel(cfg: config_module.Config, environ: Mapping[str, str],
+                         now: datetime) -> Check:
+    main = cfg.alerts.main_channel
     if default_notifier(cfg.alerts, environ) is None:
         return Check(CheckName.ALERT_CHANNEL, False,
-                     "no alert channel: Telegram is not set up (set "
-                     f"{cfg.alerts.bot_token_variable} and {cfg.alerts.chat_id_variable}; "
-                     "the apps' push never counts; see docs/operations.md, Alerts); "
+                     f"no alert channel: {'Telegram' if main == TELEGRAM else 'the push'} is the "
+                     "main one here and is not set up "
+                     f"(set {', '.join(main_channel_names(cfg.alerts))}; another channel does "
+                     "not count; see docs/operations.md, Alerts); "
                      + ENV_FILE_HINT,
                      PreflightCause.ALERT_CHANNEL_MISSING)
-    return Check(CheckName.ALERT_CHANNEL, True, "telegram")
+    if main != PUSH:
+        return Check(CheckName.ALERT_CHANNEL, True, main)
+    try:
+        if _phone_registered(cfg, now):
+            return Check(CheckName.ALERT_CHANNEL, True, main)
+        problem = "no signed-in iPhone or iPad is registered for alerts"
+        fix, cause = ("sign in to the app on one and allow notifications",
+                      PreflightCause.ALERT_PUSH_NO_DEVICE)
+    except StoreError as exc:  # names a file and the kind of failure, never a token
+        problem = f"whether a phone is registered for alerts cannot be read ({exc})"
+        fix, cause = ("repair that file; signing in again does not help",
+                      PreflightCause.ALERT_PUSH_UNREADABLE)
+    if _trade_open(cfg):
+        # A sign-out on the phone must not keep a restarted bot from guarding the position.
+        return Check(CheckName.ALERT_CHANNEL, True,
+                     f"push, but {problem}: started because a trade is open")
+    return Check(CheckName.ALERT_CHANNEL, False,
+                 f"push is this server's main alert channel and {problem}: {fix}", cause)
 
 
 def _check_token_dir(cfg: config_module.Config) -> Check:
@@ -474,7 +525,7 @@ def run_preflight(
     calendar, session_today = _check_calendar(cfg, now)
     checks = (config_check, _check_code_version(cfg, environ), disk, calendar,
               _check_credentials(cfg, environ),
-              _check_alert_channel(cfg, environ), *_check_alert_telegram(cfg, environ),
+              _check_alert_channel(cfg, environ, now), *_check_alert_telegram(cfg, environ),
               *_check_alert_push(cfg, environ),
               _check_token_dir(cfg), _check_stop_marker(cfg), _check_database(cfg),
               _check_strategy(cfg))

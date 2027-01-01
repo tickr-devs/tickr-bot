@@ -256,6 +256,34 @@ def test_a_test_alert_only_the_feed_showed_is_1(config_path, monkeypatch, capsys
     assert main(["--config", str(config_path), "alert", "preflight-failed", "test"]) == 1
 
 
+def _main_channel(config_path, name):
+    text = config_path.read_text("utf-8")
+    config_path.write_text(text.replace('main_channel = "telegram"', f'main_channel = "{name}"'),
+                           "utf-8")
+
+
+@pytest.mark.parametrize(("showed", "code"), [("push", 0), ("telegram", 1)])
+def test_a_test_alert_counts_only_where_the_main_channel_showed_it(config_path, monkeypatch, showed,
+                                                                   code):
+    _main_channel(config_path, "push")
+    _channels(monkeypatch, **{showed: _Channel(), "feed": _Channel()})
+    assert main(["--config", str(config_path), "alert", "preflight-failed", "test"]) == code
+
+
+def test_a_test_alert_without_the_push_as_the_main_channel_names_its_variables(config_path, capsys):
+    _main_channel(config_path, "push")
+    assert main(["--config", str(config_path), "alert", "preflight-failed", "test"]) == 1
+    names = config_module.load(config_path).alerts
+    err = capsys.readouterr().err
+    assert names.apns_key_variable in err and names.bot_token_variable not in err
+
+
+def test_an_unknown_main_channel_is_refused(config_path):
+    _main_channel(config_path, "mail")
+    with pytest.raises(config_module.ConfigError, match="main_channel must be one of"):
+        config_module.load(config_path)
+
+
 @pytest.mark.parametrize("values", [
     {}, {"risk.max_open_positions": "7", "risk.max_daily_loss_usd": "400"}], ids=["none", "two"])
 def test_the_bots_start_names_the_settings_changed_from_the_apps(config_path, monkeypatch, capsys,
