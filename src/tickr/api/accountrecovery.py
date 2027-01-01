@@ -3,7 +3,8 @@ tickr-auth). While one is open, anyone who holds the account's mailbox gets the 
 wait ends, so every signed-in device is told and may cancel it.
 
 tickr-auth posts the account's state to the revoke listener (api/revoke.py, POST
-/internal/recovery): `recovery` is the open one (when the new setup opens, the browser and system
+/internal/recovery); a bot on another server gets it with every fetch of its revoke events instead
+(api/revokepull.py). `recovery` is the open one (when the new setup opens, the browser and system
 it was started from, and the token that cancels it) or null. A new one raises the
 `account-recovery` alert once; a repeat changes nothing. The state is only what tickr-auth last
 said: nothing here decides access, and the token does one thing, at tickr-auth: cancel.
@@ -15,7 +16,8 @@ tickr-auth itself, which this API never calls.
 File: {"<account id>": {"opens_at", "browser", "system", "cancel"}}, written atomically,
 owner-only. An unreadable file is refused (503), never treated as empty, on every route and by the
 listener, whose notice names one account only: tickr-auth keeps and repeats the notice. The file is
-repaired by removing it and restarting tickr-auth, which says every open recovery again at start.
+repaired by removing it: the next fetch says every open recovery again, and where notices are
+posted a restart of tickr-auth does.
 """
 
 from __future__ import annotations

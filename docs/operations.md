@@ -474,7 +474,8 @@ expected for a device you no longer use, and needs nothing else.
 ### `account-recovery`
 
 The API raises one when tickr-auth says that a self-service recovery of an account was started
-(`POST /internal/recovery`, docs/api.md): somebody opened the link sent to the account's mailbox.
+(`POST /internal/recovery`, or with the fetched revoke events where `[api] revoke_pull_url` is set;
+docs/api.md): somebody opened the link sent to the account's mailbox.
 It names the account, the browser and system it was started from and when the wait ends. After that
 the mailbox gets a link that sets up a new passkey, and every signed-in device is signed out. If
 that was not you, cancel it before then: in a signed-in app with Face ID or Touch ID, with the
@@ -482,8 +483,9 @@ cancel link in the email, or by signing in with a passkey or the password and co
 the mailbox's password, because somebody else can read it. It cannot be switched off and goes to the
 alerts feed; the watchdog relays it to Telegram and push like `device-session`. The end of a
 recovery raises nothing. When the alert says that the API's file of recoveries is unreadable, no app
-can show or cancel one: remove `[api] account_recovery_file` from the data folder and restart
-tickr-auth, which says every open recovery again.
+can show or cancel one: remove `[api] account_recovery_file` from the data folder. A bot that
+fetches gets every open recovery again with its next fetch, and nothing is restarted; on
+tickr-auth's own server restart tickr-auth, which then says each of them again.
 
 ### `auth-authority`
 

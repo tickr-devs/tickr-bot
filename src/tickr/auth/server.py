@@ -312,7 +312,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             `delivered`: ids it has applied since it last asked. `newest`: also the newest event of
             each of its accounts, applied before or not (it asks so when it starts, so a bot
             restored from an older backup gets its floors back). The answer holds only events of
-            the bot's own accounts, and an acknowledgment counts for those only."""
+            the bot's own accounts, and an acknowledgment counts for those only. `recoveries`:
+            whether a self-service recovery of each account is open (tickr.auth.notices)."""
             header = self.headers.get("Authorization") or ""
             digest = hashlib.sha256(header.removeprefix(BEARER).encode("utf-8")).hexdigest()
             bot = next((b for b in cfg.bots.values() if header.startswith(BEARER)
@@ -335,7 +336,10 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             if newest:
                 due += [e for e in store.newest_events()
                         if e.account in bot.accounts and e not in due]
-            return Answer(HTTPStatus.OK, {"events": [as_sent(e) for e in due]})
+            told = [] if service.notifier is None else \
+                service.notifier.said_to(bot.accounts, datetime.now(UTC))
+            return Answer(HTTPStatus.OK, {"events": [as_sent(e) for e in due],
+                                          "recoveries": told})
 
         def _methods(self, body: dict[str, Any], address: str) -> Answer:
             """The sign-in methods this service serves now, by name, so an app shows the others

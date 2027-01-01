@@ -10,6 +10,10 @@ grant for its account. The first good answer of a process also holds the newest 
 account (`newest`), applied before or not, so a bot restored from an older backup gets its floors
 back; events are idempotent.
 
+Each answer also says whether a self-service recovery of each account is open (`recoveries`), kept
+and alerted as a posted notice (api/revoke.py `take_notice`). One that cannot be kept holds back no
+event.
+
 A failure is tried again at the next fetch and changes nothing here. stderr gets one line when the
 outcome changes, never the token or an answer's content. `revoke_pull_alert_seconds` without one
 good answer is alerted once, and so is the return. Only https to the configured url: a redirect is
@@ -114,6 +118,7 @@ class Puller:
         self._applied: list[str] = []  # event ids to acknowledge with the next request
         self._newest = True  # until the first answer: also ask for every account's newest event
         self._last: str | None = None  # the outcome last logged
+        self._unkept: str | None = None  # why a recovery notice was last not kept, as logged
         self._good_at = clock()  # when the last good answer came (at first: the start)
         self._silent = False  # whether the silence has been alerted
 
@@ -141,9 +146,19 @@ class Puller:
         # Asked again until every newest event is applied: one that was not is in no floor yet.
         self._newest = self._newest and bool(causes)
         self._outcome(f"not applied: {', '.join(sorted(causes))}" if causes else FETCHED)
+        self._notices(answer.get("recoveries", []))
         # With one left over the next request waits its turn: it brings the others here again, so
         # asking at once would never end.
         return bool(self._applied) and not causes
+
+    def _notices(self, said: Any) -> None:
+        refused = [revoke.take_notice(self.api, notice)
+                   for notice in (said if isinstance(said, list) else [said])]
+        unkept = next((r.cause for r in refused if r is not None), None)
+        if unkept != self._unkept:
+            self._unkept = unkept
+            self._log("api revoke fetch: recovery notices "
+                      + (f"not kept ({unkept})" if unkept else "kept again") + "\n")
 
     def _outcome(self, outcome: str) -> None:
         if outcome != self._last:
