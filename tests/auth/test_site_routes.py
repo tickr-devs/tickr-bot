@@ -8,16 +8,19 @@ import json
 import threading
 import tomllib
 from dataclasses import replace
+from datetime import UTC, datetime
 from http.server import ThreadingHTTPServer
 
 import pytest
+from authenticator import OWNER
 from conftest import CONFIG
 from test_factors import GOOD, _proof
 from test_factors import factors as factors  # noqa: F401 - the fixture
 from test_mail import OUTBOX_BOX
+from test_recovery import _replace_key
 from test_recovery_codes import CODE_KEYS
 
-from tickr.auth import config, flows, grant, mail, passkey, recoverycodes, server
+from tickr.auth import config, flows, grant, mail, passkey, recovery, recoverycodes, server
 from tickr.auth.store import Refusal
 
 SITE = "https://tickr.bot"
@@ -177,3 +180,14 @@ def test_each_method_follows_its_own_switch(factors, cfg, rsa_key, change, expec
     handler = server.handler(svc)
     answer = handler.__new__(handler)._methods({}, "127.0.0.1")  # noqa: SLF001
     assert answer.body == {"methods": expected}
+
+
+def test_an_approved_replacement_passkey_keeps_the_system_it_was_made_on(serve, factors, cfg):
+    f, store, _ = factors
+    port = serve(cfg)
+    started, _, created = _replace_key(f, recovery.approve(cfg, store, OWNER, datetime.now(UTC)))
+    assert _call(port, "POST", "/recovery/register/finish", {
+        "registration": started["registration"], "credential": created}, SITE,
+        {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}) == (
+            200, {"status": "ok"})
+    assert [row[1] for row in store.read().passkey_list(OWNER)] == ["macOS"]

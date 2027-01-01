@@ -196,7 +196,7 @@ def _owner_proof(port, owner, purpose="member-invite"):
 
 
 def test_the_site_invites_and_registers_the_first_passkey(factors, serving):
-    start, _, owner = serving
+    start, store, owner = serving
     port = start()
     status, made = _call(port, "/invite/create", {"proof": _owner_proof(port, owner),
                                                   "email": EMAIL})
@@ -207,8 +207,10 @@ def test_the_site_invites_and_registers_the_first_passkey(factors, serving):
     device = _device(started["options"])
     status, opened = _call(port, "/invite/register/finish", {
         "registration": started["registration"],
-        "credential": device.registration(started["options"]["challenge"])})
+        "credential": device.registration(started["options"]["challenge"])},
+        agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")
     assert status == 200 and opened["missing"] == ["password", "totp"], opened
+    assert [row[1] for row in store.read().passkey_list(made["account"])] == ["macOS"]
     assert _call(port, "/invite/register/start", {"invite": made["invite"]}) == \
         (401, {"error": "invite_refused"})
     assert _call(port, "/invite/create", {"proof": _owner_proof(port, owner),

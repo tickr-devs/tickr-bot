@@ -312,6 +312,7 @@ def test_a_recovery_through_the_service_ends_in_a_sign_in(ready, on, rsa_key):
             "registration": started["registration"],
             "credential": device.registration(started["options"]["challenge"])})
         assert status == 200 and held["missing"] == ["password", "totp"]
+        assert [row[1] for row in store.read().passkey_list(OWNER)] == [FROM["system"]]
         # [invite] is off: the setup routes answer for a recovered account all the same.
         assert post("/setup/password", {"setup": held["setup"], "password": GOOD}) == (
             200, {"missing": ["totp"]})

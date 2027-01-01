@@ -44,7 +44,11 @@ def _proof(port, device, purpose):
 
 
 def _second(store, account=OWNER, **made):
-    """One more passkey of the account, written as a registration leaves it."""
+    """The id of one more passkey of the account, written as a registration leaves it."""
+    return grant.b64(_added(store, account, **made).credential_id)
+
+
+def _added(store, account=OWNER, **made):
     device = Authenticator(secrets.token_bytes(16))
     with store.ceremony() as work:
         held = work.passkeys_of(account)
@@ -52,7 +56,8 @@ def _second(store, account=OWNER, **made):
         if held:
             key = replace(key, user_handle=held[0].user_handle)
         work.add_passkey(key, datetime.now(UTC))
-    return grant.b64(key.credential_id)
+    device.handle = key.user_handle
+    return device
 
 
 def _listed(port, answer):
@@ -137,6 +142,19 @@ def test_removing_a_passkey_ends_the_sign_ins_and_keeps_the_last_one(page):
     assert store.read().account(OWNER).security_version == before + 1
     _acknowledged(store)
     assert _signed_in(port, device)[0] == 200
+
+
+def test_a_passkey_may_remove_itself(page):
+    port, store, device, _, _ = page
+    other = _added(store)
+    before = store.read().account(OWNER).security_version
+    status, changed = _call(port, "/passkey/remove", {
+        "proof": _proof(port, device, "passkey-remove"), "id": grant.b64(device.credential_id)})
+    assert status == 200 and changed["status"] == "ok"
+    assert store.read().account(OWNER).security_version == before + 1
+    _acknowledged(store)
+    assert _signed_in(port, device)[0] == 401
+    assert _signed_in(port, other)[0] == 200
 
 
 def test_a_passkey_of_another_account_or_a_proof_for_another_change_removes_nothing(page):
