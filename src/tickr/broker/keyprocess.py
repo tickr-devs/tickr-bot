@@ -8,11 +8,12 @@ with `--config` (default config/bot.toml):
 - `set-up <environment>`: make the first key state, which says that no key is connected, and the
   folder of the sealed keys. Once per environment: a state that was lost is never made again
   here, because its count of generations is lost with it;
-- `move-in <environment> --account-ending <digits>`: with `serve` and the bot stopped, the
-  account flat and no key connected (that the bot is stopped is the caller's to see to): take the key the bot's env file holds (read from standard input) into the sealed store, checked
-  with the broker as a key from the site is. The account is named by the last digits of its number,
-  because the bot may trade another one than the file says (broker/choice.py). Prints no part of
-  the key. The env file is not changed, so an older release still starts with it.
+- `move-in <environment> --account-ending <digits>`: with `serve` and the bot stopped, the account
+  flat and no key connected (that the bot is stopped is the caller's to see to): take the key the
+  bot's env file holds (read from standard input) into the sealed store, checked with the broker
+  as a key from the site is. The account is named by the last digits of its number, because the
+  bot may trade another one than the file says (broker/choice.py). Prints no part of the key. The
+  env file is not changed, so an older release still starts with it.
 
 It runs under an account of its own, listens on no port and is the only
 process that holds the key which opens what the site sealed.
