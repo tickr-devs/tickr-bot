@@ -105,6 +105,32 @@ def test_idle_run_writes_status_and_stops_cleanly(tmp_path):
     assert bot.store.journal("shutdown-clean")
 
 
+def test_trade_event_reports_are_journaled_while_running_and_after_the_stop(tmp_path):
+    class Wakes:
+        """A subscription accepted in the first pass and refused as the bot stops."""
+
+        reports = [{"state": "accepted"}]
+
+        def start(self) -> None: ...
+
+        def stop(self, timeout: float) -> None:
+            seen.extend(r.body["state"] for r in bot.store.journal("trade-events"))
+            self.reports = [{"state": "refused"}]
+
+        def take_reports(self) -> list[dict]:
+            taken, self.reports = self.reports, []
+            return taken
+
+    seen: list[str] = []
+    bot = Bot(tmp_path)
+    bot.service.trade_events = Wakes()
+    assert bot.run(3)
+    assert seen == ["accepted"]
+    rows = bot.store.journal("trade-events")
+    assert [r.body["state"] for r in rows] == ["accepted", "refused"]
+    assert {r.run_id for r in rows} == {bot.engine.run_id}
+
+
 def test_entries_not_wired_is_the_block_reason_while_running(tmp_path):
     bot = Bot(tmp_path)
     bot.engine.recover()

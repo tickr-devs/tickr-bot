@@ -239,6 +239,9 @@ subscription held for 35 min without ending; 104 Ping, 1 SubscribeSuccess and 7 
   pass never starves the others; `detail-woken` journal row).
   The loop's spacing and `detail_reads_per_step` are unchanged, so the request budget is too.
   Nothing is sent and nothing is recorded from an event; Detail stays the truth.
+  Whether Webull accepts the subscription is in the journal: `trade-events` rows hold the state
+  (`accepted`, `refused`, `off`), the cause, the last acceptance and the code of the last end; a
+  refusal is a log warning too.
 
 Open questions (probe `tickr probe-trade-events`, docs/manual-trade.md):
 - E1 latency vs polling: seconds an event arrives before the Detail / open-orders poll (or the

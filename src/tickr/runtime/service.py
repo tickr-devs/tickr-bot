@@ -73,7 +73,7 @@ from tickr.runtime.liveprotection import ADOPTED as PROTECTION_ADOPTED
 from tickr.runtime.liveprotection import IGNORED as PROTECTION_IGNORED
 from tickr.runtime.liveprotection import Adoption, LiveProtection, toml_text
 from tickr.runtime.protection import LatencyLog, busy
-from tickr.runtime.trade_events import TradeEventWakes
+from tickr.runtime.trade_events import TRADE_EVENTS, TradeEventWakes
 from tickr.runtime.watchdog import (
     BYTES_PER_MB,
     DiskFree,
@@ -874,6 +874,15 @@ class Service:
                                                           "detail": str(exc)},
                                          run_id=self.engine.run_id)
 
+    def _journal_trade_events(self) -> None:
+        """What the trade-events thread reported about its subscription (`trade-events` rows)."""
+        reports = [] if self.trade_events is None else self.trade_events.take_reports()
+        if not reports:
+            return
+        with self.engine.store.transaction():
+            for body in reports:
+                self.engine.store.append(TRADE_EVENTS, body, run_id=self.engine.run_id)
+
     def _protect_first(self) -> bool:
         """True when strategy work may run this pass: no entry working, every fill covered by
         a verified stop (outside the regular session: by the bot's own watch), no exit in
@@ -1574,6 +1583,7 @@ class Service:
             due = monotonic() - last_reconcile >= float(orders.reconcile_interval_seconds)
             self._observe(reconcile=due)
             self._record_latency()
+            self._journal_trade_events()
             self._strategy_pass(monotonic)
             if due:
                 last_reconcile = monotonic()
@@ -1583,6 +1593,7 @@ class Service:
         clean = drain(self.engine, sleep=sleep, monotonic=monotonic)
         if self.trade_events is not None:
             self.trade_events.stop(float(orders.detail_poll_seconds))
+            self._journal_trade_events()
         self.state = api.BotState.STOPPED
         if self._progress is not None and self.stopped_by == self._progress[0]:
             cid, mode, _, _ = self._progress
