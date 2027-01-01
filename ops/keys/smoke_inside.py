@@ -9,45 +9,26 @@ import sys
 import time
 from pathlib import Path
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-
 from tickr import config as config_module
 from tickr import version
 
-GRANT_KEY = Path("/tmp/grant.pem")
 SECRETS = Path("/tmp/secrets.json")
 WORKER = [sys.executable, "-m", "tickr.broker.keyprocess", "--config"]
 WAIT_SECONDS, STEP_SECONDS = 20, 0.2
 
-shipped = version.CODE_ROOT / "config" / "bot.toml"
-keys = config_module.load(shipped).broker_keys
-state = Path(keys.state_dir) / "sandbox.json"
-# The shipped file with the one environment switched on; the folder layout is the checkout's,
-# because the other files the loader reads are found beside it.
-text = shipped.read_text("utf-8")
-for name, value in (("credential_state_file", state), ("grant_key_file", GRANT_KEY)):
-    assert f'\n{name} = ""\n' in text, name
-    text = text.replace(f'\n{name} = ""\n', f'\n{name} = "{value}"\n', 1)
-root = Path("/tmp/root")
-(root / "config").mkdir(parents=True)
-for item in shipped.parent.iterdir():
-    if item.name != shipped.name:
-        (root / "config" / item.name).symlink_to(item)
-chosen = root / "config" / shipped.name
-chosen.write_text(text, "utf-8")
-
-GRANT_KEY.write_bytes(rsa.generate_private_key(65537, 2048).public_key().public_bytes(
-    serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+shipped = version.CODE_ROOT / "config" / "bot.toml"  # as the server's worker reads it
+config = config_module.load(shipped)
+keys = config.broker_keys
+state = Path(config.environments["sandbox"].credential_state_file)
 # The shared folders take their group and setgid bit from the mount above them.
 for folder, mode in ((keys.store_dir, 0o700), (keys.state_dir, 0o755), (keys.socket_dir, 0o750),
                      (keys.handover_dir, 0o750), (keys.report_dir, 0o755)):
     Path(folder).mkdir(mode)
 
-subprocess.run([*WORKER, chosen, "new-keys", "--out", SECRETS], check=True)
+subprocess.run([*WORKER, shipped, "new-keys", "--out", SECRETS], check=True)
 os.environ.update(json.loads(SECRETS.read_text("ascii")))
-subprocess.run([*WORKER, chosen, "set-up", "sandbox"], check=True)
-served = subprocess.Popen([*WORKER, chosen, "serve"])
+subprocess.run([*WORKER, shipped, "set-up", "sandbox"], check=True)
+served = subprocess.Popen([*WORKER, shipped, "serve"])
 try:
     door = Path(keys.socket_dir) / "sandbox.sock"
     until = time.monotonic() + WAIT_SECONDS
