@@ -493,8 +493,9 @@ recipient name in both configs. Turn enrollment off in the next deploy.
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
 writes one like the grant key. New values are sealed with the newest; to rotate, append a
-version, run `reseal`, then drop the old entry once the mail queued before it is gone (`reseal`
-leaves mail as it is). The grant signing key: base64 PKCS#8 DER in the variable named by
+version, run `reseal`, then drop the old entry once the mail queued before it is gone and
+every recovery opened before it is over and told (`reseal` leaves the `mails` and `notices` tables as
+they are). The grant signing key: base64 PKCS#8 DER in the variable named by
 `[grant] key_variable`, read once at start, never logged. `new-grant-key --out <file>` writes a
 new one to a 0600 file (never the terminal); `public-key` prints its public half for the bot's
 `[api] web_signin_key_file` (the site's grants) and `remote_signin_key_file` (the apps').
@@ -605,10 +606,12 @@ cancel token of its own, then null once it is over, whatever ended it. It raises
 (Telegram and push) and hands the token to a signed-in app after Face ID or Touch ID
 (docs/api.md, "/signin/recovery"). A failed notice is retried with the `[revoke]` waits, apart from the
 revoke outbox, so it holds back no grant. The token is kept sealed with the data key
-until the end is told (so an old data key is dropped only after that); a restart says an open recovery again.
+until the end is told (so an old data key is dropped only after that); a restart says an open recovery again. The mail
+of the start names the signed-in apps only to an account the trading API is told of. A notice left of
+an account that is posted no events any more is dropped unsent.
 
 Somebody who reads the mailbox can therefore take the account only if, for the whole wait, nobody
-opens the mail or the notice that says so and nobody signs in.
+opens the mail that says so, or the notice where there is one, and nobody signs in.
 
 ## Recovery
 

@@ -25,11 +25,6 @@ services:
     # at start) and Caddy on the host forwards /auth/v1 to it. What this uid may reach on the
     # host (loopback ports, instance metadata) is limited by the host's firewall rules for it.
     network_mode: host
-    # The SES endpoint ([email] ses_region) is the host's mail relay (tickr-infra,
-    # tickr-auth-mail.socket): this uid reaches no resolver and no other machine. TLS still ends at
-    # SES, checked against this name.
-    extra_hosts:
-      - "email.us-east-1.amazonaws.com:127.0.0.2"
     init: true
     read_only: true
     tmpfs:

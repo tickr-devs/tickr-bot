@@ -24,19 +24,16 @@ from typing import Any
 from tickr.auth import revoker
 from tickr.auth.config import AuthConfig
 from tickr.auth.secretbox import SecretBox
-from tickr.auth.store import RECOVERY, Account, Ceremony, Store
+from tickr.auth.store import RECOVERY, Ceremony, Store
 
 SEAL_PURPOSE = "recovery-notice"
 
 
-def keep(work: Ceremony, cfg: AuthConfig, box: SecretBox, account: Account,
-         cancel_token: str) -> None:
+def keep(work: Ceremony, box: SecretBox, account_id: str, cancel_token: str) -> None:
     """Have the trading API told of the recovery just opened, in the transaction that opens it.
-    It is the bot the revoke events are posted to: another bot's account, or one with no bot, is
-    unknown to it, and it would refuse the notice for good."""
-    if account.id in cfg.posted_accounts:
-        work.set_notice(account.id, box.seal(cancel_token.encode("ascii"), account.id,
-                                             SEAL_PURPOSE))
+    Only for an account it is posted the revoke events of (`AuthConfig.posted_accounts`): any other
+    is unknown to it, and it would refuse the notice for good."""
+    work.set_notice(account_id, box.seal(cancel_token.encode("ascii"), account_id, SEAL_PURPOSE))
 
 
 def body(account_id: str, recovery: dict[str, Any] | None) -> bytes:
@@ -59,11 +56,12 @@ class Notifier:
         self._reported: str | None = None  # the failed outcome last written
 
     def tell_once(self, now: datetime | None = None) -> bool:
-        """Say what is not said yet; True when nothing is left. An error is a failed round."""
+        """Say what is not said yet; True when nothing is left. An error fails only the account it
+        is about: the others are still told."""
         now = now or datetime.now(UTC)
         try:
-            outcomes = [self._tell(account_id, sealed, now)
-                        for account_id, sealed in self.store.read().notices()]
+            rows = self.store.read().notices()
+            outcomes = [self._outcome(account_id, sealed, now) for account_id, sealed in rows]
         except Exception as exc:  # noqa: BLE001 - the sender must outlive any one failure
             outcomes = [type(exc).__name__]
         failed = next((o for o in outcomes if o != revoker.DELIVERED), None)
@@ -72,6 +70,20 @@ class Notifier:
             sys.stderr.write("auth notices: " + (f"a recovery notice is not delivered ({failed})"
                              if failed else "delivered after failures") + "\n")
         return failed is None
+
+    def _outcome(self, account_id: str, sealed: bytes, now: datetime) -> str:
+        try:
+            if account_id not in self.cfg.posted_accounts:  # moved since: refused there for good
+                self._end(account_id, sealed)
+                return revoker.DELIVERED
+            return self._tell(account_id, sealed, now)
+        except Exception as exc:  # noqa: BLE001 - e.g. a token whose data key is gone
+            return type(exc).__name__
+
+    def _end(self, account_id: str, sealed: bytes) -> None:
+        self._said.discard(sealed)
+        with self.store.ceremony() as work:
+            work.end_notice(account_id, sealed)  # not the row of a recovery opened since
 
     def _tell(self, account_id: str, sealed: bytes, now: datetime) -> str:
         held = self.store.read().pending_of(account_id, RECOVERY, now.timestamp())
@@ -91,9 +103,7 @@ class Notifier:
         if recovery is not None:
             self._said.add(sealed)
         else:
-            self._said.discard(sealed)
-            with self.store.ceremony() as work:
-                work.end_notice(account_id, sealed)  # not the row of a recovery opened since
+            self._end(account_id, sealed)
         return outcome
 
     def wake(self) -> None:

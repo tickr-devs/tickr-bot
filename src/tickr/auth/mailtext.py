@@ -16,7 +16,7 @@ from typing import Any
 PASSWORD_RESET = "password-reset"  # mail kinds; values: token, language
 PASSWORD_CHANGED = "password-changed"  # values: language
 RECOVERY_LINK = "recovery-link"  # values: token, wait (seconds), language
-RECOVERY_STARTED = "recovery-started"  # values: token (to cancel), opens_at, language
+RECOVERY_STARTED = "recovery-started"  # values: token (to cancel), opens_at, apps, language
 RECOVERY_READY = "recovery-ready"  # values: token (to set up), wait (seconds), language
 RECOVERY_MAILS = (RECOVERY_LINK, RECOVERY_STARTED, RECOVERY_READY)  # end with the recovery
 ENGLISH, SPANISH = "en", "es"
@@ -35,6 +35,12 @@ MONTHS = {ENGLISH: ("January", "February", "March", "April", "May", "June", "Jul
                     "September", "October", "November", "December"),
           SPANISH: ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
                     "septiembre", "octubre", "noviembre", "diciembre")}
+
+
+# Said only to an account whose signed-in apps are told of its recovery (`apps`).
+APPS = {ENGLISH: "You can also cancel in any signed-in tickr.bot app, with Face ID or Touch ID. ",
+        SPANISH: "También puedes cancelar en cualquier app de tickr.bot con la sesión iniciada, "
+                 "con Face ID o Touch ID. "}
 
 
 class Unwritable(Exception):
@@ -122,18 +128,16 @@ KINDS = {
             "On $opens, anyone with this email can set up a new passkey and sign every device "
             "out. If that’s you, do nothing.",
             "It wasn’t me: cancel",
-            "You can also cancel in any signed-in tickr.bot app, with Face ID or Touch ID. Signing "
-            "in cancels it too, with your passkey or with your password and the code from your "
-            "authenticator app.",
+            "${apps}Signing in cancels it too, with your passkey or with your password and the "
+            "code from your authenticator app.",
             "You get this because recovery was started for $email."),
         SPANISH: _Text(
             "Empezó la recuperación de tu cuenta",
             "El $opens, cualquiera que tenga este correo podrá crear una llave de acceso nueva y "
             "cerrar la sesión en todos los dispositivos. Si eres tú, no hagas nada.",
             "No fui yo: cancelar",
-            "También puedes cancelar en cualquier app de tickr.bot con la sesión iniciada, con "
-            "Face ID o Touch ID. Iniciar sesión también la cancela, con tu llave de acceso o con "
-            "tu contraseña y el código de tu app de autenticación.",
+            "${apps}Iniciar sesión también la cancela, con tu llave de acceso o con tu contraseña "
+            "y el código de tu app de autenticación.",
             "Recibes esto porque se inició la recuperación de $email.")}),
     RECOVERY_READY: _Kind("key", "/account/recover/setup#$token", {
         ENGLISH: _Text(
@@ -188,6 +192,8 @@ def _render(kind: str, email: str, values: dict[str, Any], origin: str) -> Messa
     known = {**values, "email": email, "lasts": _span(values["lasts"], language)}
     if "opens_at" in values:
         known["opens"] = _moment(datetime.fromtimestamp(values["opens_at"], UTC), language)
+    if "apps" in values:
+        known["apps"] = APPS[language] if values["apps"] else ""
     if "wait" in values:
         known["wait"] = _span(values["wait"], language)
     said = {name: Template(getattr(text, name)).substitute(known)
