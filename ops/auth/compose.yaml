@@ -71,7 +71,8 @@ services:
     # once at this share, so sign-ins stay fast and the bot keeps the rest.
     cpus: 0.5
     # Processes and threads: one process with [server] max_concurrent_requests request threads,
-    # the revoke sender and the accept loop; 64 bounds a runaway.
+    # the revoke sender, the mail worker, the recovery notifier and the accept loop; 64 bounds a
+    # runaway.
     pids_limit: 64
     # When the host runs out of memory the kernel kills this service first, never the bot.
     oom_score_adj: 1000

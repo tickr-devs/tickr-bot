@@ -1,7 +1,8 @@
 """`python -m tickr.auth <command>` (each takes `--config`, default config/auth.toml):
 
-- `serve`: run the service (needs the grant key variable, and the revoke token variable while
-  `[revoke] enabled`).
+- `serve`: run the service (needs the grant key variable; the data key variable while a passkey,
+  password or TOTP route is on; the revoke token variable while `[revoke] enabled`; the two SES
+  variables while `[email] enabled`).
 - `add-account --id <account id> --email <address> --role owner|admin`: add an account. The id
   is the one the bot lists in `[api] remote_signin_accounts` (the grant's `sub`).
 - `import-passkeys --file <export.json>`: add the login passkeys of a JSON export (a list of

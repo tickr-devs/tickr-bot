@@ -327,10 +327,9 @@ def test_a_recovery_through_the_service_ends_in_a_sign_in(ready, on, rsa_key):
         httpd.server_close()
 
 
-def test_the_shipped_config_keeps_it_off_and_needs_mail(cfg):
-    assert cfg.self_recovery.enabled is False
+def test_self_recovery_needs_mail(cfg):
     raw = config.tomllib.loads(config.Path(config.__file__).parents[3].joinpath(
         "config", "auth.toml").read_text("utf-8"))
-    raw["self_recovery"]["enabled"] = True
+    raw["email"]["enabled"] = raw["reset"]["enabled"] = False
     with pytest.raises(config.ConfigError, match=r"\[self_recovery\] enabled: needs \[email\]"):
         config.parse(raw, cfg.root)

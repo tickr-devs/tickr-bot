@@ -584,13 +584,14 @@ the attempt is given back, the mail stays queued and the worker waits
 The sender is `src/tickr/auth/sesmail.py`: Amazon SES API v2 through the pinned botocore, with
 the credentials from `[email] ses_key_id_variable` / `ses_secret_variable` only, the bundled trust
 store, no ambient proxy, endpoint or config file, one attempt per claim and timeouts inside
-`[email] claim_seconds`. `[email] enabled` is still refused at load: turning mail on is its own
-change. The two SES variables are read only then.
+`[email] claim_seconds`. The two SES variables are read only while `[email] enabled` is true; the
+service then does not start without them.
 
 On the server this uid reaches no resolver and no other machine. `ops/auth/compose.yaml` maps the
 SES endpoint's name to the host's mail relay on 127.0.0.2 (tickr-infra, `tickr-auth-mail.socket`),
 which passes the bytes on; TLS still ends at SES. Before the relay is installed nothing listens
-there, so it comes before `[email] enabled`.
+there, so it comes before tickr-auth starts with mail on. The breached-password service has no such
+relay: on the server that check is always unavailable, and a new password is accepted without it.
 
 ## Forgotten password
 
@@ -703,5 +704,5 @@ running `recover`.
 
 ## Not yet here
 
-Mail activation (`[email] enabled`), and the recovery handoff (codes and approvals stay off with it); the service's image,
+The recovery handoff (codes and approvals stay off with it); the service's image,
 OS user, secret delivery and proxy path (tickr-infra); and allauth retired. The site's and the apps' sign-in are on.

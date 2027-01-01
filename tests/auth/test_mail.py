@@ -295,12 +295,10 @@ def test_a_queued_mail_that_lost_its_text_is_dropped_and_holds_nothing_back(mail
     assert box.send_one(mailer, now=later) and len(mailer.sent) == 1
 
 
-def test_the_shipped_config_keeps_mail_off_and_refuses_turning_it_on(cfg):
-    assert cfg.email.enabled is False
+def test_bad_mail_settings_are_refused_at_load(cfg):
     raw = config.tomllib.loads(config.Path(config.__file__).parents[3].joinpath(
         "config", "auth.toml").read_text("utf-8"))
     for key, value, cause in (
-            ("enabled", True, "not activated yet"),
             ("ses_secret_variable", raw["secrets"]["data_key_variable"], "same variable as"),
             ("resend_seconds", raw["email"]["request_window_seconds"] + 1, "resend_seconds")):
         with pytest.raises(config.ConfigError, match=cause):

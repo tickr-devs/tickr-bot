@@ -557,11 +557,6 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError("[email] sender: one plain address")
     if not REGION.fullmatch(cfg.email.ses_region):
         raise ConfigError("[email] ses_region: an AWS region name")
-    if cfg.email.enabled:
-        # The sender (sesmail) is built and tested offline, but turning real mail on is
-        # its own reviewed change with working credentials and transport, so configuration
-        # alone cannot do it.
-        raise ConfigError("[email] enabled: not activated yet (activation is its own change)")
     if not MIN_HANDLE_BYTES <= cfg.recovery.handle_bytes <= MAX_HANDLE_BYTES:
         raise ConfigError(f"[recovery] handle_bytes: {MIN_HANDLE_BYTES} to {MAX_HANDLE_BYTES}")
     if cfg.recovery.code_bytes < MIN_CODE_BYTES:

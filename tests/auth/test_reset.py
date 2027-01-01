@@ -307,11 +307,10 @@ def test_only_the_site_asks_and_a_repeat_says_how_long_to_wait(served, on):
     assert "password_reset" not in _call(port, "POST", "/methods", {})[1]["methods"]
 
 
-def test_the_shipped_config_keeps_reset_off_and_needs_mail(cfg):
-    assert cfg.reset.enabled is False
+def test_reset_needs_mail(cfg):
     raw = config.tomllib.loads(config.Path(config.__file__).parents[3].joinpath(
         "config", "auth.toml").read_text("utf-8"))
-    raw["reset"]["enabled"] = True
+    raw["email"]["enabled"] = raw["self_recovery"]["enabled"] = False
     with pytest.raises(config.ConfigError, match=r"\[reset\] enabled: needs \[email\]"):
         config.parse(raw, cfg.root)
 
