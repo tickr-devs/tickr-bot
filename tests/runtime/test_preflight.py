@@ -517,12 +517,7 @@ def test_a_registration_that_reaches_no_phone_does_not_count(config_path, regist
     assert _run(config_path, environ).cause is PreflightCause.ALERT_PUSH_NO_DEVICE
 
 
-@pytest.mark.parametrize(("closed_at", "starts"), [
-    (None, True), ("2026-11-16T14:00:00Z", False)])
-def test_a_signed_out_phone_does_not_keep_the_bot_from_an_open_trade(
-        config_path, closed_at, starts):
-    environ = _push_is_main(config_path)
-    _register(config_path, session_family=None)
+def _trade(config_path: Path, closed_at: str | None) -> None:
     cfg = config_module.load(config_path)
     store = Store.open(cfg.database, busy_timeout_seconds=1)
     run = store.start_run(environment=cfg.environment_name, config_digest="0", strategy="s",
@@ -534,6 +529,15 @@ def test_a_signed_out_phone_does_not_keep_the_bot_from_an_open_trade(
             "VALUES ('t', ?, 'ABC', ?, '1', '5', '4', '1', '2026-11-16T13:00:00Z', ?)",
             (run, "closed" if closed_at else "open", closed_at))
     store.close()
+
+
+@pytest.mark.parametrize(("closed_at", "starts"), [
+    (None, True), ("2026-11-16T14:00:00Z", False)])
+def test_a_signed_out_phone_does_not_keep_the_bot_from_an_open_trade(
+        config_path, closed_at, starts):
+    environ = _push_is_main(config_path)
+    _register(config_path, session_family=None)
+    _trade(config_path, closed_at)
     result = _run(config_path, environ)
     assert result.blocks_start is not starts
     assert result.cause is (None if starts else PreflightCause.ALERT_PUSH_NO_DEVICE)
@@ -559,6 +563,19 @@ def test_an_unreadable_file_is_named_and_does_not_count_as_a_phone(config_path, 
     result = _run(config_path, environ)
     assert result.cause is PreflightCause.ALERT_PUSH_UNREADABLE and result.blocks_start
     assert named in result.summary() and "ab" * 32 not in result.summary()
+
+
+def test_an_unreadable_file_does_not_keep_the_bot_from_an_open_trade(config_path):
+    environ = _push_is_main(config_path)
+    _register(config_path)
+    _trade(config_path, closed_at=None)
+    cfg = config_module.load(config_path)
+    (cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file).write_text("{", "utf-8")
+    result = _run(config_path, environ)
+    assert result.cause is None and not result.blocks_start
+    detail = next(c.detail for c in result.checks if c.name.value == "alert-channel")
+    assert "a trade is open" in detail and "push-tokens.json out of shape" in detail
+    assert "ab" * 32 not in detail
 
 
 def test_push_as_the_main_channel_is_not_replaced_by_telegram(config_path):
