@@ -774,7 +774,7 @@ web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/s
                    "/broker", "/jobs", "/bars"]
 # Whether the site's page may enter, choose and remove a broker key (POST /broker/key on its live socket, handed to the
 # credentials worker; needs an environment with a credential_state_file); off answers 404; read by the api server.
-web_broker_keys_enabled = false
+web_broker_keys_enabled = true
 # `aud` of the places proof tickr-auth signs after the owner's fresh passkey (config/auth.toml [places] proof_audience): with it
 # the site's page may ask, on its live socket, for one showing of the device list's addresses (POST /devices/places, while
 # /devices is a read route and device_addresses_enabled); "" = the page never may; must differ from every grant audience;
@@ -2092,7 +2092,7 @@ engine_diagnostics = ["wdc-tburst 2026-11-17 WDC 19:16 tburst 1"]
 # named; none is today.
 # Public key (PEM) that checks the owner's grants for a key change, tickr-auth's signing key, relative to the
 # checkout; read by the credentials worker, which refuses to start with "".
-grant_key_file = ""
+grant_key_file = "config/signin/tickr-auth.pem"
 # The grant's audience (`aud`), exactly; no sign-in grant has it; read by the credentials worker.
 grant_audience = "https://api.tickr.bot/broker"
 # Longest life of a grant that changes a key, exp minus iat, seconds: one relayed request; read by the credentials
@@ -2199,7 +2199,7 @@ authorization_file = ""
 # owner, account digest, any pending change and what may be shown of the key, an absolute path directly in
 # [broker_keys] state_dir; "" = keys come from the env file alone and no generation is checked; read by the trading
 # gate, runtime/key_change.py and GET /broker (api/brokerview.py).
-credential_state_file = ""
+credential_state_file = "/srv/tickr-keys/state/sandbox.json"
 # Name of the env variable holding the key generation this process was started with (a counter, not a secret; unset
 # for the env file's own key); read by the trading gate and runtime/key_change.py when credential_state_file is set,
 # and always by the account choice (broker/choice.py): a choice counts only for the key it was made under.

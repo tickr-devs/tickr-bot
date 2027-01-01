@@ -1,8 +1,8 @@
 # Broker keys entered on the site
 
 How a broker key typed on tickr.bot reaches the bot without any process the internet can reach
-ever holding it. Nothing here is switched on: `credential_state_file` is empty in every
-environment, and today's keys come from the bot's env file.
+ever holding it. The paper environment (`sandbox`) takes its key this way; the real-money one
+(`production`) has an empty `credential_state_file` and no key from the site.
 
 ## Who holds what
 
