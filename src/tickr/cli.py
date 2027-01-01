@@ -611,7 +611,8 @@ def _trade_event_wakes(cfg: config_module.Config, engine: Engine) -> TradeEventW
         return None
     return TradeEventWakes(lambda: TRADE_EVENTS_SOURCE(cfg, engine.broker), engine.wake_detail,
                            connect_seconds=float(cfg.orders.event_wake_connect_seconds),
-                           reconnect_seconds=float(cfg.orders.event_wake_reconnect_seconds))
+                           reconnect_seconds=float(cfg.orders.event_wake_reconnect_seconds),
+                           now=NOW)
 
 
 def _bot_journal_changes(cfg: config_module.Config, since: datetime) -> list[dict[str, Any]]:

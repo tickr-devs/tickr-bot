@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
+from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from tickr.runtime.trade_events import TradeEventWakes
 
@@ -44,14 +48,30 @@ class Source:
         self.closed.set()
 
 
+START = datetime(2026, 12, 7, 21, 0, tzinfo=UTC)
+ACCEPTED = event({}, name="SubscribeSuccess")
+
+
 def run_until_drained(source: Source) -> list[str]:
     woken: list[str] = []
-    wakes = TradeEventWakes(lambda: source, woken.append, connect_seconds=60,
-                            reconnect_seconds=0)
+    reports_of(source, woken.append)
+    return woken
+
+
+def reports_of(source: Source, wake=lambda cid: None, now=lambda: START) -> list[dict]:
+    """The reports of a run through every scripted subscription, then stopped."""
+    wakes = TradeEventWakes(lambda: source, wake, connect_seconds=60, reconnect_seconds=0,
+                            now=now)
     wakes.start()
     assert source.drained.wait(5)
     wakes.stop(5)
-    return woken
+    reports = wakes.take_reports()
+    assert wakes.take_reports() == []  # each one is taken once
+    return reports
+
+
+def ended(code: str | None) -> dict:
+    return {**ENDED, "code": code}
 
 
 def test_every_order_id_an_event_names_wakes_its_read():
@@ -74,10 +94,93 @@ def test_a_source_that_cannot_be_built_leaves_polling_alone():
         raise KeyError("credential")
 
     woken: list[str] = []
-    wakes = TradeEventWakes(missing, woken.append, connect_seconds=60, reconnect_seconds=0)
+    wakes = TradeEventWakes(missing, woken.append, connect_seconds=60, reconnect_seconds=0,
+                            now=lambda: START)
     wakes.start()
     wakes.stop(5)
     assert woken == []
+    assert [(r["state"], r["cause"]) for r in wakes.take_reports()] == [("off", "KeyError")]
+
+
+def test_an_accepted_subscription_is_reported_with_its_time_and_the_last_end():
+    first, second = reports_of(Source([[ACCEPTED, event({}, name="Ping"), ENDED], [ACCEPTED]]))
+    assert first == {"state": "accepted", "cause": None, "at": START.isoformat(),
+                     "accepted_at": START.isoformat(), "ended": None, "ends": 0, "events": 0}
+    assert (second["state"], second["ended"], second["ends"]) == (
+        "accepted", "DEADLINE_EXCEEDED", 1)
+
+
+def test_an_event_counts_as_an_acceptance():
+    (report,) = reports_of(Source([[event({"client_order_id": "ap-1"}),
+                                    event({"client_order_id": "ap-2"})]]))
+    assert (report["state"], report["events"]) == ("accepted", 1)
+
+
+def test_a_refused_subscription_is_reported_and_warned_about(caplog):
+    """Refused by a message, by an end before any answer, with and without a code, or by a
+    failure of the source."""
+    for script, causes in (
+            ([event({}, name="AuthError")], ["AuthError"]),
+            ([ended("UNAUTHENTICATED")], ["UNAUTHENTICATED"]),
+            ([ended(None)], ["no answer"]),
+            ([RuntimeError("boom")], ["RuntimeError"]),
+            ([ACCEPTED, event({}, name="SubscribeExpired")], [None, "SubscribeExpired"])):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            reports = reports_of(Source([script]))
+        assert [r["cause"] for r in reports] == causes
+        assert reports[-1]["state"] == "refused"
+        assert f"trade events: subscription refused ({causes[-1]})" in caplog.messages
+
+
+def test_a_refusal_keeps_the_last_accepted_time():
+    times = iter(START + timedelta(seconds=n) for n in range(100))
+    reports = reports_of(Source([[ACCEPTED, ENDED], [ended("UNAUTHENTICATED")]]),
+                         now=lambda: next(times))
+    assert reports[-1]["state"] == "refused"
+    assert reports[-1]["accepted_at"] == START.isoformat()
+    assert reports[-1]["ended"] == "UNAUTHENTICATED"
+
+
+def test_the_same_refusal_is_told_once_per_subscription_length(caplog):
+    """Subscriptions refused at once come every few seconds: one report and warning, and
+    another after `connect_seconds`."""
+    clock = [START]
+
+    class Slow(Source):
+        def connect(self, seconds: float):
+            clock[0] += timedelta(seconds=25)
+            return super().connect(seconds)
+
+    with caplog.at_level(logging.WARNING):
+        reports = reports_of(Slow([[ended("UNAUTHENTICATED")] for _ in range(6)]),
+                             now=lambda: clock[0])
+    assert [r["ends"] for r in reports] == [1, 4]  # 75 s apart, the first past 60 s
+    assert len(caplog.messages) == 2
+
+
+@pytest.mark.parametrize(("scripts", "told"), [
+    ([[ACCEPTED, event({}, name="SubscribeExpired"), ended("UNAVAILABLE")]] * 20, [
+        ("accepted", None, None), ("refused", "SubscribeExpired", None),
+        ("accepted", None, "UNAVAILABLE"), ("refused", "SubscribeExpired", "UNAVAILABLE")]),
+    ([[ended("UNAVAILABLE")], [ended("DEADLINE_EXCEEDED")]] * 20, [
+        ("refused", "UNAVAILABLE", "UNAVAILABLE"),
+        ("refused", "DEADLINE_EXCEEDED", "DEADLINE_EXCEEDED")]),
+])
+def test_answers_that_alternate_are_told_once_each(scripts, told, caplog):
+    with caplog.at_level(logging.WARNING):
+        reports = reports_of(Source(scripts))
+    assert [(r["state"], r["cause"], r["ended"]) for r in reports] == told
+    assert len(caplog.messages) == sum(state == "refused" for state, _, _ in told)
+
+
+def test_the_end_a_stop_asks_for_is_no_refusal():
+    class Cancelled(Source):
+        def connect(self, seconds: float):
+            yield from super().connect(seconds)
+            yield ended("CANCELLED")
+
+    assert reports_of(Cancelled([])) == []
 
 
 def test_the_switch_turns_the_thread_off():
