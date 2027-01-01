@@ -1,7 +1,7 @@
 """Every factor lost, or everything but the mailbox (docs/auth.md, "Self-service recovery"): an
 emailed link starts a recovery, the account opens for a new setup after `[self_recovery]
 wait_seconds`, and until then everyone who holds the mailbox or an old factor can stop it, and a
-signed-in app of an account the trading API is told of (`notices`).
+signed-in app of an account with a bot (`notices`).
 
 `request` answers the same way for every address and mails a start link. `start` opens the
 account's one recovery and mails a cancel link at once and the setup link for the end of the wait.
@@ -86,7 +86,7 @@ def start(factors: Factors, mails: Mails, token: object, started_from: dict[str,
                          until, account.security_version)
         cancel_token = _open(work, account, RECOVERY_CANCEL, {}, until)
         setup_token = _open(work, account, RECOVERY_SETUP, {"opens_at": opens_at}, until)
-        apps = account.id in factors.cfg.posted_accounts
+        apps = account.id in factors.cfg.bot_accounts
         if apps:  # a cancel token of its own, which the trading API hands to the signed-in apps
             notices.keep(work, mails.box, account.id,
                          _open(work, account, RECOVERY_CANCEL, {}, until))

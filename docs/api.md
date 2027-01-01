@@ -252,7 +252,8 @@ refusals, tells whether a self-service recovery of the account is open at tickr-
 "cancel"}`, when its wait ends, the browser and system it was started from (null when not known) and
 the token that cancels it there. The state is kept in `[api] account_recovery_file`, `204`; a
 repeat changes nothing, and a new recovery raises the `account-recovery` alert, whose text never
-holds the token. The state decides no access.
+holds the token. The state decides no access. With `[api] revoke_pull_url` set the same notices come with
+the fetched revoke events instead.
 
 `GET /signin/recovery` (on the live socket, as every read) answers `signin-recovery-v1` for the caller's own
 account: `pending`, and while it is true `opens_at` and `started_from` `{browser, system}`. A
@@ -267,7 +268,8 @@ the bearer token on the remote port, never on the live socket. `409 conflict` wh
 sign-in, `409 step_up_expired` / `step_up_invalid` and `403 biometric_required` as for `POST
 /devices/places`, `503` for an unreadable file. The listener refuses a notice with `503` too while the file is
 unreadable (a notice names one account, the file holds every account's), but still alerts a new
-recovery, once. To repair it, remove the file and restart tickr-auth, which says every open recovery again.
+recovery, once. To repair it, remove the file; a bot that fetches
+hears every open recovery again at its next fetch, otherwise restart tickr-auth, which says each again.
 
 The device list (`api/devicelist.py`, off while `[api] devices_enabled` is false, then `404`).
 Every sign-in records what the device says about itself, display only: at `POST /session` and

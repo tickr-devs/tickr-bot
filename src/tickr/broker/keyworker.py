@@ -22,7 +22,13 @@ from typing import Protocol
 from tickr.api import brokergrant, signin
 from tickr.api.brokergrant import Action, BrokerGrant, BrokerGrantRefused, RemoveMode, Rules
 from tickr.api.contract import BrokerChangeKind
-from tickr.broker.enrollment import AttemptBook, AttemptView, Candidate, EnrollmentRefused
+from tickr.broker.enrollment import (
+    Activation,
+    AttemptBook,
+    AttemptView,
+    Candidate,
+    EnrollmentRefused,
+)
 from tickr.broker.keyentry import Opener
 from tickr.broker.keystate import KeyState
 
@@ -110,19 +116,51 @@ class KeyWorker:
             self._unchanged(grant)
             chosen = self._book.select(grant.owner, self._environment, grant.attempt or "",
                                        handle, grant.generation, now)
-            generation = self._state.begin(BrokerChangeKind.REPLACE, grant.generation, now)
-            try:
-                self._store.put(generation, chosen.candidate, chosen.account_id,
-                                chosen.token)
-            except Exception:  # noqa: BLE001 - whatever failed, the active key was not touched
-                stored = False
-            else:
-                stored = True
-            if not stored:  # raised out here so the store's error, key and all, is not its context
-                self._state.settle()
-                raise EnrollmentRefused("the key could not be stored; the active key is unchanged")
-            return self._state.install(grant.owner, chosen.account_digest,
-                                       chosen.candidate.last4, chosen.account_label)
+            return self._commit(chosen, now)
+
+    def check_moved(self, owner: str, candidate: Candidate, now: datetime) -> AttemptView:
+        """Start checking a key that the server already holds (`keyprocess move-in`), as `create`
+        does for one from the site. No request reaches this: it takes no grant. Only for an
+        environment with no key connected."""
+        with self._lock:
+            self._no_key()
+            return self._book.create(owner, self._environment, candidate, now)
+
+    def moved(self, owner: str, now: datetime) -> AttemptView:
+        """Ask the broker once about the key being moved."""
+        self.poll(now)
+        view = self._book.latest(owner, self._environment)
+        if view is None:
+            raise EnrollmentRefused("no key is being moved")
+        return view
+
+    def select_moved(self, owner: str, attempt_id: str, handle: str, now: datetime) -> int:
+        """Commit the moved key for the account behind `handle`, as `select` does."""
+        with self._lock:
+            self._no_key()
+            return self._commit(self._book.select(
+                owner, self._environment, attempt_id, handle, None, now), now)
+
+    def _no_key(self) -> None:
+        """A move never replaces a key. One whose storing failed may be tried again."""
+        record = self._state.read()
+        if record.generation != 0 or record.pending is not None:
+            raise EnrollmentRefused("a key is connected already, or a key change is under way")
+
+    def _commit(self, chosen: Activation, now: datetime) -> int:
+        """Store the checked key under a generation of its own and name it in the key state."""
+        generation = self._state.begin(BrokerChangeKind.REPLACE, chosen.expected_generation, now)
+        try:
+            self._store.put(generation, chosen.candidate, chosen.account_id, chosen.token)
+        except Exception:  # noqa: BLE001 - whatever failed, the active key was not touched
+            stored = False
+        else:
+            stored = True
+        if not stored:  # raised out here so the store's error, key and all, is not its context
+            self._state.settle()
+            raise EnrollmentRefused("the key could not be stored; the active key is unchanged")
+        return self._state.install(chosen.owner, chosen.account_digest,
+                                   chosen.candidate.last4, chosen.account_label)
 
     def remove(self, token: str, now: datetime) -> None:
         """Start removing the active key, and drop any key being checked. The pending

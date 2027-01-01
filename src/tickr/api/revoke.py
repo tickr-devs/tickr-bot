@@ -38,8 +38,9 @@ import ipaddress
 import json
 import re
 import sys
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, NamedTuple
 
 from tickr.api import accountrecovery, authsync, contract, devices, revocation
 from tickr.api.server import (
@@ -136,25 +137,13 @@ class RevokeHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _recovery(self, body: Any) -> None:
-        rules = self.server.api.settings.signin_rules
-        try:
-            account, recovery = accountrecovery.parse_notice(body)
-        except accountrecovery.RecoveryFileError:
-            self._error(400, "bad_request")
+        refused = take_notice(self.server.api, body)
+        if refused is None:
+            self._done()
             return
-        if rules is None or account not in rules.accounts:
-            self._error(409, "unknown_account")
-            return
-        try:
-            changed = tell_recovery(self.server.api, account, recovery)
-        except (OSError, accountrecovery.RecoveryFileError) as exc:
-            sys.stderr.write(f"api revoke: recovery notice not kept ({type(exc).__name__})\n")
-            self._error(503, "unavailable")
-            return
-        if changed:
-            sys.stderr.write(f"api revoke: a recovery of account {account!r} is "
-                             f"{'open' if recovery is not None else 'over'}\n")
-        self._done()
+        if refused.status == HTTPStatus.SERVICE_UNAVAILABLE:
+            sys.stderr.write(f"api revoke: recovery notice not kept ({refused.cause})\n")
+        self._error(refused.status, refused.error)
 
     def _token_matches(self) -> bool:
         header = self.headers.get("Authorization") or ""
@@ -314,6 +303,31 @@ def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
     if left:
         raise CleanupPending(left.lstrip("; "))
     return ended
+
+
+class NoticeRefused(NamedTuple):
+    status: HTTPStatus
+    error: str
+    cause: str  # for stderr; never the notice's content
+
+
+def take_notice(api: ApiServer, body: Any) -> NoticeRefused | None:
+    """Keep one recovery notice, posted here or fetched (api/revokepull.py); why not, if not."""
+    try:
+        account, recovery = accountrecovery.parse_notice(body)
+    except accountrecovery.RecoveryFileError:
+        return NoticeRefused(HTTPStatus.BAD_REQUEST, "bad_request", "out of shape")
+    rules = api.settings.signin_rules
+    if rules is None or account not in rules.accounts:
+        return NoticeRefused(HTTPStatus.CONFLICT, UNKNOWN_ACCOUNT, UNKNOWN_ACCOUNT)
+    try:
+        changed = tell_recovery(api, account, recovery)
+    except (OSError, accountrecovery.RecoveryFileError) as exc:
+        return NoticeRefused(HTTPStatus.SERVICE_UNAVAILABLE, "unavailable", type(exc).__name__)
+    if changed:
+        sys.stderr.write(f"api revoke: a recovery of account {account!r} is "
+                         f"{'open' if recovery is not None else 'over'}\n")
+    return None
 
 
 def tell_recovery(api: ApiServer, account: str,

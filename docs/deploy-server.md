@@ -427,7 +427,9 @@ refuses (exit 1, nothing changed), in this order:
   folder is not mounted read-only because the broker's token folder is in it (the SDK may
   refresh the token) and SQLite needs the WAL's shared-memory file. With a broker key from the
   site it also gets `TICKR_KEY_FILES` and `TICKR_KEY_NAMES`, and the `handover` and `state`
-  folders read-only.
+  folders read-only. While no key is connected there is no account to read: it passes when the
+  database shows no open trade and no live order (`broker_read: false` in its line), so the API
+  that takes the first key can be installed.
 - while a bot restart or start request is waiting in `DATA/control` (its path unit would
   restart or start the bot the moment it starts: read the request, remove it, deploy again).
 - when the rendered start request is not in the restart request's folder (render-systemd

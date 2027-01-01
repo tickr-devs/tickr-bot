@@ -64,6 +64,16 @@ def peer_uid(conn: socket.socket) -> int:
     return PEERCRED.unpack(raw)[UID_FIELD]
 
 
+def answered(path: Path) -> bool:
+    """Whether a server answers on this socket; a file one left behind refuses the connection."""
+    with socket.socket(socket.AF_UNIX) as door:
+        try:
+            door.connect(str(path))
+        except (FileNotFoundError, ConnectionRefusedError):
+            return False
+    return True
+
+
 class LocalServer[Rules: SocketRules]:
     """One thread that answers accepted peers until stopped; a subclass says how."""
 

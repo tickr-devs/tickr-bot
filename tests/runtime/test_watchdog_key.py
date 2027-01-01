@@ -12,6 +12,7 @@ import pytest
 
 from tickr import config as config_module
 from tickr.broker import keyreport
+from tickr.broker.base import BrokerError
 from tickr.broker.enrollment import Candidate
 from tickr.broker.keyhandover import Handover, Names
 from tickr.broker.keystate import KeyState
@@ -250,3 +251,43 @@ def test_a_connected_key_that_was_not_handed_over_is_an_alarm(cfg, tmp_path, mon
     path.write_text(json.dumps({**json.loads(path.read_text()), "generation": 3, "issued": 3}))
     recorder, _ = _checks(cfg, tmp_path)
     assert len(recorder.shown) == 1
+
+
+def _require_flat(capsys) -> tuple[int, dict]:
+    code = runtime_main.main(["require-flat"])
+    return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_a_deploy_goes_on_without_a_key_only_while_nothing_is_held(cfg, monkeypatch, capsys):
+    """The API that takes the first key is installed by this deploy; after a removal it is the same
+    state again."""
+    _started_with(monkeypatch, cfg, 0)
+    monkeypatch.setattr(runtime_main, "FLAT_BROKER",
+                        lambda *_: pytest.fail("there is no key to read the broker with"))
+    code, row = _require_flat(capsys)
+    assert code == 0
+    assert (row["flat"], row["cause"], row["broker_read"]) == (True, None, False)
+    monkeypatch.setattr(runtime_main.watchdog, "held", lambda _database: True)
+    code, row = _require_flat(capsys)
+    assert code == 1 and row["flat"] is False and "no broker key is connected" in row["cause"]
+    assert row["broker_read"] is False
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_deploy_without_the_key_that_is_committed_still_needs_a_broker_read(
+        cfg, monkeypatch, capsys, lost):
+    _started_with(monkeypatch, cfg, 0)
+    state = cfg.root / cfg.run.data_dir / STATE
+    if lost:
+        state.unlink()
+    else:
+        keys = KeyState(state, cfg.environment_name)
+        keys.begin("replace", None, FIRST)
+        keys.install("1", "a" * 64, "8K2Q", "••••4821")
+
+    def no_key(*_args):
+        raise BrokerError("credentials are missing")
+
+    monkeypatch.setattr(runtime_main, "FLAT_BROKER", no_key)
+    code, row = _require_flat(capsys)
+    assert code == 1 and "broker read failed" in row["cause"] and row["broker_read"] is True

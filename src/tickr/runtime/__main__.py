@@ -10,6 +10,7 @@
   Exit 0 all clear, 1 something alerted, 2 config invalid, 3 no session today.
 - `require-flat`: one read-only broker read of positions and open orders plus the database's
   open trades; exit 0 only when flat (the server deploy's gate, ops/systemd/deploy-server.sh).
+  While keys are entered on the site and none is connected, the database alone decides.
 - `migrate-database`: under the bot's lock (refused while a bot runs), bring the database to
   this code's schema (Store.open: a verified `<name>.pre-v<N>.sqlite3` copy first), never
   creating one; the server deploy runs it while
@@ -52,7 +53,7 @@ from tickr.broker import registry
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.lock import LOCK_FILE, AlreadyRunning, SingleInstanceLock
-from tickr.runtime import jobtimes, restartrequest, systemd, watchdog
+from tickr.runtime import jobtimes, key_change, restartrequest, systemd, watchdog
 from tickr.runtime.alert_routing import routing_path, skipped_by
 from tickr.runtime.alerts import (
     ALERT_TITLE,
@@ -602,10 +603,20 @@ REQUIRE_FLAT = "require-flat"
 def _require_flat(config_path: Path) -> int:
     """The server deploy's gate: exit 0 only when a fresh read-only broker read shows no
     position and no open order and the database has no open trade.
-    Any failed read, any position, order or open trade: exit 1 with the one cause."""
+    Any failed read, any position, order or open trade: exit 1 with the one cause.
+
+    Where keys are entered on the site and none is connected there is no account to read, and the
+    API this deploy installs is what the first key is entered through: then the database must show
+    no open trade and no live order."""
     cfg = config_module.load(config_path)
-    body, _ = _flat_read(cfg)
     cause: str | None = None
+    if key_change.no_key(cfg):
+        if watchdog.held(cfg.database):
+            cause = ("no broker key is connected and the database shows an open trade or a live "
+                     "order, or cannot be read")
+        _emit(REQUIRE_FLAT, {"flat": cause is None, "cause": cause, "broker_read": False})
+        return 0 if cause is None else int(ExitCode.FAILED)
+    body, _ = _flat_read(cfg)
     if body["error"]:
         cause = f"broker read failed: {body['error']}"
     elif body["positions"] or body["open_orders"]:
@@ -614,7 +625,7 @@ def _require_flat(config_path: Path) -> int:
         count = watchdog.open_trades(cfg.database)
         if count:
             cause = f"not flat: the database has {count} open trade(s)"
-    _emit(REQUIRE_FLAT, {"flat": cause is None, "cause": cause})
+    _emit(REQUIRE_FLAT, {"flat": cause is None, "cause": cause, "broker_read": True})
     return 0 if cause is None else int(ExitCode.FAILED)
 
 
