@@ -7,6 +7,7 @@ from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
+from baseline import env_keys_text
 
 from tickr import cli, config
 from tickr.broker.base import BrokerError
@@ -320,7 +321,7 @@ def test_refuses_when_broker_stop_differs(setup):
 
 def copy_config(tmp_path, text_change=None) -> Path:
     (tmp_path / "config").mkdir()
-    text = (ROOT / "config" / "bot.toml").read_text("utf-8")
+    text = env_keys_text((ROOT / "config" / "bot.toml").read_text("utf-8"))
     bot = tmp_path / "config" / "bot.toml"
     bot.write_text(text if text_change is None else text_change(text), "utf-8")
     calendar_dir = tmp_path / Path(CFG.session.calendar_file).parent

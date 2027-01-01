@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
+from baseline import env_keys
 
 from tickr import config
 from tickr.api import brokerview, contract
@@ -167,7 +168,7 @@ def test_the_api_takes_the_key_states_and_real_money_from_the_config(tmp_path):
         for name, env in cfg.environments.items()}))
     assert entered.key_states == states
     assert entered.real_money == {name for name, needs in real.items() if needs}
-    assert settings_from_config(cfg).key_states == {}
+    assert settings_from_config(env_keys(cfg)).key_states == {}
 
 
 def test_before_any_bot_an_environment_without_real_money_has_no_live_flags(tmp_path):

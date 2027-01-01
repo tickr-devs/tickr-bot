@@ -5,6 +5,7 @@ from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
+from baseline import env_keys_text
 
 from tickr import cli, config
 from tickr.broker.fake import FakeBroker
@@ -114,7 +115,8 @@ def test_flatten_deadline(tmp_path):
 def copy_config(tmp_path) -> Path:
     (tmp_path / "config").mkdir()
     bot = tmp_path / "config" / "bot.toml"
-    bot.write_text((ROOT / "config" / "bot.toml").read_text("utf-8"), "utf-8")
+    text = (ROOT / "config" / "bot.toml").read_text("utf-8")
+    bot.write_text(env_keys_text(text), "utf-8")
     calendar_dir = tmp_path / Path(CFG.session.calendar_file).parent
     calendar_dir.mkdir(parents=True, exist_ok=True)
     for f in (ROOT / Path(CFG.session.calendar_file).parent).iterdir():

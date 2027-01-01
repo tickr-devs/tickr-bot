@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from baseline import env_keys_text
 
 from tickr import cli, config
 from tickr.api.readiness import ReadinessSettings, readiness_document
@@ -34,8 +35,8 @@ def repo(tmp_path, monkeypatch):
     name = next(n for n, e in shipped.environments.items() if e.requires_owner_authorization)
     folder = tmp_path / "keys"
     folder.mkdir()
-    text = path.read_text("utf-8").replace(f'state_dir = "{shipped.broker_keys.state_dir}"',
-                        f'state_dir = "{folder}"', 1)
+    text = env_keys_text(path.read_text("utf-8")).replace(
+        f'state_dir = "{shipped.broker_keys.state_dir}"', f'state_dir = "{folder}"', 1)
     text = _edit(text, f"[environments.{name}]", ("trading_enabled = false",
                                                  "trading_enabled = true"),
                  ('credential_state_file = ""', f'credential_state_file = "{folder / STATE}"'))

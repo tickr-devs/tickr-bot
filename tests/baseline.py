@@ -14,6 +14,7 @@ from __future__ import annotations
 import functools
 import re
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from tickr import config
@@ -21,8 +22,18 @@ from tickr import config
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = ROOT / "config" / "bot.toml"
 
+# (section, key) -> TOML value of a bot whose broker key is in the env file: the platform tests run
+# without a credentials worker, and where a key comes from has tests of its own (tests/broker,
+# tests/runtime/test_key_change.py), which name a key state themselves.
+ENV_FILE_KEYS: dict[tuple[str, str], str] = {
+    ("api", "web_broker_keys_enabled"): "false",
+    ("environments.sandbox", "credential_state_file"): '""',
+    ("environments.production", "credential_state_file"): '""',
+}
+
 # (section, key) -> TOML value the platform tests assume.
 PINNED: dict[tuple[str, str], str] = {
+    **ENV_FILE_KEYS,
     ("strategy", "active"): '"price-action-v3"',
     ("strategy", "observers"): '["price-action-v3-relvol-1.5", "price-action-v3-relvol-1.75"]',
     ("risk", "planned_loss_usd"): "50",
@@ -53,6 +64,17 @@ _SECTION = re.compile(r"^\[([A-Za-z0-9_.]+)\]\s*$")
 def pinned_text(text: str) -> str:
     """`text` (a bot.toml) with every PINNED key set to its pinned value; each must be there."""
     return set_keys(text, PINNED)
+
+
+def env_keys_text(text: str) -> str:
+    """`text` (a bot.toml) with the broker keys in the env file (ENV_FILE_KEYS)."""
+    return set_keys(text, ENV_FILE_KEYS)
+
+
+def env_keys(cfg: config.Config) -> config.Config:
+    """`cfg` with the broker keys in the env file, as `env_keys_text` writes it."""
+    return replace(cfg, api=replace(cfg.api, web_broker_keys_enabled=False), environments={
+        name: replace(env, credential_state_file="") for name, env in cfg.environments.items()})
 
 
 def mac_text(text: str) -> str:

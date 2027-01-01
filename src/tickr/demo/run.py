@@ -187,6 +187,11 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
     # the regular session alone and flattens it before 16:00.
     text = _set_line(text, "premarket_enabled", "false")
     text = _set_line(text, "postmarket_enabled", "false")
+    # No credentials worker and no key: an environment that takes its key from the site would stay
+    # closed here.
+    text = _set_line(text, "web_broker_keys_enabled", "false")
+    table = re.sub(r'^credential_state_file = "[^"]*"', 'credential_state_file = ""', table,
+                   flags=re.MULTILINE)
     # The copied environment keeps a choice file, handle key and database of its own: the config
     # refuses two environments sharing one.
     table = re.sub(r'^(account_choice_file|account_handle_key_file|runs_database_file) = "[^"]*"',

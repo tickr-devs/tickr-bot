@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from baseline import env_keys
 from broker.test_keysocket import desk as desk  # noqa: F401 - fixtures used below
 from broker.test_keysocket import server as worker  # noqa: F401
 from broker.test_keysocket import state as state  # noqa: F401
@@ -222,8 +223,8 @@ def test_the_states_are_the_workers_own():
     assert {s.value for s in enrollment.AttemptState} == set(contract.BrokerKeyAttemptState)
 
 
-def test_it_is_off_as_shipped_and_needs_an_environment_with_entered_keys(tmp_path):
-    cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+def test_it_is_off_with_keys_in_the_env_file_and_needs_an_environment_with_entered_keys(tmp_path):
+    cfg = env_keys(config.load(ROOT / "config" / "bot.toml", root=tmp_path))
     cfg = replace(cfg, api=replace(cfg.api, web_session_enabled=True))
     assert _web(cfg, RULES).keys is None
     on = replace(cfg, api=replace(cfg.api, web_broker_keys_enabled=True))
