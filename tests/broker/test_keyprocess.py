@@ -4,6 +4,7 @@ files and handover, a scripted Webull check, and the bot played by its report.""
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import signal
@@ -17,6 +18,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 
 from tickr.broker import keyprocess, keyreport
+from tickr.broker.enrollment import BrokerAccount, EnrollmentRefused, TokenState
 from tickr.broker.keyentry import Opener
 from tickr.broker.keysocket import ANSWER_FORMAT, REQUEST_FORMAT
 from tickr.broker.keystate import KeyState
@@ -86,10 +88,10 @@ def _bot(config, generation, issued, flat=HOLDING, account_read=True, now=NOW):
 def _enter(desk, site, generation=None):
     """The owner enters a key and picks its account."""
     envelope = site.seal(generation)
-    desk._worker.create(site.create(envelope, generation), envelope, NOW)
+    desk.worker.create(site.create(envelope, generation), envelope, NOW)
     desk.round(NOW)
-    view = desk._worker.read(site.grant("read"), NOW).attempt
-    return _select(desk._worker, site, view, generation)
+    view = desk.worker.read(site.grant("read"), NOW).attempt
+    return _select(desk.worker, site, view, generation)
 
 
 def _ask(path: Path, action: str, grant: str) -> dict:
@@ -120,7 +122,7 @@ def test_broker_grants_follow_the_sites_issuer_not_the_apps(config):
     moved = replace(config, api=replace(config.api, web_signin_issuer=site,
                                         remote_signin_issuer=apps))
     built = keyprocess.build(moved, lambda *_: Check())[0][0]
-    assert built._worker._rules.issuer == site
+    assert built.worker._rules.issuer == site
     with pytest.raises(ConfigError, match="web_signin_issuer"):
         keyprocess.build(replace(config, api=replace(config.api, web_signin_issuer="")),
                          lambda *_: Check())
@@ -161,7 +163,7 @@ def test_a_removal_waits_until_the_account_is_flat_after_it_began(config, desk, 
     _enter(desk, site)
     _bot(config, 1, 1, FLAT)
     desk.round(NOW)
-    desk._worker.remove(site.grant("remove", generation=1, mode="when_flat"), NOW)
+    desk.worker.remove(site.grant("remove", generation=1, mode="when_flat"), NOW)
     desk.round(NOW)  # the report is of the change before: entries were open when it was read
     assert state.read().generation == 1
     _bot(config, 1, 2, HOLDING)
@@ -292,6 +294,123 @@ def test_a_lost_state_is_not_made_again(config, desk, site, stored):
     with pytest.raises(ConfigError, match="set up already"):
         keyprocess.set_up(config, "paper")
     assert not state_file.exists()
+
+
+def _env_file(config, **changed: str | None) -> list[str]:
+    """The bot's env file as tickr-secrets writes it, with its other names around the key."""
+    link = config.webull_connections["paper"]
+    values = {"A_TOKEN": "x", link.app_key_variable: PAIR["app_key"],
+              link.app_secret_variable: PAIR["app_secret"],
+              link.account_variable: "ANOTHER-ACCOUNT", **changed}
+    return [f"{name}='{value}'\n" for name, value in values.items() if value is not None]
+
+
+class TwoAccounts(Check):
+    def accounts(self):
+        return [BrokerAccount("ACC-0002-7710", "5XA17710", "Margin", True), *super().accounts()]
+
+
+def _move(config, ending="4821", check=TwoAccounts, lines=None, said=None, waited=None):
+    return keyprocess.move_in(
+        config, "paper", ending, _env_file(config) if lines is None else lines,
+        lambda *_: check(), ([] if said is None else said).append,
+        ([] if waited is None else waited).append)
+
+
+def test_the_env_files_key_moves_into_the_sealed_store(config, state):
+    said, waited = [], []
+    assert _move(config, said=said, waited=waited) == 1
+    link, env = config.webull_connections["paper"], config.environments["paper"]
+    assert _handed(config) == {
+        link.app_key_variable: PAIR["app_key"], link.app_secret_variable: PAIR["app_secret"],
+        link.account_variable: "ACC-0001-4821", link.access_token_variable: "TOKEN-1",
+        env.generation_variable: "1"}
+    record = state.read()
+    assert (record.owner, record.generation, record.pending, record.key_last4) == (
+        "1", 1, "replace", PAIR["app_key"][-4:])
+    assert waited == [config.broker_keys.loop_seconds] and len(said) == 1
+    assert not any(part in "".join(said) for part in PAIR.values())
+    desk = keyprocess.build(config, lambda *_: Check())[0][0]  # the worker started after it
+    _bot(config, 1, 1)
+    desk.round(NOW)
+    assert state.read().pending is None
+    with pytest.raises(EnrollmentRefused, match="connected already"):
+        _move(config)
+
+
+@pytest.mark.parametrize(("ending", "refused"), [
+    ("0000", "0 of the key's accounts end in 0000: Margin · •••• 7710, Margin · •••• 4821"),
+    ("21", "last 4 characters"), (" 482", "last 4 characters"), ("", "last 4 characters")])
+def test_a_move_needs_the_ending_of_one_of_the_keys_accounts(config, state, ending, refused):
+    with pytest.raises((ConfigError, EnrollmentRefused), match=refused):
+        _move(config, ending)
+    assert state.read().issued == 0 and _sealed(config) == [] and _handed(config) is None
+
+
+def test_a_move_that_could_not_store_the_key_can_be_run_again(config, state, monkeypatch):
+    with monkeypatch.context() as broken:
+        broken.setattr(keyprocess.SealedKeyStore, "put",
+                       lambda *_: (_ for _ in ()).throw(OSError("no space")))
+        with pytest.raises(EnrollmentRefused, match="could not be stored"):
+            _move(config)
+    assert (state.read().generation, state.read().pending) == (0, None)
+    assert _move(config) == 2  # the number of the failed change is never given out again
+
+
+def test_a_move_of_a_key_the_broker_refuses_changes_nothing(config, state):
+    class Refused(Check):
+        def poll(self):
+            return TokenState.REFUSED
+
+    with pytest.raises(EnrollmentRefused, match="the broker refused the key"):
+        _move(config, check=Refused)
+    assert state.read().issued == 0 and _sealed(config) == []
+
+
+def test_an_env_file_without_a_usable_key_is_refused_by_name_only(config):
+    link = config.webull_connections["paper"]
+    secret = link.app_secret_variable
+    whole = _env_file(config)
+    for lines in (_env_file(config, **{secret: None}), _env_file(config, **{secret: ""}),
+                  [*whole, *whole], [*_env_file(config, **{secret: None}),
+                                     f"{secret}={PAIR['app_secret']}\n"]):
+        with pytest.raises(ConfigError, match=f"{secret}|{link.app_key_variable}") as refused:
+            _move(config, lines=lines)
+        assert not any(part in str(refused.value) for part in PAIR.values())
+
+
+def test_a_key_moves_only_while_no_worker_runs_and_for_one_owner(config, state):
+    [(_, server)] = keyprocess.build(config, lambda *_: Check())
+    server.start()
+    try:
+        with pytest.raises(ConfigError, match="the worker is running"):
+            _move(config)
+    finally:
+        server.stop()
+    two = replace(config, api=replace(config.api, remote_signin_accounts=("1", "2")))
+    with pytest.raises(ConfigError, match="exactly one owner"):
+        _move(two)
+    assert state.read().issued == 0
+
+
+def test_a_socket_left_by_a_killed_worker_does_not_stop_the_move(config):
+    [(_, server)] = keyprocess.build(config, lambda *_: Check())
+    with socket.socket(socket.AF_UNIX) as left:
+        left.bind(str(server.path))
+    assert server.path.is_socket()
+    assert _move(config) == 1
+
+
+def test_the_move_command_reads_the_env_file_from_its_input(config, command, monkeypatch, capsys):
+    monkeypatch.setattr(keyprocess, "_webull", lambda _config: lambda *_: Check())
+    monkeypatch.setattr(keyprocess.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr("sys.stdin", io.StringIO("".join(_env_file(config))))
+    assert command("move-in", "paper", "--account-ending", "4821") == 0
+    shown = capsys.readouterr()
+    assert "generation 1" in shown.out
+    assert not any(part in shown.out + shown.err for part in PAIR.values())
+    assert command("move-in", "paper", "--account-ending", "4821") == 1
+    assert capsys.readouterr().err.count("\n") == 1
 
 
 @pytest.fixture
