@@ -2,7 +2,7 @@
 # Build from the repo root: docker build -f ops/auth/Dockerfile -t tickr-auth:<tag> .
 # (ops/auth/Dockerfile.dockerignore is the allowlist of this build). It holds only the hashed
 # pins of ops/auth/requirements.txt, src/tickr/auth with the two shared modules it
-# imports (tickr.api.authlimit, tickr.localsocket) and config/auth.toml: no broker SDK, no bot code, no secret. The env
+# imports (tickr.api.authlimit, tickr.api.useragent, tickr.localsocket) and config/auth.toml: no broker SDK, no bot code, no secret. The env
 # file with the service's secrets is mounted read-only at run time and loaded by the entrypoint;
 # the store lives in the volume /app/data-auth ([store] store_dir, relative to /app).
 FROM python:3.12-slim-bookworm
@@ -26,7 +26,7 @@ COPY ops/auth/requirements.txt ./ops/auth/requirements.txt
 RUN pip install --require-hashes --no-deps -r ops/auth/requirements.txt
 COPY src/tickr/__init__.py src/tickr/localsocket.py ./src/tickr/
 COPY src/tickr/auth ./src/tickr/auth
-COPY src/tickr/api/__init__.py src/tickr/api/authlimit.py ./src/tickr/api/
+COPY src/tickr/api/__init__.py src/tickr/api/authlimit.py src/tickr/api/useragent.py ./src/tickr/api/
 COPY config/auth.toml ./config/auth.toml
 COPY --chmod=0755 ops/docker/entrypoint.sh /usr/local/bin/tickr-entrypoint
 

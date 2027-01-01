@@ -35,7 +35,8 @@ site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/
                "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
                "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
                "/invite/again", "/member/remove", "/password/reset/request", "/password/reset/code",
-               "/password/reset/finish", "/password/reset/sign-in", "/methods"]
+               "/password/reset/finish", "/password/reset/sign-in", "/recovery/link", "/recovery/start",
+               "/recovery/status", "/recovery/cancel", "/recovery/setup/start", "/recovery/setup/finish", "/methods"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
 site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes",
                  "broker-key", "device-places", "member-invite", "member-invite-again", "member-remove"]
@@ -291,7 +292,7 @@ code_bytes = 16
 codes_key_variable = "TICKR_AUTH_RECOVERY_CODE_KEY"
 
 [invite]
-# Whether the owner may invite, invite again and remove a person (POST <prefix>/invite/*, /setup/* and /member/remove, challenge
+# Whether the owner may invite, invite again and remove a person (POST <prefix>/invite/* and /member/remove, and /setup/* like [self_recovery]; challenge
 # purposes "member-invite", "member-invite-again" and "member-remove"); needs [passkey], [password] and
 # [totp] enabled and [grant] web_enabled; false = all answer 404; read by the server.
 enabled = false
@@ -308,6 +309,19 @@ link_seconds = 3600
 max_wrong_codes = 5
 # Seconds the step after a right code stays usable: choosing the new password (15 minutes); read by reset.
 password_seconds = 900
+
+[self_recovery]
+# Whether an account whose passkey and authenticator app are lost can be set up again from its mailbox after a wait (POST
+# <prefix>/recovery/link, start, status, cancel and setup/*); needs [email], [passkey], [password] and [totp] enabled and
+# [grant] web_enabled; false = all answer 404; read by the server.
+enabled = false
+# Seconds the mailed link that starts a recovery stays usable (one hour; its mail says how long); at least 60; read by selfrecovery.
+start_link_seconds = 3600
+# Seconds between the start and the new setup (one day): the time the mailbox or any old factor has to
+# stop it; at least 60; read by selfrecovery.
+wait_seconds = 86400
+# Seconds the new setup stays open after the wait (one day; its mail says how long); then the recovery ends; at least 60; read by selfrecovery.
+setup_link_seconds = 86400
 
 [sync]
 # Whether the authority snapshot is served to the trading API on a Unix socket (syncsocket.py); false = no socket is made;

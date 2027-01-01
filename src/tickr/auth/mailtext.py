@@ -7,6 +7,7 @@ images from the site's un-hashed static copies, which outlive its deploys.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from string import Template
@@ -14,13 +15,26 @@ from typing import Any
 
 PASSWORD_RESET = "password-reset"  # mail kinds; values: token, language
 PASSWORD_CHANGED = "password-changed"  # values: language
+RECOVERY_LINK = "recovery-link"  # values: token, wait (seconds), language
+RECOVERY_STARTED = "recovery-started"  # values: token (to cancel), opens_at, language
+RECOVERY_READY = "recovery-ready"  # values: token (to set up), wait (seconds), language
+RECOVERY_MAILS = (RECOVERY_LINK, RECOVERY_STARTED, RECOVERY_READY)  # end with the recovery
 ENGLISH, SPANISH = "en", "es"
 LANGUAGES = (ENGLISH, SPANISH)
+NOON = 12  # the first hour of PM
 HOUR, MINUTE = 3600, 60  # seconds
 UNITS = {ENGLISH: {HOUR: ("hour", "hours"), MINUTE: ("minute", "minutes")},
          SPANISH: {HOUR: ("hora", "horas"), MINUTE: ("minuto", "minutos")}}
 FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Helvetica,Arial,sans-serif"
 PAGE = Template(Path(__file__).with_name("mail.html").read_text("utf-8"))
+
+
+DAYS = {ENGLISH: ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
+        SPANISH: ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")}
+MONTHS = {ENGLISH: ("January", "February", "March", "April", "May", "June", "July", "August",
+                    "September", "October", "November", "December"),
+          SPANISH: ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+                    "septiembre", "octubre", "noviembre", "diciembre")}
 
 
 class Unwritable(Exception):
@@ -85,7 +99,65 @@ KINDS = {
             "¿No fuiste tú? Inicia sesión con tu llave de acceso y pon una contraseña nueva en "
             "Seguridad.",
             "Recibes esto porque la contraseña de $email cambió.")}),
+    RECOVERY_LINK: _Kind("shield", "/account/recover#$token", {
+        ENGLISH: _Text(
+            "Start recovering your account",
+            "Open the link to start. Your account opens for a new setup $wait later. Until "
+            "then you can cancel.",
+            "Start recovery",
+            "This link works once and expires in $lasts.",
+            "Someone asked to recover the account of $email. Not you? Ignore this email: nothing "
+            "starts without the link."),
+        SPANISH: _Text(
+            "Empieza a recuperar tu cuenta",
+            "Abre el enlace para empezar. Podrás configurar tu cuenta de nuevo $wait después. "
+            "Hasta entonces puedes cancelar.",
+            "Empezar la recuperación",
+            "Este enlace funciona una sola vez y vence en $lasts.",
+            "Alguien pidió recuperar la cuenta de $email. ¿No fuiste tú? Ignora este correo: sin "
+            "el enlace no empieza nada.")}),
+    RECOVERY_STARTED: _Kind("shield", "/account/recover/cancel#$token", {
+        ENGLISH: _Text(
+            "Your account recovery has started",
+            "On $opens, anyone with this email can set up a new passkey and sign every device "
+            "out. If that’s you, do nothing.",
+            "It wasn’t me: cancel",
+            "Signing in cancels it too, with your passkey or with your password and the code from "
+            "your authenticator app.",
+            "You get this because recovery was started for $email."),
+        SPANISH: _Text(
+            "Empezó la recuperación de tu cuenta",
+            "El $opens, cualquiera que tenga este correo podrá crear una llave de acceso nueva y "
+            "cerrar la sesión en todos los dispositivos. Si eres tú, no hagas nada.",
+            "No fui yo: cancelar",
+            "Iniciar sesión también la cancela, con tu llave de acceso o con tu contraseña y el "
+            "código de tu app de autenticación.",
+            "Recibes esto porque se inició la recuperación de $email.")}),
+    RECOVERY_READY: _Kind("key", "/account/recover/setup#$token", {
+        ENGLISH: _Text(
+            "Set up your account again",
+            "The wait of $wait is over. Create a new passkey, password and authenticator. Your "
+            "old ones stop working when you create the new passkey.",
+            "Set up again",
+            "This link works once and expires in $lasts.",
+            "You get this because recovery was started for $email $wait ago."),
+        SPANISH: _Text(
+            "Configura tu cuenta de nuevo",
+            "La espera de $wait terminó. Crea una llave de acceso, una contraseña y un "
+            "autenticador nuevos. Los anteriores dejan de funcionar cuando creas la "
+            "llave de acceso nueva.",
+            "Configurar de nuevo",
+            "Este enlace funciona una sola vez y vence en $lasts.",
+            "Recibes esto porque hace $wait se inició la recuperación de $email.")}),
 }
+
+
+def _moment(at: datetime, language: str) -> str:
+    """A time in UTC, since the reader's zone is not known: "Friday, January 1 at 8:30 PM UTC"."""
+    day, month = DAYS[language][at.weekday()], MONTHS[language][at.month - 1]
+    clock = f"{at.strftime('%I:%M').lstrip('0')} {'AM' if at.hour < NOON else 'PM'} UTC"
+    return f"{day}, {month} {at.day} at {clock}" if language == ENGLISH \
+        else f"{day} {at.day} de {month} a las {clock}"
 
 
 def _span(seconds: int, language: str) -> str:
@@ -109,14 +181,19 @@ def render(kind: str, email: str, values: dict[str, Any], origin: str) -> Messag
 
 def _render(kind: str, email: str, values: dict[str, Any], origin: str) -> Message:
     mail = KINDS[kind]
-    text = mail.texts[values["language"]]
-    known = {**values, "email": email, "lasts": _span(values["lasts"], values["language"])}
+    language = values["language"]
+    text = mail.texts[language]
+    known = {**values, "email": email, "lasts": _span(values["lasts"], language)}
+    if "opens_at" in values:
+        known["opens"] = _moment(datetime.fromtimestamp(values["opens_at"], UTC), language)
+    if "wait" in values:
+        known["wait"] = _span(values["wait"], language)
     said = {name: Template(getattr(text, name)).substitute(known)
             for name in ("heading", "content", "button", "note", "reason")}
     url = origin + Template(mail.path).substitute(known)
     plain = (f"{said['heading']}\n\n{said['content']}\n\n{said['button']}: {url}\n\n"
              f"{said['note']}\n\n{said['reason']}\ntickr.bot\n")
     page = PAGE.substitute({name: escape(value) for name, value in said.items()},
-                           language=values["language"], url=escape(url), symbol=mail.symbol,
+                           language=language, url=escape(url), symbol=mail.symbol,
                            images=f"{origin}/static/web/mail", font=FONT)
     return Message(said["heading"], plain, page)

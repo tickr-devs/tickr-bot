@@ -182,6 +182,7 @@ def sign_in(store: Store, rules: PasskeyConfig, credential: Any,
             # ceremony would roll back the consumed challenge and make it redeemable again.
             raise refuse(f"assertion refused ({type(exc).__name__})", account.id) from None
         work.used_passkey(raw_id, verified.new_sign_count, now)
+        work.end_recovery(account.id, now, "a passkey was used")
         work.journal(now, "passkey_signed_in" if purpose == PURPOSE else "passkey_proved",
                      account.id, "ok")
     return SignedIn(account, raw_id, *bound)

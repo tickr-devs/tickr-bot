@@ -7,6 +7,7 @@
 !src/tickr/auth/
 !src/tickr/api/__init__.py
 !src/tickr/api/authlimit.py
+!src/tickr/api/useragent.py
 !config/auth.toml
 !ops/docker/entrypoint.sh
 **/__pycache__

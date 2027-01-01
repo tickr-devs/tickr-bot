@@ -11,9 +11,10 @@ Factor changes need a passkey assertion made for that one change (challenge purp
 "password-set", "totp-enroll" or "passkey-register"), in the same request: `set_password`
 (length rule and breach check), TOTP enrolment (`totp_enroll_start` seals a new secret into a
 pending enrolment, `totp_enroll_confirm` stores it once a code from it is right) and passkey
-registration. The one exception is a forgotten password (`reset`), which needs the emailed link and
-a TOTP code. An emailed link, a recovery code or a password alone never authorises a change. Each
-change is journaled.
+registration. The exceptions are a forgotten password (`reset`), which needs the emailed link and a
+TOTP code, and a self-service recovery (`selfrecovery`), which needs the emailed link and a wait
+during which any old factor stops it. An emailed link, a recovery code or a password alone never
+authorises a change. Each change is journaled.
 """
 
 from __future__ import annotations
@@ -137,6 +138,7 @@ class Factors:
             work.journal(now, "totp_refused", account_id, "account changed or may not sign in")
             raise Refusal(gone, "account may not sign in", account_id)
         work.used_totp_step(account_id, step)
+        work.end_recovery(account_id, now, "an authenticator code was used")
         return account, bound
 
     def set_password(self, proof: Any, new: object, now: datetime | None = None) -> None:
@@ -340,14 +342,20 @@ def register_finish(factors: Factors, token: object, credential: Any,
 
 def added(work: Any, cfg: AuthConfig, account_id: str, handle: bytes, challenge: bytes,
           credential: Any, now: datetime) -> None:
-    """Verify a new passkey's creation (this challenge, rp and origin, user verification, an
-    allowed algorithm, not cross-origin or embedded) and store it under `handle`; any failure
-    is one journaled refusal."""
+    """Verify a new passkey's creation and store it under `handle`."""
+    work.add_passkey(verified(work, cfg, account_id, handle, challenge, credential, now), now)
+
+
+def verified(work: Any, cfg: AuthConfig, account_id: str, handle: bytes, challenge: bytes,
+             credential: Any, now: datetime) -> Passkey:
+    """The new passkey a creation made, checked (this challenge, rp and origin, user
+    verification, an allowed algorithm, not cross-origin or embedded, not stored yet); any
+    failure is one journaled refusal."""
     try:
         client = json.loads(passkey.unb64url(credential["response"]["clientDataJSON"]))
         if client.get("crossOrigin") not in (None, False) or "topOrigin" in client:
             raise ValueError("cross-origin or embedded ceremony")
-        verified = webauthn.verify_registration_response(
+        made = webauthn.verify_registration_response(
             credential=credential, expected_challenge=challenge,
             expected_rp_id=cfg.passkey.rp_id, expected_origin=cfg.passkey.origin,
             require_user_verification=True,
@@ -356,12 +364,12 @@ def added(work: Any, cfg: AuthConfig, account_id: str, handle: bytes, challenge:
     except Exception as exc:  # noqa: BLE001 - every failure is one refusal, committed
         work.journal(now, "passkey_register_refused", account_id, type(exc).__name__)
         raise Refusal(passkey.REFUSED, "registration refused", account_id) from None
-    if work.passkey(verified.credential_id) is not None:
+    if work.passkey(made.credential_id) is not None:
         work.journal(now, "passkey_register_refused", account_id, "credential exists")
         raise Refusal(passkey.REFUSED, "credential exists", account_id)
-    eligible = verified.credential_device_type == CredentialDeviceType.MULTI_DEVICE
-    work.add_passkey(Passkey(verified.credential_id, account_id, handle,
-                             verified.credential_public_key, verified.sign_count, eligible), now)
+    eligible = made.credential_device_type == CredentialDeviceType.MULTI_DEVICE
+    return Passkey(made.credential_id, account_id, handle, made.credential_public_key,
+                   made.sign_count, eligible)
 
 
 def _registration_data(challenge: bytes, prover: bytes) -> bytes:

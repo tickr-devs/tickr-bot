@@ -317,7 +317,9 @@ def test_the_shipped_config_keeps_reset_off_and_needs_mail(cfg):
 
 
 @pytest.mark.parametrize(("section", "key"), [
-    ("email", "notice_seconds"), ("reset", "link_seconds")])
+    ("email", "notice_seconds"), ("reset", "link_seconds"),
+    ("self_recovery", "start_link_seconds"), ("self_recovery", "wait_seconds"),
+    ("self_recovery", "setup_link_seconds")])
 def test_a_lifetime_no_mail_can_state_is_refused_at_load(cfg, section, key):
     raw = config.tomllib.loads(config.Path(config.__file__).parents[3].joinpath(
         "config", "auth.toml").read_text("utf-8"))

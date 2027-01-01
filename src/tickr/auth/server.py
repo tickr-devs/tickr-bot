@@ -33,7 +33,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from tickr.api import authlimit
+from tickr.api import authlimit, useragent
 from tickr.auth import (
     accountsetup,
     flows,
@@ -46,6 +46,7 @@ from tickr.auth import (
     recovery,
     recoverycodes,
     reset,
+    selfrecovery,
 )
 from tickr.auth.config import POSTED, AuthConfig
 from tickr.auth.grant import Signer
@@ -71,6 +72,7 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           invite.INVITE_REFUSED: HTTPStatus.UNAUTHORIZED,
           accountsetup.SETUP_REFUSED: HTTPStatus.UNAUTHORIZED,
           reset.RESET_REFUSED: HTTPStatus.UNAUTHORIZED,
+          selfrecovery.RECOVERY_REFUSED: HTTPStatus.UNAUTHORIZED,
           invite.ACCOUNT_EXISTS: HTTPStatus.CONFLICT,
           invite.NO_MEMBER: HTTPStatus.NOT_FOUND,
           invite.HAS_BOT: HTTPStatus.CONFLICT,
@@ -81,7 +83,7 @@ FACTORS = ("passkey", "password", "totp")
 # Refusals that count as a failed credential check against the address and account budgets.
 FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED,
                            invite.INVITE_REFUSED, accountsetup.SETUP_REFUSED,
-                           reset.RESET_REFUSED})
+                           reset.RESET_REFUSED, selfrecovery.RECOVERY_REFUSED})
 BINDING_BYTES = 32  # a Live binding is base64url (no padding) of one SHA-256 digest
 
 
@@ -251,6 +253,9 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             recovery_on = cfg.recovery.enabled and cfg.passkey.enabled \
                 and service.factors is not None
             invite_on = cfg.invite.enabled and service.factors is not None
+            setup_on = cfg.setup_enabled and service.factors is not None
+            lost_on = cfg.self_recovery.enabled and service.factors is not None \
+                and service.mails is not None
             reset_on = cfg.reset.enabled and passwords_on and service.mails is not None
             codes_on = recovery_on and service.codes is not None
             return {
@@ -278,14 +283,20 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/invite/create": (invite_on, self._invite_create),
                 "/invite/register/start": (invite_on, self._invite_start),
                 "/invite/register/finish": (invite_on, self._invite_finish),
-                "/setup/password": (invite_on, self._setup_password),
-                "/setup/totp/enroll": (invite_on, self._setup_totp),
+                "/setup/password": (setup_on, self._setup_password),
+                "/setup/totp/enroll": (setup_on, self._setup_totp),
                 "/invite/again": (invite_on, self._invite_again),
                 "/member/remove": (invite_on, self._member_remove),
                 "/password/reset/request": (reset_on, self._reset_request),
                 "/password/reset/code": (reset_on, self._reset_code),
                 "/password/reset/finish": (reset_on, self._reset_finish),
                 "/password/reset/sign-in": (reset_on, self._reset_sign_in),
+                "/recovery/link": (lost_on, self._lost_link),
+                "/recovery/start": (lost_on, self._lost_start),
+                "/recovery/status": (lost_on, self._lost_status),
+                "/recovery/cancel": (lost_on, self._lost_cancel),
+                "/recovery/setup/start": (lost_on, self._lost_setup_start),
+                "/recovery/setup/finish": (lost_on, self._lost_setup_finish),
                 "/methods": (True, self._methods),
                 "/bot/events": (cfg.revoke.enabled, self._bot_events),
             }
@@ -326,7 +337,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self._shape(body, set())
             served = self._routes()
             named = (("passkey", "/passkey/sign-in"), ("password", "/password/sign-in"),
-                     ("password_reset", "/password/reset/request"))
+                     ("password_reset", "/password/reset/request"),
+                     ("account_recovery", "/recovery/link"))
             return Answer(HTTPStatus.OK, {"methods": [name for name, route in named
                                                       if served[route][0]]})
 
@@ -420,17 +432,21 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
         def _reset_request(self, body: dict[str, Any], address: str) -> Answer:
             """The same answer for every address; a link is mailed only when it can be used."""
+            return self._mailed(body, cfg.reset.link_seconds, lambda: reset.request(
+                service.factors, service.mails, body["email"], body["client"],
+                body["language"], address))
+
+        def _mailed(self, body: dict[str, Any], lasts: int, send: Callable[[], None]) -> Answer:
+            """A site request for a link mail, answered alike for every address."""
             self._shape(body, {"email", "client", "language"})
             if not self._from_site or body["language"] not in mailtext.LANGUAGES:
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
             try:
-                reset.request(service.factors, service.mails, body["email"], body["client"],
-                              body["language"], address)
+                send()
             except Refusal as refusal:
                 raise Answer(STATUS[refusal.code], {"error": refusal.code},
                              refusal.retry_after) from None
-            return Answer(HTTPStatus.OK, {"status": "received",
-                                          "expires_in": cfg.reset.link_seconds})
+            return Answer(HTTPStatus.OK, {"status": "received", "expires_in": lasts})
 
         def _reset_code(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"reset", "code"})
@@ -452,6 +468,48 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self._shape(body, {"sign_in"})
             return self._guarded(address, lambda: self._grant(
                 reset.signed(service.factors, body["sign_in"]), body["sign_in"]))
+
+        def _lost_link(self, body: dict[str, Any], address: str) -> Answer:
+            return self._mailed(body, cfg.self_recovery.start_link_seconds,
+                                lambda: selfrecovery.request(
+                                    service.factors, service.mails, body["email"],
+                                    body["language"], address))
+
+        def _lost_start(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"recovery"})
+            browser, system = useragent.browser_and_system(self.headers.get("User-Agent"))
+            return self._guarded(address, lambda: Answer(HTTPStatus.OK, selfrecovery.start(
+                service.factors, service.mails, body["recovery"],
+                {"browser": browser, "system": system})))
+
+        def _lost_status(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"recovery"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, selfrecovery.status(service.factors, body["recovery"])))
+
+        def _lost_cancel(self, body: dict[str, Any], address: str) -> Answer:
+            """From the site or an app: the token alone cancels."""
+            self._shape(body, {"cancel"})
+
+            def run() -> Answer:
+                selfrecovery.cancel(service.factors, body["cancel"])
+                return Answer(HTTPStatus.OK, {"status": "cancelled"})
+            return self._guarded(address, run)
+
+        def _lost_setup_start(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"setup"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, selfrecovery.setup_start(service.factors, body["setup"])))
+
+        def _lost_setup_finish(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"registration", "credential"})
+
+            def run() -> Answer:
+                answer = selfrecovery.setup_finish(service.factors, body["registration"],
+                                                   body["credential"])
+                service.wake_revoker()
+                return Answer(HTTPStatus.OK, answer)
+            return self._guarded(address, run)
 
         def _recovery_start(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"secret"})
@@ -670,15 +728,16 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             client the ceremony was started for (bound at its start, never taken from the
             finishing request). An account with no bot gets only the site's own grant, and while
             [site] is off, or in an app, a refusal. For an account in setup, a setup token
-            instead when it signed in on the site with its passkey while [invite] is on, else a
-            refusal. `once` is a sign-in token, spent only when the grant is signed."""
+            instead when it signed in on the site with its passkey while [invite] or
+            [self_recovery] is on, else a refusal. `once` is a sign-in token, spent only when the
+            grant is signed."""
             now = datetime.now(UTC)
             account, client = signed.account, signed.client
             with service.store.ceremony() as work:
                 if client not in cfg.grant.signing_clients():
                     work.journal(now, "grant_refused", account.id, "client not allowed")
                     raise Refusal(passkey.REFUSED, "client not allowed")
-                if signed.credential_id and cfg.invite.enabled \
+                if signed.credential_id and cfg.setup_enabled \
                         and client in cfg.grant.web_clients:
                     held = flows.current(work, account.id, account.security_version)
                     if held is not None and held.setup_required:

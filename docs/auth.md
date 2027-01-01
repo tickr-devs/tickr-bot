@@ -29,7 +29,7 @@ password and TOTP are off.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{purpose}` (a proof for one change) | `200 {challenge, rp_id, timeout_ms, user_verification}` |
-| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email, bot}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup, while `[invite] enabled`, `200 {setup, missing, email, expires_in}` |
+| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email, bot}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup, while `[invite]` or `[self_recovery]` is enabled, `200 {setup, missing, email, expires_in}` |
 | `/auth/v1/password/sign-in` | `{email, password, client}` | `200 {pending, second_step: "totp", expires_in}` |
 | `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email, bot}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
 | `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
@@ -48,7 +48,7 @@ password and TOTP are off.
 | `/auth/v1/invite/create` | `{proof, email}` (purpose `member-invite`, the owner) | `200 {account, email, invite, expires_in, receipt}` (`[invite] enabled`; the token is shown once) |
 | `/auth/v1/invite/register/start` | `{invite}` | `200 {registration, email, options}` |
 | `/auth/v1/invite/register/finish` | `{registration, credential}` | `200 {setup, missing, email, expires_in}` |
-| `/auth/v1/setup/password` | `{setup, password}` | `200 {missing}` (`[invite] enabled`) |
+| `/auth/v1/setup/password` | `{setup, password}` | `200 {missing}` (`[invite]` or `[self_recovery] enabled`) |
 | `/auth/v1/setup/totp/enroll` | `{setup}` | `200 {enrollment, secret, uri, expires_in}`, confirmed at `totp/enroll/confirm` |
 | `/auth/v1/invite/again` | `{proof, email}` (purpose `member-invite-again`, the owner) | as `invite/create` |
 | `/auth/v1/member/remove` | `{proof, email}` (purpose `member-remove`, the owner) | `200 {status: "ok", receipt}` |
@@ -56,11 +56,18 @@ password and TOTP are off.
 | `/auth/v1/password/reset/code` | `{reset, code}` (the link's token) | `200 {reset, email, expires_in}` (the token of the next step) |
 | `/auth/v1/password/reset/finish` | `{reset, password}` | `200 {sign_in, expires_in}` |
 | `/auth/v1/password/reset/sign-in` | `{sign_in}` | as `totp/sign-in`; 503 `revocation_pending`: ask again with the same token |
+| `/auth/v1/recovery/link` | `{email, client, language}` | as `password/reset/request` (`[self_recovery] enabled`) |
+| `/auth/v1/recovery/start` | `{recovery}` (the start link's token) | `200 {state, email, opens_at, seconds_left}`; `state` is `waiting` or `ready` |
+| `/auth/v1/recovery/status` | `{recovery}` | the same |
+| `/auth/v1/recovery/cancel` | `{cancel}` (a cancel token, or the start link's) | `200 {status: "cancelled"}` |
+| `/auth/v1/recovery/setup/start` | `{setup}` (the setup link's token) | `200 {registration, email, options}` |
+| `/auth/v1/recovery/setup/finish` | `{registration, credential}` | as `invite/register/finish` |
 | `/auth/v1/methods` | `{}` | `200 {methods}` (always on) |
 
 `methods` lists, by name, the sign-in methods served now: `passkey` and `password` (with
 the authenticator code as its second step), each only while its routes answer, and
-`password_reset` while a forgotten password can be replaced from the site. An
+`password_reset` and `account_recovery` while a forgotten password can be replaced, and a lost
+account recovered, from the site. An
 app shows a method missing from the list as not available, never as an error. A method this
 service does not have yet (a passkey or recovery code as the second step) is
 never listed; it joins the list, under its own name, in the release that adds its routes.
@@ -160,8 +167,9 @@ whether the address has an account) and opens a pending sign-in bound to the acc
 works twice; `[pending] max_attempts` wrong codes void the pending sign-in.
 
 Adding a passkey, setting a password and enrolling TOTP each need a fresh passkey proof in the same
-request. The one exception is a forgotten password ("Forgotten password"), which needs the emailed
-link and an authenticator code. An emailed link, a recovery code or a password alone never
+request. The exceptions are a forgotten password ("Forgotten password"), which needs the emailed link
+and an authenticator code, and a self-service recovery, which needs the emailed link and a wait
+during which any old factor stops it. An emailed link, a recovery code or a password alone never
 authorises a factor change. A new password
 must be `[password] min_length` to `max_length` characters and not in the breach corpus (Have I
 Been Pwned range API, only the first five hex of its SHA-1 are sent; if the service does not
@@ -247,15 +255,16 @@ key or a places showing. A member's email is the invited one; the store refuses 
 
 An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
 TOTP nothing is signed for it (no grant for an app or the site, no Live or places proof, no broker
-grant). A right sign-in answers 403 `setup_required`. While `[invite] enabled`, a right passkey
-sign-in from the site answers a setup token and what is missing instead (`password`, `totp`, in
-the order to ask), so a person who stopped half way goes on. The write that adds the last of
+grant). A right sign-in answers 403 `setup_required`. While `[invite]` or
+`[self_recovery]` is enabled, a right passkey sign-in from the site answers a setup token and what
+is missing instead (`password`, `totp`, in the order to ask), so a person who stopped half way goes on. The write that adds the last of
 the three ends the setup in its own transaction. The mark is written when the account is made,
 never derived from the factors: an
 account made by `add-account`, or before schema 13, is not held although it may lack a password
 or TOTP. `add-account` makes owners and admins only.
 
-The setup token (`src/tickr/auth/accountsetup.py`; its routes answer while `[invite] enabled`)
+The setup token (`src/tickr/auth/accountsetup.py`; its routes answer while `[invite]`
+or `[self_recovery]` is enabled)
 stands for a fresh passkey proof for the two factors that are still missing, for
 `[pending] setup_seconds` and only while the account is in setup. An account has one: a newer one
 ends it, and so does a security change or the end of the setup. `setup/password` has the same
@@ -567,6 +576,30 @@ version (every sign-in and every other link of the account ends; passkeys and TO
 the notice that the password changed and answers a one-use sign-in token. The grant can only be
 signed once the trading API has taken the revoke, so `password/reset/sign-in` may answer 503
 `revocation_pending` first; that leaves the token, and the site asks again.
+
+## Self-service recovery
+
+For the loss of the passkey and the authenticator (`src/tickr/auth/selfrecovery.py`), for every
+account alike, the owner's too. `recovery/link` answers every address the same way and mails a
+start link (`[self_recovery] start_link_seconds`) to an account that may sign in, has a factor and no
+recovery open. `recovery/start` opens the recovery, one at a time per account: a mail with a
+cancel link goes out at once, and the mail with the setup link is queued for the end of
+`[self_recovery] wait_seconds`. The start link then shows the state and cancels.
+
+Until the setup the account is unchanged: its sign-ins and factors work. The recovery ends, its
+unsent mail with it, when somebody cancels it (either link; no sign-in is asked for, since
+stopping is always safe), at any accepted passkey or authenticator code of the account, at
+any security change, and at the end of a setup it was started during. An unknown, used, ended or expired token is 401 `recovery_refused`, and so
+is the setup link before the wait is over.
+
+`recovery/setup/start` and `finish` create the new passkey under the account's own user handle.
+The transaction that stores it first retires every old factor and recovery code, raises the
+security version (every sign-in ends) and puts the account back in setup; the password and TOTP
+follow with the setup token, as after an invite, and no grant is signed before both are set. A
+setup link not used within `[self_recovery] setup_link_seconds` ends the recovery and changes nothing.
+
+Somebody who reads the mailbox can therefore take the account only if, for the whole wait, nobody
+opens the mail that says so and nobody signs in.
 
 ## Recovery
 
