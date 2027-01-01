@@ -135,6 +135,55 @@ def test_a_totp_change_outside_setup_still_ends_every_sign_in(factors, cfg):
     assert store.read().account("1").security_version == 1
 
 
+def _begun(f, store, now, account="1"):
+    with store.ceremony() as work:
+        return accountsetup.begin(f, work, work.account(account), now)
+
+
+def test_an_account_outside_setup_gets_what_it_lacks_and_keeps_its_sign_ins(factors, cfg):
+    f, store, _ = factors
+    now = datetime.now(UTC)
+    opened = _begun(f, store, now)
+    assert opened["missing"] == ["password", "totp"]
+    assert _password(f, opened, now) == ["totp"]
+    _totp(f, cfg, opened, now)
+    done = store.read().account("1")
+    assert done.security_version == 0 and not done.setup_required
+    assert store.read().password_hash("1") and store.read().totp("1")
+
+
+def test_outside_setup_a_factor_that_is_there_is_never_replaced(factors, cfg):
+    f, store, _ = factors
+    now = datetime.now(UTC)
+    opened = _begun(f, store, now)
+    first, second = (accountsetup.totp_start(f, opened["setup"], now=now) for _ in range(2))
+    f.totp_enroll_confirm(first["enrollment"], _code(_secret(first), cfg, now), now=now)
+    kept = store.read().totp("1")
+    with pytest.raises(Refusal) as refused:
+        f.totp_enroll_confirm(second["enrollment"], _code(_secret(second), cfg, now), now=now)
+    assert refused.value.code == flows.CODE_REFUSED
+    with pytest.raises(Refusal, match="no open setup"):
+        accountsetup.totp_start(f, opened["setup"], now=now)
+    _password(f, opened, now)
+    hashed = store.read().password_hash("1")
+    with pytest.raises(Refusal, match="no open setup"):
+        _password(f, opened, now)
+    assert (store.read().totp("1"), store.read().password_hash("1")) == (kept, hashed)
+
+
+def test_only_a_site_sign_in_asks_an_account_outside_setup_for_what_it_lacks(
+        factors, cfg, serving):
+    f, store, owner = factors
+    port = serving[0]()
+    assert "grant" in _sign_in(port, owner, "tickr-ios")[1]
+    status, opened = _sign_in(port, owner, "tickr-web")
+    assert status == 200 and opened["missing"] == ["password", "totp"] and "grant" not in opened
+    now = datetime.now(UTC)
+    _password(f, opened, now)
+    _totp(f, cfg, opened, now)
+    assert "grant" in _sign_in(port, owner, "tickr-web")[1]
+
+
 def _sign_in(port, device, client):
     origin = {} if client == "tickr-web" else {"origin": None}  # an app sends no Origin
     _, body = _call(port, "/passkey/challenge", {"client": client}, **origin)
@@ -163,6 +212,10 @@ def test_a_person_who_stopped_goes_on_from_a_passkey_sign_in(factors, cfg, servi
     # the setup is over; an app has nothing to open until the account has a bot
     assert _sign_in(port, device, "tickr-ios") == (403, {"error": server.NO_BOT})
     _acknowledged(store)
+    now = datetime.now(UTC)
+    opened = _begun(f, store, now)
+    _password(f, opened, now)
+    _totp(f, cfg, opened, now)
     assert "grant" in _sign_in(port, owner, "tickr-web")[1]
 
 

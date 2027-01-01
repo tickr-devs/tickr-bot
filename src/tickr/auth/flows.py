@@ -49,6 +49,7 @@ CODE_REFUSED = "code_refused"
 PENDING_TOKEN_BYTES = 32
 SIGN_IN = "password-sign-in"  # pending kinds
 ENROLL = "totp-enroll"
+ENROLL_MISSING = "totp-enroll-missing"  # opened by a setup token (tickr.auth.accountsetup)
 TOTP_PURPOSE = "totp"  # secretbox purpose of a stored or enrolling TOTP secret
 
 
@@ -177,12 +178,12 @@ class Factors:
             proved(work, signed.account, now)
             return self.enrolment(work, signed.account, secret, now)
 
-    def enrolment(self, work: Any, account: Account, secret: bytes,
-                  now: datetime) -> dict[str, Any]:
+    def enrolment(self, work: Any, account: Account, secret: bytes, now: datetime,
+                  kind: str = ENROLL) -> dict[str, Any]:
         """Open a pending TOTP enrolment of `secret` for an account whose right to enrol was
         just checked, and what its authenticator app needs."""
         sealed = self.box.seal(secret, account.id, TOTP_PURPOSE)
-        token = self._pending(work, account.id, ENROLL, sealed, now, account.security_version)
+        token = self._pending(work, account.id, kind, sealed, now, account.security_version)
         work.journal(now, "totp_enroll_started", account.id, "ok")
         return {"enrollment": token, "secret": totp.base32(secret),
                 "uri": totp.uri(secret, account.email, self.cfg.totp),
@@ -193,12 +194,15 @@ class Factors:
         now = now or datetime.now(UTC)
         raw = token_of(token)
         with self.store.ceremony() as work:
-            found = work.pending(raw, ENROLL, now.timestamp()) if raw else None
+            changed = work.pending(raw, ENROLL, now.timestamp()) if raw else None
+            found = changed or (work.pending(raw, ENROLL_MISSING, now.timestamp()) if raw else None)
             if found is None:
                 raise Refusal(CODE_REFUSED, "no pending enrolment")
             account_id, sealed, attempts, version = found
             account = current(work, account_id, version)
-            if account is None:
+            # Outside a setup only the first TOTP comes without ending the sign-ins.
+            if account is None or not (changed or account.setup_required
+                                       or work.totp(account_id) is None):
                 work.end_pending(raw)
                 work.journal(now, "totp_enroll_refused", account_id, "account changed")
                 raise Refusal(CODE_REFUSED, "account changed", account_id)
@@ -218,7 +222,7 @@ class Factors:
                 raise Refusal(CODE_REFUSED, "code refused", account_id)
             work.set_totp(account_id, sealed, step, now)
             work.end_pending(raw)
-            if not account.setup_required:  # else it has no session to end (accountsetup)
+            if changed and not account.setup_required:  # else nothing to end (accountsetup)
                 work.advance(account_id, "totp_reset", now)
             work.journal(now, "totp_enrolled", account_id, "ok")
 
