@@ -50,6 +50,7 @@ from tickr.auth import (
 )
 from tickr.auth.config import POSTED, AuthConfig
 from tickr.auth.grant import Signer
+from tickr.auth.notices import Notifier
 from tickr.auth.passkey import LIVE_ROLE
 from tickr.auth.password import HashBusy
 from tickr.auth.revoker import Revoker, as_sent
@@ -97,11 +98,16 @@ class Service:
     address_challenges: authlimit.AuthLimiter
     slots: threading.BoundedSemaphore
     factors: flows.Factors | None = None
+    notifier: Notifier | None = None  # tells the trading API of recoveries
     revoker: Revoker | None = None  # delivers revoke events; woken after a change made here
     mails: mail.Mails | None = None  # the outbox of link mails; None while [email] is off
     codes: recoverycodes.RecoveryCodes | None = None  # None while [recovery] is off
     pruned_at: float = 0.0
     prune_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def wake_notifier(self) -> None:
+        if self.notifier is not None:
+            self.notifier.wake()
 
     def wake_revoker(self) -> None:
         if self.revoker is not None:
@@ -478,9 +484,13 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def _lost_start(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"recovery"})
             browser, system = useragent.browser_and_system(self.headers.get("User-Agent"))
-            return self._guarded(address, lambda: Answer(HTTPStatus.OK, selfrecovery.start(
-                service.factors, service.mails, body["recovery"],
-                {"browser": browser, "system": system})))
+
+            def run() -> Answer:
+                answer = selfrecovery.start(service.factors, service.mails, body["recovery"],
+                                            {"browser": browser, "system": system})
+                service.wake_notifier()
+                return Answer(HTTPStatus.OK, answer)
+            return self._guarded(address, run)
 
         def _lost_status(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"recovery"})
@@ -493,6 +503,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
             def run() -> Answer:
                 selfrecovery.cancel(service.factors, body["cancel"])
+                service.wake_notifier()
                 return Answer(HTTPStatus.OK, {"status": "cancelled"})
             return self._guarded(address, run)
 
@@ -508,6 +519,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 answer = selfrecovery.setup_finish(service.factors, body["registration"],
                                                    body["credential"])
                 service.wake_revoker()
+                service.wake_notifier()
                 return Answer(HTTPStatus.OK, answer)
             return self._guarded(address, run)
 
@@ -755,6 +767,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                                      "sign-in token already spent")
                         raise Refusal(reset.RESET_REFUSED, "sign-in token already spent")
                     work.journal(now, "reset_signed_in", account.id, "ok")
+            service.wake_notifier()  # a sign-in ends the account's open recovery
             answer: dict[str, Any] = {"email": account.email, "bot": None}
             if own is not None:
                 mine, answer["bot"] = own

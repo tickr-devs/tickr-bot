@@ -207,6 +207,7 @@ def _back_to_version_12(store):
     for sql in triggers:
         db.execute(sql.replace(", setup_required", ""))
     db.execute("DROP TABLE mails")
+    db.execute("DROP TABLE notices")
     db.execute("PRAGMA user_version = 12")
     db.close()
 
