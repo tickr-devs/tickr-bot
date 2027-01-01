@@ -200,6 +200,9 @@ def test_while_closing_the_member_signs_in_but_confirms_nothing(serve):
     site.remove()
     for path, challenge in asked.items():
         assert signs(path, **challenge) == (409, {"error": removal.UNDER_WAY})
+    with site.store.ceremony() as work:  # its other factors, or a site sign-in goes on to the setup
+        work.set_password(MEMBER, "hash", datetime.now(UTC))
+        work.set_totp(MEMBER, b"sealed", 0, datetime.now(UTC))
     status, answer = signs("/passkey/sign-in")
     assert status == 200 and answer["bot"] == SECOND
 

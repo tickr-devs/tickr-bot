@@ -778,12 +778,14 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             """A grant for the account at its own bot (`bot`: where the client takes it), for the
             client the ceremony was started for (bound at its start, never taken from the
             finishing request). An account with no bot gets only the site's own grant, and while
-            [site] is off, or in an app, a refusal. For an account in setup, a setup token
-            instead when it signed in on the site with its passkey while [invite] or
-            [self_recovery] is on, else a refusal. `once` is a sign-in token, spent only when the
-            grant is signed."""
+            [site] is off, or in an app, a refusal. While [invite] or [self_recovery]
+            is on, a passkey sign-in on the site of an account in setup, or without a password
+            or TOTP, gets a setup token instead. An account in setup gets a refusal anywhere
+            else. `once` is a sign-in token, spent only when the grant is signed."""
             now = datetime.now(UTC)
             account, client = signed.account, signed.client
+            # The sign-in just ended the account's open recovery, whatever is answered here.
+            service.wake_notifier()
             with service.store.ceremony() as work:
                 if client not in cfg.grant.signing_clients():
                     work.journal(now, "grant_refused", account.id, "client not allowed")
@@ -791,7 +793,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 if signed.credential_id and cfg.setup_enabled \
                         and client in cfg.grant.web_clients:
                     held = flows.current(work, account.id, account.security_version)
-                    if held is not None and held.setup_required:
+                    if held is not None and accountsetup.due(work, held):
                         return Answer(HTTPStatus.OK, accountsetup.begin(
                             service.factors, work, held, now))
                 own = cfg.for_account(account.id)
@@ -806,7 +808,6 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                                      "sign-in token already spent")
                         raise Refusal(reset.RESET_REFUSED, "sign-in token already spent")
                     work.journal(now, "reset_signed_in", account.id, "ok")
-            service.wake_notifier()  # a sign-in ends the account's open recovery
             answer: dict[str, Any] = {"email": account.email, "bot": None}
             if own is not None:
                 mine, answer["bot"] = own
