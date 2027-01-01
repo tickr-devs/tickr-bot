@@ -203,7 +203,9 @@ proof_lifetime_seconds = 60
 
 [broker]
 # Whether the site may get a broker grant (POST <prefix>/broker/grant, challenge purpose "broker-key"); needs [grant] web_enabled;
-# false = both answer 404; read by the server.
+# false = both answer 404. Also whether a member whose bot is on another server can be removed: tickr-auth itself then signs the
+# grants that remove that bot's key, in the answers of <prefix>/bot/events; false = it signs none, <prefix>/member/remove
+# answers 409 has_bot, and a removal under way waits; read by the server.
 enabled = false
 # `aud` of a broker grant: only the bot's credentials worker accepts it (config/bot.toml [broker_keys] grant_audience); differs
 # from every other audience; read by grant.

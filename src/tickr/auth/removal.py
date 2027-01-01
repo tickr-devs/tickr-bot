@@ -32,6 +32,7 @@ from tickr.auth.store import Account, Ceremony, Closing, Refusal, Store, digest
 
 WATCH_REFUSED = "removal_refused"  # an unknown or replaced watch token
 UNDER_WAY = "removal_under_way"  # refused while the account is closing
+STARTED = "member_removal_started"  # the journal event a removal begins with
 REMOVING = frozenset({"remove_now", "remove_when_flat"})  # the key state's names of a removal
 PENDING = re.compile(r"[a-z_]{1,32}")  # any change the key state names (fullmatch)
 
@@ -96,7 +97,7 @@ def begin(work: Ceremony, member: Account, owner: Account, now: datetime) -> tup
     if under_way(work, member.id):
         closing = work.closing(member.id)._replace(asked_by=owner.id)
     else:
-        work.journal(now, "member_removal_started", member.id, "its bot is emptied first")
+        work.journal(now, STARTED, member.id, "its bot is emptied first")
     work.set_closing(closing, digest(token))
     return b64url(token), closing
 
@@ -109,7 +110,7 @@ def shown(closing: Closing) -> dict[str, Any]:
 def heard(store: Store, cfg: AuthConfig, signer: Signer, bot: BotConfig, keys: dict[str, Key],
           now: datetime) -> list[dict[str, str]]:
     """Take the bot's report; the grants it relays to its credentials worker, none unless its
-    owner is being removed."""
+    owner is being removed and broker grants are signed at all."""
     if store.read().closing(bot.owner) is None:
         return []
     with store.ceremony() as work:
@@ -123,9 +124,10 @@ def heard(store: Store, cfg: AuthConfig, signer: Signer, bot: BotConfig, keys: d
             if state == State.CLOSED:
                 close(work, work.account(bot.owner), now)
         due = [(name, key.generation) for name, key in sorted(keys.items())
-               if key.generation is not None and key.pending is None]
+               if key.generation is not None and key.pending is None] if possible(cfg, bot) else []
         for name, generation in due:
-            work.journal_once(now, "broker_removal_signed", bot.owner, f"{name} {generation}")
+            work.journal_once(now, "broker_removal_signed", bot.owner, f"{name} {generation}",
+                              since=STARTED)
     rules = cfg.at(bot.origin).broker
     return [{"environment": name, "grant": signer.broker_grant(
         rules, bot.owner, {"action": "remove", "environment": name, "generation": generation,

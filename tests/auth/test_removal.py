@@ -56,6 +56,15 @@ class Site:
         assert status == 200
         return answer["removals"]
 
+    def again(self):
+        return _call(self.port, "/invite/again", {
+            "proof": _owner_proof(self.port, self.owner, "member-invite-again"), "email": EMAIL})
+
+    def signed(self):
+        """The journal's lines of signed removal grants."""
+        return [line[1:] for line in self.store.read().journal_lines()
+                if line[1] == "broker_removal_signed"]
+
     def active(self):
         return self.store.read().account(MEMBER).active
 
@@ -118,9 +127,7 @@ def test_the_grant_removes_the_reported_key_once_flat_at_that_bot_only(serve, rs
     (told,) = site.report(**HELD)
     assert told["environment"] == ENV
     assert len(site.report(**HELD)) == 1  # again until the bot has taken it
-    assert [line[1:] for line in site.store.read().journal_lines()
-            if line[1] == "broker_removal_signed"] == [
-                ("broker_removal_signed", MEMBER, f"{ENV} 3")]  # journaled once
+    assert site.signed() == [("broker_removal_signed", MEMBER, f"{ENV} 3")]  # journaled once
     key = signin.load_key(grant.public_pem(grant.signer(rsa_key, site.rules.grant)).decode())
     rules = brokergrant.Rules(
         issuer=site.rules.grant.issuer, audience=f"{SECOND}/broker", owners=frozenset({MEMBER}),
@@ -209,15 +216,10 @@ def test_asked_again_it_goes_on_with_a_new_token(serve):
 
 def test_a_member_being_removed_is_not_invited_again_until_it_is_over(serve):
     site = serve()
-
-    def again():
-        return _call(site.port, "/invite/again", {
-            "proof": _owner_proof(site.port, site.owner, "member-invite-again"), "email": EMAIL})
-
     watch = site.remove()[1]["watch"]
-    assert again() == (409, {"error": removal.UNDER_WAY})
+    assert site.again() == (409, {"error": removal.UNDER_WAY})
     site.report(**NONE)
-    assert again()[0] == 200 and site.active()
+    assert site.again()[0] == 200 and site.active()
     assert site.report(**HELD) == []  # the new start keeps its key
     assert site.removal(watch)[0] == 401
 
@@ -236,6 +238,29 @@ def test_an_account_that_only_signs_in_to_anothers_bot_is_closed_at_once(serve):
     second = replace(site.rules.bots["second"], owner="9")
     shared = serve(bots={**site.rules.bots, "second": second})
     assert shared.remove()[1]["status"] == "ok" and not shared.active()
+
+
+def test_a_second_removal_journals_its_grants_again(serve):
+    site = serve()
+    site.remove()
+    site.report(**HELD)
+    alone = serve(bots={"first": site.rules.bots["first"]})  # closed with the key still there
+    assert alone.remove()[1]["status"] == "ok" and alone.again()[0] == 200
+    site = serve()
+    site.remove()
+    for _ in range(2):
+        assert len(site.report(**HELD)) == 1
+    assert site.signed() == [("broker_removal_signed", MEMBER, f"{ENV} 3")] * 2
+
+
+def test_no_grant_is_signed_once_broker_grants_are_off(serve, cfg):
+    watch = serve().remove()[1]["watch"]
+    off = serve(broker=cfg.broker)
+    assert off.report(**HELD) == [] and off.signed() == []
+    assert off.removal(watch)[1]["state"] == "waiting" and off.active()
+    off.report(**NONE)  # a bot without a key needs no grant
+    assert not off.active()
+    assert off.report(**HELD) == [] and off.signed() == []  # nor after the end
 
 
 def test_it_is_refused_while_no_broker_grant_is_signed(serve, cfg):

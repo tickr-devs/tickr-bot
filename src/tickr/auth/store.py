@@ -865,10 +865,14 @@ class Ceremony:
         self.db.execute("INSERT INTO journal (at, event, account_id, cause) VALUES (?, ?, ?, ?)",
                         (now.isoformat(), event, account_id, cause))
 
-    def journal_once(self, now: datetime, event: str, account_id: str, cause: str) -> None:
-        """A line for something that repeats until it is done, unless the same is there already."""
-        if self.db.execute("SELECT 1 FROM journal WHERE event = ? AND account_id = ? AND cause = ?",
-                           (event, account_id, cause)).fetchone() is None:
+    def journal_once(self, now: datetime, event: str, account_id: str, cause: str,
+                     since: str) -> None:
+        """A line for something that repeats until it is done, unless the same is there already
+        since the account's last `since` event."""
+        if self.db.execute("SELECT 1 FROM journal WHERE event = ? AND account_id = ? AND cause = ? "
+                           "AND id > (SELECT coalesce(max(id), 0) FROM journal WHERE event = ? "
+                           "AND account_id = ?)",
+                           (event, account_id, cause, since, account_id)).fetchone() is None:
             self.journal(now, event, account_id, cause)
 
     def prune_journal(self, now: datetime, days: int) -> None:

@@ -326,7 +326,8 @@ replaces the token. The mark stays after the end, so a key connected by a grant 
 it is removed too; `invite/again` ends the mark.
 
 The member is refused with 409 `has_bot` where the bot cannot be told: the bot on this server, or
-`[broker] enabled = false`. A bot that is gone for good never reports; taking it out of `[bots]`
+`[broker] enabled = false`. Turned off during a removal, no more grants are signed and the removal
+waits. A bot that is gone for good never reports; taking it out of `[bots]`
 and calling `member/remove` again closes the account at once.
 
 The three answers carry a `receipt` for the web app, which does its own part of the change (its
