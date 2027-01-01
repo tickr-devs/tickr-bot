@@ -16,8 +16,9 @@ Checks, all reported, the first failure is the single cause:
    APNs push. The same on every operating system: without it the bot would run with no way to
    reach its user, so the start is refused (`alert-channel-missing`). With the push as the main
    channel an iPhone or iPad whose sign-in holds must be registered for alerts too
-   (`alert-push-no-device`), unless a trade is open: its position needs the bot more
-   than an alert. Whether the phone's own settings allow notifications cannot be proved here;
+   (`alert-push-no-device`; `alert-push-unreadable` when a file that says so cannot be read),
+   unless a trade is open: its position needs the bot more than an alert. Whether the phone's own
+   settings allow notifications cannot be proved here;
 4c. when Telegram is set up, both variables are present (a half setup is refused);
 4d. when APNs push is set up (any `[alerts] apns_*_variable` present), all three are present
    and the key variable holds a P-256 `.p8` key in base64 (loaded, never printed);
@@ -101,6 +102,7 @@ class PreflightCause(StrEnum):
     ALERT_CHANNEL_MISSING = "alert-channel-missing"
     ALERT_TELEGRAM_MISSING = "alert-telegram-missing"
     ALERT_PUSH_NO_DEVICE = "alert-push-no-device"
+    ALERT_PUSH_UNREADABLE = "alert-push-unreadable"
     ALERT_PUSH_MISSING = "alert-push-missing"
     ALERT_PUSH_KEY_UNREADABLE = "alert-push-key-unreadable"
     ALERT_PUSH_KEY_INVALID = "alert-push-key-invalid"
@@ -386,17 +388,14 @@ def _check_alert_push(cfg: config_module.Config,
 
 def _phone_registered(cfg: config_module.Config, now: datetime) -> bool:
     """Whether a phone or tablet whose sign-in still holds is registered for alert pushes. A Mac
-    does not count (it is not carried along), nor do the local app and the Simulator."""
+    does not count (it is not carried along), nor do the local app and the Simulator.
+    StoreError when the registrations, the device list or the floors cannot be read."""
     data = cfg.root / cfg.run.data_dir
     store = PushTokenStore(data / cfg.alerts.push_tokens_file, data / cfg.api.remote_devices_file,
                            data / cfg.api.remote_revocation_file)
-    try:
-        held = store.held(store.read())
-    except StoreError:
-        return False  # nobody could be pushed to either
     return any(t.kind is PushTokenKind.ALERT and t.platform is PushPlatform.IOS
                and not t.expired(now) and name not in UNLISTED_HOLDERS
-               for (name, _), t in held.items())
+               for (name, _), t in store.held(store.read()).items())
 
 
 def _trade_open(cfg: config_module.Config) -> bool:
@@ -423,16 +422,24 @@ def _check_alert_channel(cfg: config_module.Config, environ: Mapping[str, str],
                      "not count; see docs/operations.md, Alerts); "
                      + ENV_FILE_HINT,
                      PreflightCause.ALERT_CHANNEL_MISSING)
-    if main == PUSH and not _phone_registered(cfg, now):
-        if _trade_open(cfg):
-            # A sign-out on the phone must not keep a restarted bot from guarding the position.
-            return Check(CheckName.ALERT_CHANNEL, True, "push, with no signed-in iPhone or iPad "
-                         "registered for alerts: started because a trade is open")
-        return Check(CheckName.ALERT_CHANNEL, False,
-                     "push is this server's main alert channel and no signed-in iPhone or iPad "
-                     "is registered for alerts: sign in to the app on one and allow "
-                     "notifications", PreflightCause.ALERT_PUSH_NO_DEVICE)
-    return Check(CheckName.ALERT_CHANNEL, True, main)
+    if main != PUSH:
+        return Check(CheckName.ALERT_CHANNEL, True, main)
+    try:
+        if _phone_registered(cfg, now):
+            return Check(CheckName.ALERT_CHANNEL, True, main)
+        problem = "no signed-in iPhone or iPad is registered for alerts"
+        fix, cause = ("sign in to the app on one and allow notifications",
+                      PreflightCause.ALERT_PUSH_NO_DEVICE)
+    except StoreError as exc:  # names a file and the kind of failure, never a token
+        problem = f"whether a phone is registered for alerts cannot be read ({exc})"
+        fix, cause = ("repair that file; signing in again does not help",
+                      PreflightCause.ALERT_PUSH_UNREADABLE)
+    if _trade_open(cfg):
+        # A sign-out on the phone must not keep a restarted bot from guarding the position.
+        return Check(CheckName.ALERT_CHANNEL, True,
+                     f"push, but {problem}: started because a trade is open")
+    return Check(CheckName.ALERT_CHANNEL, False,
+                 f"push is this server's main alert channel and {problem}: {fix}", cause)
 
 
 def _check_token_dir(cfg: config_module.Config) -> Check:

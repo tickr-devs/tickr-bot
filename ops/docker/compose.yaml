@@ -1,8 +1,9 @@
 # Tickr on a Linux server (example). See docs/deploy-server.md before using it.
 #
-# ALERTS: the alert channel is Telegram. Put TICKR_TELEGRAM_BOT_TOKEN and TICKR_TELEGRAM_CHAT_ID
-# in the env file; without them preflight refuses with `alert-channel-missing` and the bot job
-# never starts the bot.
+# ALERTS: put the variables of the main alert channel (bot.toml [alerts] main_channel) in the env
+# file: TICKR_TELEGRAM_BOT_TOKEN and TICKR_TELEGRAM_CHAT_ID for telegram, the three APNs variables
+# for push. Without them preflight refuses with `alert-channel-missing` and the bot job never
+# starts the bot.
 #
 # On the server this file is the host copy /srv/tickr/etc/compose.yaml (deploy-server.sh refuses
 # one that differs from the release image's /app/ops/docker/compose.yaml). Run with these host

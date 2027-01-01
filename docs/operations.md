@@ -121,8 +121,9 @@ Every run prints JSON lines (`"record": "preflight" | "alert" | "bot-exit"`) to 
    Telegram, that is `[alerts] bot_token_variable` or `chat_id_variable` is set, or the apps' push.
    The same on every operating system; without it the start is refused, because nobody could be
    told. Presence only, never the value. With the push as the main channel an iPhone or iPad whose
-   sign-in holds must be registered for alerts (cause `alert-push-no-device`), unless a trade is open, so a restart always
-   goes back to guarding a position; whether that phone's
+   sign-in holds must be registered for alerts (cause `alert-push-no-device`, or
+   `alert-push-unreadable` when a file that says so cannot be read), unless a trade is open, so a
+   restart always goes back to guarding a position; whether that phone's
    settings allow notifications cannot be checked from here.
 6. When Telegram is set up, both of its variables are set (cause `alert-telegram-missing`).
 7. Broker token folder `<data_dir>/<token_dir>` exists (cause `token-dir-missing`) and is closed to

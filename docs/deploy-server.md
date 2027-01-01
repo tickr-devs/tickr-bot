@@ -4,8 +4,8 @@ Tickr runs on an always-on Linux server under Docker and systemd: this page is i
 release and deploy. The runbook (stopping, preflight, alerts, watchdog) is `docs/operations.md`.
 The earlier local Mac mode (launchd jobs) is gone.
 
-**Alerts.** The alert channel is Telegram, which works on any host (the iMessage and Mac
-notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
+**Alerts.** The main alert channel of the first server is Telegram, which works on any host (the
+iMessage and Mac notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
 `TICKR_TELEGRAM_CHAT_ID` in the env file; without them preflight refuses the start with
 `alert-channel-missing` and the bot job never starts the bot. A further server
 whose user has no Telegram bot says `[alerts] main_channel = "push"` in its own config: its env file
@@ -240,7 +240,7 @@ serve the apps of both.
       docker compose --env-file /srv/tickr/etc/limits.env -f /srv/tickr/etc/compose.yaml \
       -p tickr --profile jobs"
    $C run --rm preflight mkdir -m 700 /app/data/webull-token-sandbox
-   $C run --rm preflight; echo $?      # 1, alert-channel-missing, until Telegram is set
+   $C run --rm preflight; echo $?      # 1, alert-channel-missing, until the main channel is set
    ```
 6. **Cutover step: send one test alert before the first bot start; the owner confirms it
    arrived.** With `TICKR_TELEGRAM_BOT_TOKEN` and `TICKR_TELEGRAM_CHAT_ID` in the env file
@@ -252,13 +252,19 @@ serve the apps of both.
    Never `docker exec` into a running container for this: only the entrypoint loads the env
    file, so such a shell has no channel, prints `"delivery": "no-notifier"` and exits 1.
    It sends one alert through every configured channel, exactly like the bot's jobs (same
-   image, env file and config), exits 0 only when Telegram showed it and no channel failed, and
+   image, env file and config), exits 0 only when the main channel (here Telegram) showed it and no channel failed, and
    prints a JSON `alert` line `"delivery": "sending"`, then
    one per channel once it has answered: `"delivery":
    "shown"` with `"channel": "telegram"` when Telegram accepted it, or `"failed"` with an
    `error` naming only the HTTP status or the failure type (never the token or chat id).
    `preflight-failed` is a locked kind, so the owner's routing cannot turn it off. Do not start
    the bot until the message is on the owner's phone.
+
+   On a server with `[alerts] main_channel = "push"` the env file needs the three APNs variables
+   instead, and the command needs a phone to send to: start the API first (step 7), let the
+   server's user sign in to the app on an iPhone or iPad and allow notifications, then send the
+   test alert. It then exits 0 only when `"channel": "push"` is `"shown"`. Until that sign-in
+   preflight refuses with `alert-push-no-device`.
 7. API: `docker compose -f /srv/tickr/etc/compose.yaml up -d api`;
    `curl -s http://127.0.0.1:8766/` on the server.
 8. Only for an environment that requires owner authorization: the owner writes its record in a
@@ -710,13 +716,13 @@ Delete the zip from the data folder after copying it.
   cannot pull a different Python or Debian without a reviewed change.
 - **Render the times from `[runtime]`.** Use `render-systemd` (above) for the timers; the compose
   `stop_grace_period` (`bot_exit_timeout_seconds`) comes from `bot.toml` through `limits.env`.
-- **Without Telegram a failed systemd unit is the only signal.** Preflight and the bot job exit
-  1 and the watchdog never exits 0 without a channel. Set the Telegram variables before the
-  first run; watch `systemctl list-units --failed` and the container logs as well.
+- **Without the main alert channel a failed systemd unit is the only signal.** Preflight and the
+  bot job exit 1 and the watchdog never exits 0 without it. Set its variables before the first run; watch `systemctl list-units --failed` and the container logs as well.
 
 ## Open owner decisions
 
-1. **Linux alert channel: decided**: Telegram now, app push later. The
+1. **Linux alert channel: decided**: Telegram on the first server, the apps' push on a server
+   whose user has no Telegram bot. The
    removal of iMessage and the Mac notification ships in the same release as the server move, so
    critical alerts are never without a channel. Steps, step 6 proves the send before the first
    start.

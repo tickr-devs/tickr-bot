@@ -1,5 +1,6 @@
 """tickr.serverconfig: one server's bot.toml, made from the release's file and its own values."""
 
+import json
 import shutil
 import tomllib
 from pathlib import Path
@@ -59,14 +60,17 @@ def test_a_servers_file_may_change_nothing_else(release, line, refusal):
         serverconfig.text_for("second", release)
 
 
-@pytest.mark.parametrize("new", ["", 'remote_signin_audience = "https://api.tickr.bot"'])
-def test_a_server_must_name_its_own_address(release, new):
+@pytest.mark.parametrize("left_out", [True, False], ids=["left out", "the first server's"])
+@pytest.mark.parametrize("key", ["api.remote_signin_audience", "offsite_alarm.telegram_text"])
+def test_a_server_must_say_its_own_address_and_alarm_text(release, key, left_out):
     own = _own(release)
-    old = 'remote_signin_audience = "https://second.tickr.bot"'
-    text = own.read_text("utf-8")
-    assert old in text
-    own.write_text(text.replace(old, new), "utf-8")
-    with pytest.raises(ConfigError, match="api.remote_signin_audience must be this server's own"):
+    first = _values((release / "config" / "bot.toml").read_text("utf-8"))[key]
+    name = key.partition(".")[2]
+    lines = own.read_text("utf-8").splitlines()
+    (at,) = [i for i, line in enumerate(lines) if line.startswith(f"{name} = ")]
+    lines[at] = "" if left_out else f"{name} = {json.dumps(first)}"
+    own.write_text("\n".join(lines), "utf-8")
+    with pytest.raises(ConfigError, match=f"{key} must be this server's own"):
         serverconfig.text_for("second", release)
 
 

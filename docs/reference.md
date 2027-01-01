@@ -168,6 +168,7 @@ day by `operator-hold`. See "Preflight checks" in [operations.md](operations.md#
 | `credentials-missing` | A broker key variable is not set. | Set the named variable (the message names it, never its value). |
 | `alert-channel-missing` | The main alert channel (`[alerts] main_channel`) is not set up: none of its variables is set. | Set the variables the message names (Telegram: operations.md, setup step 2). |
 | `alert-push-no-device` | The push is the main alert channel and no signed-in iPhone or iPad is registered for alerts, with no trade open. | Sign in to the app on one and allow notifications. |
+| `alert-push-unreadable` | The push is the main alert channel and the push registrations, the device list or the sign-out floors cannot be read, with no trade open. | Repair the file the message names; signing in again does not help. The registrations file may be deleted: each app registers again at its next launch. |
 | `alert-telegram-missing` | Only one of the two Telegram variables is set (bot token or chat id). | Set both named variables, or neither to turn Telegram off. |
 | `alert-push-missing` | Some of the three APNs variables (key id, team id, key) are set, not all. | Set all three named variables, or none to turn push off. |
 | `alert-push-key-unreadable` | The APNs key variable is not base64. | Set it to `base64 -i AuthKey_<key id>.p8` (one line). |
@@ -252,8 +253,9 @@ Why a settings change from the app or the site was declined. Nothing was changed
 
 ## Alerts
 
-Every alert goes to Telegram and to the alerts feed `data/alerts.jsonl` (the kind is the
-title), unless the owner's routing turned a non-critical kind off on Telegram. The same kind and text inside the repeat window is shown once. See
+Every alert goes to each channel that is set up (Telegram, the apps' push) and to the alerts feed
+`data/alerts.jsonl` (the kind is the title), unless the user's routing turned a non-critical kind
+off on a channel. `[alerts] main_channel` names the one the bot may not start without. The same kind and text inside the repeat window is shown once. See
 [Alerts in operations.md](operations.md#alerts).
 
 Urgency: **Now** means act as soon as you see it (money or an unprotected position may be at

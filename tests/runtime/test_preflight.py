@@ -542,12 +542,23 @@ def test_a_signed_out_phone_does_not_keep_the_bot_from_an_open_trade(
         assert "a trade is open" in detail
 
 
-def test_an_unreadable_token_file_does_not_count_as_a_phone(config_path):
+@pytest.mark.parametrize(("section", "key", "content", "named"), [
+    ("alerts", "push_tokens_file", "{", "push-tokens.json out of shape"),
+    ("alerts", "push_tokens_file", '{"schema_version": 1, "devices": {}}',
+     "delete it, each app registers again"),
+    ("api", "remote_devices_file", "{", "device list unreadable"),
+    ("api", "remote_revocation_file", "{", "floor file unreadable"),
+])
+def test_an_unreadable_file_is_named_and_does_not_count_as_a_phone(config_path, section, key,
+                                                                   content, named):
     environ = _push_is_main(config_path)
     _register(config_path)
     cfg = config_module.load(config_path)
-    (cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file).write_text("{", "utf-8")
-    assert _run(config_path, environ).cause is PreflightCause.ALERT_PUSH_NO_DEVICE
+    (cfg.root / cfg.run.data_dir / getattr(getattr(cfg, section), key)).write_text(
+        content, "utf-8")
+    result = _run(config_path, environ)
+    assert result.cause is PreflightCause.ALERT_PUSH_UNREADABLE and result.blocks_start
+    assert named in result.summary() and "ab" * 32 not in result.summary()
 
 
 def test_push_as_the_main_channel_is_not_replaced_by_telegram(config_path):
