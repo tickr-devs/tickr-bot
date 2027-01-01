@@ -166,6 +166,11 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
         shutil.copytree(repo / part, root / part)
     path = root / "config" / "bot.toml"
     text = path.read_text("utf-8")
+    # No credentials worker and no key: the copied environment would stay closed on a key entered on
+    # the site, and the demo's API would read the real key's state of the others.
+    text = _set_line(text, "web_broker_keys_enabled", "false")
+    text = re.sub(r'^credential_state_file = "[^"]*"', 'credential_state_file = ""', text,
+                  flags=re.MULTILINE)
     source = _open_environment(base)
     broker = base.environments[source].broker
     table = _table(text, f"[environments.{source}]")
@@ -187,11 +192,6 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
     # the regular session alone and flattens it before 16:00.
     text = _set_line(text, "premarket_enabled", "false")
     text = _set_line(text, "postmarket_enabled", "false")
-    # No credentials worker and no key: an environment that takes its key from the site would stay
-    # closed here.
-    text = _set_line(text, "web_broker_keys_enabled", "false")
-    table = re.sub(r'^credential_state_file = "[^"]*"', 'credential_state_file = ""', table,
-                   flags=re.MULTILINE)
     # The copied environment keeps a choice file, handle key and database of its own: the config
     # refuses two environments sharing one.
     table = re.sub(r'^(account_choice_file|account_handle_key_file|runs_database_file) = "[^"]*"',
