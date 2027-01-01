@@ -49,6 +49,11 @@ position, no working order and no order with an unknown outcome, and can be turn
 deleted. While another change is under way a removal is refused; the owner can always revoke the
 key at the broker.
 
+A bot on another server than tickr-auth also gets `remove_when_flat` grants without a page, while
+its user is being removed (docs/auth.md, "Invites"): they come with the answer to its fetch of
+revoke events, and the API relays them as it relays a page's (`api/revokepull.py`). The worker
+checks them the same way. The fetch names each key's generation and pending change, never more.
+
 ## What each part stops
 
 | If | Then |

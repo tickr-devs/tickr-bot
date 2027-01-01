@@ -679,7 +679,8 @@ revoke_port = 8771
 # token itself is only in tickr-auth's secret; missing = every revoke refused; read by the api server (revoke_port).
 revoke_token_hash_file = "revoke-token-sha256.txt"
 # Where a bot on another server than tickr-auth fetches its revoke events (https, tickr-auth's POST /auth/v1/bot/events), in
-# place of revoke_port; empty = nothing is fetched; read by the api server at start (api/revokepull.py).
+# place of revoke_port, with the recovery notices and the removal of its user's broker key (the request names each key's
+# generation); empty = nothing is fetched; read by the api server at start (api/revokepull.py).
 revoke_pull_url = ""
 # File holding the bearer token for revoke_pull_url, relative to data_dir, written 0600 by `python -m tickr.api events-token`,
 # which prints only its SHA-256 for tickr-auth's config; read by the api server before each fetch (revoke_pull_url).
@@ -773,7 +774,8 @@ web_cors_max_age_seconds = 600
 web_read_routes = ["/status", "/account", "/devices", "/journal", "/events", "/skipped", "/account/onboarding",
                    "/broker", "/jobs", "/bars"]
 # Whether the site's page may enter, choose and remove a broker key (POST /broker/key on its live socket, handed to the
-# credentials worker; needs an environment with a credential_state_file); off answers 404; read by the api server.
+# credentials worker; needs an environment with a credential_state_file); off answers 404, and the removal of the
+# key of a user who is being removed (revoke_pull_url) is not handed over either; read by the api server.
 web_broker_keys_enabled = false
 # `aud` of the places proof tickr-auth signs after the owner's fresh passkey (config/auth.toml [places] proof_audience): with it
 # the site's page may ask, on its live socket, for one showing of the device list's addresses (POST /devices/places, while

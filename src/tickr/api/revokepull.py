@@ -14,6 +14,13 @@ Each answer also says whether a self-service recovery of each account is open (`
 and alerted as a posted notice (api/revoke.py `take_notice`). One that cannot be kept holds back no
 event.
 
+Each request names this bot's broker keys (`keys`, by the key states), unless one cannot be read or
+the bot trades with a key that is not entered on the site. While the bot's user is being removed
+tickr-auth answers each key with a broker grant to remove it once the account is flat (`removals`,
+docs/auth.md "Invites"); it goes to the credentials worker as a page's own removal does
+(api/keyrelay.py), and the worker checks it the same way. One that fails is answered with a new
+grant at the next fetch, for as long as the key state names no removal under way.
+
 A failure is tried again at the next fetch and changes nothing here. stderr gets one line when the
 outcome changes, never the token or an answer's content. `revoke_pull_alert_seconds` without one
 good answer is alerted once, and so is the return. Only https to the configured url: a redirect is
@@ -34,8 +41,10 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-from tickr.api import revoke
+from tickr.api import keyrelay, revoke
+from tickr.api.brokergrant import Action
 from tickr.api.server import ApiServer, ApiSettings, ConfigError, RevokePull, _write_private
+from tickr.broker.keystate import KeyState, KeyStateRefused
 
 FETCHED = "fetched"  # the outcome logged for a good answer
 NO_TOKEN = "no token (run events-token)"  # noqa: S105 - an outcome, not a secret
@@ -43,6 +52,9 @@ UNREADABLE = "unreadable answer"
 TOKEN_BYTES = 32  # 256 random bits: tickr-auth keeps only its plain SHA-256
 SILENT = ("sign-outs and other security changes of the account do not reach this bot "
           "({outcome}); new sign-ins may be refused until they do")
+REMOVING = ("this bot's user is being removed: it buys no more, and its broker key ({environment}) "
+            "is deleted once the account is flat")
+TAKEN = "taken"  # the logged outcome of a removal the worker accepted
 BACK = "security changes of the account reach this bot again"
 
 
@@ -100,6 +112,21 @@ def fetch(rules: RevokePull, body: dict[str, Any],
     raise FetchError(UNREADABLE)
 
 
+def held_keys(settings: ApiSettings) -> dict[str, dict[str, Any]] | None:
+    """Each environment's broker key as the request names it; None when that is not known for
+    every key this bot may trade with."""
+    if settings.history.environment not in settings.key_states:
+        return None
+    keys = {}
+    for name, path in settings.key_states.items():
+        try:
+            record = KeyState(path, name).read()
+        except KeyStateRefused:
+            return None
+        keys[name] = {"generation": record.generation or None, "pending": record.pending}
+    return keys
+
+
 class Puller:
     """One background thread fetching and applying events until stopped."""
 
@@ -119,6 +146,7 @@ class Puller:
         self._newest = True  # until the first answer: also ask for every account's newest event
         self._last: str | None = None  # the outcome last logged
         self._unkept: str | None = None  # why a recovery notice was last not kept, as logged
+        self._removal: dict[str, str] = {}  # each environment's removal: the outcome last logged
         self._good_at = clock()  # when the last good answer came (at first: the start)
         self._silent = False  # whether the silence has been alerted
 
@@ -126,7 +154,9 @@ class Puller:
         """Fetch and apply once; True when the next request, with what to acknowledge, goes now."""
         named = list(self._applied)
         try:
-            answer = self._send(self.rules, {"delivered": named, "newest": self._newest})
+            asked = {"delivered": named, "newest": self._newest}
+            keys = held_keys(self.api.settings)
+            answer = self._send(self.rules, asked if keys is None else {**asked, "keys": keys})
             events = answer.get("events") if isinstance(answer, dict) else None
             sync = self.api.settings.auth_sync is not None
             if not isinstance(events, list) \
@@ -147,6 +177,8 @@ class Puller:
         self._newest = self._newest and bool(causes)
         self._outcome(f"not applied: {', '.join(sorted(causes))}" if causes else FETCHED)
         self._notices(answer.get("recoveries", []))
+        for removal in answer.get("removals", []):
+            self._remove_key(removal["environment"], removal["grant"])
         # With one left over the next request waits its turn: it brings the others here again, so
         # asking at once would never end.
         return bool(self._applied) and not causes
@@ -159,6 +191,26 @@ class Puller:
             self._unkept = unkept
             self._log("api revoke fetch: recovery notices "
                       + (f"not kept ({unkept})" if unkept else "kept again") + "\n")
+
+    def _remove_key(self, environment: str, grant: str) -> None:
+        web = self.api.settings.web
+        relay = None if web is None else web.keys
+        taken = False
+        if relay is None:
+            outcome = "broker keys from the site are off"
+        else:
+            try:
+                answer = keyrelay.relay(relay, {
+                    "action": Action.REMOVE, "environment": environment, "grant": grant})
+                taken = answer.refused is None
+                outcome = TAKEN if answer.refused is None else answer.refused.text
+            except (keyrelay.BadKeyRequest, keyrelay.RelayFailed) as failed:
+                outcome = failed.cause
+        if outcome != self._removal.get(environment):
+            self._removal[environment] = outcome
+            self._log(f"api revoke fetch: removal of the broker key ({environment}): {outcome}\n")
+        if taken:
+            self._told(REMOVING.format(environment=environment))
 
     def _outcome(self, outcome: str) -> None:
         if outcome != self._last:

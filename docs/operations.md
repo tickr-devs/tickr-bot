@@ -489,7 +489,7 @@ tickr-auth's own server restart tickr-auth, which then says each of them again.
 
 ### `auth-authority`
 
-Only while `[api] auth_sync_enabled` is true. The API raises one each time its standing with
+While `[api] auth_sync_enabled` is true the API raises one each time its standing with
 tickr-auth's authority as a whole changes (api/authpoll.py, after each snapshot poll). It names
 causes and counts, never an account:
 - *no authority checkpoint is set up* (`uninitialized`): every tickr.bot sign-in is refused
@@ -503,6 +503,14 @@ causes and counts, never an account:
 - *accounts blocked*, by cause and count (`account_missing`, `version_lower`): only those
   accounts are refused, until an operator clears them;
 - *reconciled again*: the earlier refusal ended.
+
+A bot that fetches its revoke events (`[api] revoke_pull_url`, api/revokepull.py) raises it too:
+- *security changes of the account do not reach this bot*, with the cause, and once when they do
+  again: check tickr-auth, and after `no token` or `HTTP 401` make a new token
+  (`python -m tickr.api events-token`);
+- *this bot's user is being removed*: nothing to do. It buys no more, sells by its own rules and
+  its broker key is deleted once the account is flat (docs/auth.md, "Invites").
+
 A restart of the API repeats a standing refusal once. It cannot be switched off and goes to the
 alerts feed; the watchdog relays it to Telegram and push like `device-session`.
 
