@@ -692,7 +692,8 @@ revoke_pull_seconds = 5
 revoke_pull_timeout_seconds = 5
 # Bytes one answer may have (64 KiB); a larger one is refused unparsed; read by the api server (revoke_pull_url).
 revoke_pull_max_bytes = 65536
-# Seconds without one good answer after which the API alerts that sign-outs do not reach this bot; read by the api server
+# Seconds without one good answer after which the API alerts that sign-outs do not reach this bot, and seconds for which
+# the removal of a removed user's broker key could not be handed over after which it alerts that; read by the api server
 # (revoke_pull_url).
 revoke_pull_alert_seconds = 300
 # Whether the API reconciles sign-in authority with tickr-auth (api/authsync.py): off = nothing is read, polled or
