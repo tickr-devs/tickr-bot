@@ -219,7 +219,8 @@ def test_every_invite_route_is_off_with_the_switch(serving):
     start, _, _ = serving
     port = start(enabled=False)
     for path in ("/invite/create", "/invite/register/start", "/invite/register/finish",
-                 "/setup/password", "/setup/totp/enroll", "/invite/again", "/member/remove"):
+                 "/setup/password", "/setup/totp/enroll", "/invite/again", "/member/remove",
+                 "/member/removal"):
         assert _call(port, path, {}) == (404, {"error": "not_found"})
     for purpose in ("member-invite", "member-invite-again", "member-remove"):
         assert _call(port, "/passkey/challenge", {"purpose": purpose})[0] == 404
@@ -350,11 +351,12 @@ def test_only_a_member_is_invited_again_or_removed(factors, cfg, email):
     assert store.read().authority() == before
 
 
-def test_a_member_with_a_bot_is_not_removed(factors, cfg):
+def test_a_member_whose_bot_can_not_be_told_is_not_removed(factors, cfg):
     f, store, owner = factors
     account = _invited(f, store, cfg, owner)["account"]
     first = cfg.bots["first"]
-    f.cfg = replace(cfg, bots={"first": replace(first, accounts=(*first.accounts, account))})
+    f.cfg = replace(cfg, bots={"first": replace(first, accounts=(*first.accounts, account),
+                                          owner=account)})
     before = store.read().authority()
     with pytest.raises(Refusal) as refused:
         _remove(f, store, cfg, owner)
@@ -368,7 +370,8 @@ def test_the_site_is_told_a_member_has_a_bot_and_nobody_is_locked_out(factors, s
     port = serving[0]()
     account = _invited(f, store, cfg, owner)["account"]
     first = cfg.bots["first"]
-    f.cfg = replace(cfg, bots={"first": replace(first, accounts=(*first.accounts, account))})
+    f.cfg = replace(cfg, bots={"first": replace(first, accounts=(*first.accounts, account),
+                                          owner=account)})
     limits = cfg.limits
     for _ in range(max(limits.failures_per_address, limits.failures_per_account) + 1):
         assert _call(port, "/member/remove", {

@@ -45,6 +45,7 @@ from tickr.auth import (
     passkey,
     recovery,
     recoverycodes,
+    removal,
     reset,
     selfrecovery,
 )
@@ -77,6 +78,8 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           invite.ACCOUNT_EXISTS: HTTPStatus.CONFLICT,
           invite.NO_MEMBER: HTTPStatus.NOT_FOUND,
           invite.HAS_BOT: HTTPStatus.CONFLICT,
+          removal.UNDER_WAY: HTTPStatus.CONFLICT,
+          removal.WATCH_REFUSED: HTTPStatus.UNAUTHORIZED,
           NO_BOT: HTTPStatus.FORBIDDEN}
 # Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
 # with the owner's address) can never block another (the owner's passkey).
@@ -84,7 +87,8 @@ FACTORS = ("passkey", "password", "totp")
 # Refusals that count as a failed credential check against the address and account budgets.
 FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED,
                            invite.INVITE_REFUSED, accountsetup.SETUP_REFUSED,
-                           reset.RESET_REFUSED, selfrecovery.RECOVERY_REFUSED})
+                           reset.RESET_REFUSED, selfrecovery.RECOVERY_REFUSED,
+                           removal.WATCH_REFUSED})
 BINDING_BYTES = 32  # a Live binding is base64url (no padding) of one SHA-256 digest
 
 
@@ -293,6 +297,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/setup/totp/enroll": (setup_on, self._setup_totp),
                 "/invite/again": (invite_on, self._invite_again),
                 "/member/remove": (invite_on, self._member_remove),
+                "/member/removal": (invite_on, self._member_removal),
                 "/password/reset/request": (reset_on, self._reset_request),
                 "/password/reset/code": (reset_on, self._reset_code),
                 "/password/reset/finish": (reset_on, self._reset_finish),
@@ -313,7 +318,9 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             each of its accounts, applied before or not (it asks so when it starts, so a bot
             restored from an older backup gets its floors back). The answer holds only events of
             the bot's own accounts, and an acknowledgment counts for those only. `recoveries`:
-            whether a self-service recovery of each account is open (tickr.auth.notices)."""
+            whether a self-service recovery of each account is open (tickr.auth.notices). `keys`
+            are its broker keys, left out when it cannot read them; `removals` are grants to
+            remove them while its owner is being removed (tickr.auth.removal)."""
             header = self.headers.get("Authorization") or ""
             digest = hashlib.sha256(header.removeprefix(BEARER).encode("utf-8")).hexdigest()
             bot = next((b for b in cfg.bots.values() if header.startswith(BEARER)
@@ -321,11 +328,15 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                         and hmac.compare_digest(b.events_token_sha256, digest)), None)
             if bot is None:
                 raise Answer(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
-            self._shape(body, {"delivered", "newest"})
+            self._shape(body, {"delivered", "newest"} | ({"keys"} & set(body)))
             delivered, newest = body["delivered"], body["newest"]
-            if not isinstance(newest, bool) or not isinstance(delivered, list) \
+            keys = removal.parse(body["keys"]) if "keys" in body else {}
+            if not isinstance(newest, bool) or not isinstance(delivered, list) or keys is None \
                     or not all(isinstance(event_id, str) for event_id in delivered):
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
+            # First: the event of an account this closes goes out with the same answer.
+            removals = removal.heard(service.store, cfg, service.signer, bot, keys,
+                                     datetime.now(UTC)) if "keys" in body else []
             store = service.store.read()
             mine = [e for e in store.undelivered() if e.account in bot.accounts]
             if applied := [e for e in mine if e.event_id in delivered]:
@@ -339,7 +350,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             told = [] if service.notifier is None else \
                 service.notifier.said_to(bot.accounts, datetime.now(UTC))
             return Answer(HTTPStatus.OK, {"events": [as_sent(e) for e in due],
-                                          "recoveries": told})
+                                          "recoveries": told, "removals": removals})
 
         def _methods(self, body: dict[str, Any], address: str) -> Answer:
             """The sign-in methods this service serves now, by name, so an app shows the others
@@ -575,10 +586,29 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     service.factors, body["proof"], body["email"]))))
 
         def _member_remove(self, body: dict[str, Any], address: str) -> Answer:
+            """`ok` with the receipt once the account is closed; `closing` with a token for
+            `_member_removal` while its bot is emptied first."""
             self._shape(body, {"proof", "email"})
-            return self._guarded(address, lambda: Answer(
-                HTTPStatus.OK, self._receipted("remove", invite.remove(
-                    service.factors, body["proof"], body["email"]))))
+
+            def run() -> Answer:
+                made = invite.remove(service.factors, body["proof"], body["email"])
+                if "watch" in made:
+                    return Answer(HTTPStatus.OK, {**removal.shown(made["closing"]),
+                                                  "watch": made["watch"]})
+                return Answer(HTTPStatus.OK, self._receipted("remove", made))
+            return self._guarded(address, run)
+
+        def _member_removal(self, body: dict[str, Any], address: str) -> Answer:
+            """How far a removal is, by the token its start answered; its receipt at the end."""
+            self._shape(body, {"watch"})
+
+            def run() -> Answer:
+                closing, member, owner = removal.status(service.store, body["watch"])
+                if closing.state != removal.State.CLOSED:
+                    return Answer(HTTPStatus.OK, removal.shown(closing))
+                return Answer(HTTPStatus.OK, self._receipted("remove", {
+                    "account": member.id, "email": member.email, "by": owner.email}))
+            return self._guarded(address, run)
 
         def _receipted(self, change: str, made: dict[str, Any]) -> dict[str, Any]:
             """The change's answer with its receipt for the web app."""
@@ -734,6 +764,9 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 if own is None:
                     work.journal(now, f"{event}_refused", account.id, "no bot")
                     raise Refusal(NO_BOT, "no bot")
+                if removal.under_way(work, account.id):
+                    work.journal(now, f"{event}_refused", account.id, "removal under way")
+                    raise Refusal(removal.UNDER_WAY, "removal under way")
                 work.journal(now, f"{event}_signed", account.id, note)
             return own[0]
 

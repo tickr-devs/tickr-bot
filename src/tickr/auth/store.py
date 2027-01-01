@@ -23,7 +23,7 @@ from typing import NamedTuple
 
 from tickr.auth import mailtext
 
-SCHEMA_VERSION = 15  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 16  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -344,6 +344,19 @@ CREATE TABLE notices (
   sealed BLOB NOT NULL
 );
 """
+# One row per account whose bot is emptied before it is closed (tickr.auth.removal): who asked, the
+# digest of the token that reads how far it is, how far, and when the bot's buys stopped (NULL: not
+# yet). Kept after the end, until the account
+# is invited again. The end itself is the account's own change, so no trigger names this table.
+SCHEMA_16 = """
+CREATE TABLE closings (
+  account_id TEXT PRIMARY KEY REFERENCES accounts(id),
+  asked_by TEXT NOT NULL REFERENCES accounts(id),
+  watch TEXT NOT NULL,
+  state TEXT NOT NULL,
+  stopped_at TEXT
+);
+"""
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -362,7 +375,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               11: SCHEMA_12,
               12: SCHEMA_13,
               13: SCHEMA_14,
-              14: SCHEMA_15}
+              14: SCHEMA_15,
+              15: SCHEMA_16}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -414,6 +428,13 @@ class Passkey:
     public_key: bytes
     sign_count: int
     backup_eligible: bool
+
+
+class Closing(NamedTuple):
+    account: str
+    asked_by: str  # the owner's account
+    state: str  # tickr.auth.removal.State
+    stopped_at: str | None  # when the bot first said that it takes no more buys
 
 
 def digest(value: bytes) -> str:
@@ -572,6 +593,31 @@ class Ceremony:
     def disable_account(self, account_id: str) -> bool:
         return self.db.execute("UPDATE accounts SET active = 0 WHERE id = ?",
                                (account_id,)).rowcount == 1
+
+    # removals of an account whose bot is emptied first
+
+    def closing(self, account_id: str) -> Closing | None:
+        return self._closing("account_id", account_id)
+
+    def closing_watched(self, watch: str) -> Closing | None:
+        return self._closing("watch", watch)
+
+    def _closing(self, column: str, value: str) -> Closing | None:
+        row = self.db.execute("SELECT account_id, asked_by, state, stopped_at FROM closings "
+                              f"WHERE {column} = ?", (value,)).fetchone()
+        return None if row is None else Closing(*row)
+
+    def set_closing(self, closing: Closing, watch: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO closings (account_id, asked_by, state, stopped_at, "
+                        "watch) VALUES (?, ?, ?, ?, ?)", (*closing, watch))
+
+    def advance_closing(self, account_id: str, state: str, stopped_at: str | None) -> None:
+        """The new state; `stopped_at` is kept from the first time there is one."""
+        self.db.execute("UPDATE closings SET state = ?, stopped_at = coalesce(stopped_at, ?) "
+                        "WHERE account_id = ?", (state, stopped_at, account_id))
+
+    def end_closing(self, account_id: str) -> None:
+        self.db.execute("DELETE FROM closings WHERE account_id = ?", (account_id,))
 
     # security versions and the revoke outbox
 
@@ -818,6 +864,16 @@ class Ceremony:
     def journal(self, now: datetime, event: str, account_id: str | None, cause: str) -> None:
         self.db.execute("INSERT INTO journal (at, event, account_id, cause) VALUES (?, ?, ?, ?)",
                         (now.isoformat(), event, account_id, cause))
+
+    def journal_once(self, now: datetime, event: str, account_id: str, cause: str,
+                     since: str) -> None:
+        """A line for something that repeats until it is done, unless the same is there already
+        since the account's last `since` event."""
+        if self.db.execute("SELECT 1 FROM journal WHERE event = ? AND account_id = ? AND cause = ? "
+                           "AND id > (SELECT coalesce(max(id), 0) FROM journal WHERE event = ? "
+                           "AND account_id = ?)",
+                           (event, account_id, cause, since, account_id)).fetchone() is None:
+            self.journal(now, event, account_id, cause)
 
     def prune_journal(self, now: datetime, days: int) -> None:
         cutoff = (now - timedelta(days=days)).astimezone(UTC).isoformat()
