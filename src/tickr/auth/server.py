@@ -784,6 +784,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             else. `once` is a sign-in token, spent only when the grant is signed."""
             now = datetime.now(UTC)
             account, client = signed.account, signed.client
+            # The sign-in just ended the account's open recovery, whatever is answered here.
+            service.wake_notifier()
             with service.store.ceremony() as work:
                 if client not in cfg.grant.signing_clients():
                     work.journal(now, "grant_refused", account.id, "client not allowed")
@@ -806,7 +808,6 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                                      "sign-in token already spent")
                         raise Refusal(reset.RESET_REFUSED, "sign-in token already spent")
                     work.journal(now, "reset_signed_in", account.id, "ok")
-            service.wake_notifier()  # a sign-in ends the account's open recovery
             answer: dict[str, Any] = {"email": account.email, "bot": None}
             if own is not None:
                 mine, answer["bot"] = own

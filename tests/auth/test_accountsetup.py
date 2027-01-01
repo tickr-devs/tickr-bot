@@ -172,12 +172,15 @@ def test_outside_setup_a_factor_that_is_there_is_never_replaced(factors, cfg):
 
 
 def test_only_a_site_sign_in_asks_an_account_outside_setup_for_what_it_lacks(
-        factors, cfg, serving):
+        factors, cfg, serving, monkeypatch):
     f, store, owner = factors
+    woken = []
+    monkeypatch.setattr(server.Service, "wake_notifier", lambda self: woken.append(1))
     port = serving[0]()
     assert "grant" in _sign_in(port, owner, "tickr-ios")[1]
     status, opened = _sign_in(port, owner, "tickr-web")
     assert status == 200 and opened["missing"] == ["password", "totp"] and "grant" not in opened
+    assert len(woken) == 2  # each sign-in may have ended an open recovery
     now = datetime.now(UTC)
     _password(f, opened, now)
     _totp(f, cfg, opened, now)
