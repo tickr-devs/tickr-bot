@@ -88,7 +88,8 @@ been opened; a removal deletes them all.
 `python -m tickr.broker.keyprocess serve` (`broker/keyprocess.py`, `[broker_keys]`) serves every
 environment whose `credential_state_file` is named, each with its own socket, store folder and
 state. `new-keys` makes its three secrets, `public-key` prints the key the site pins, `set-up`
-makes an environment's first state once.
+makes an environment's first state once, `move-in` takes over the key of the env file once
+("Moving a key out of the env file").
 
 Beside answering requests it works in rounds: it asks Webull about a key being checked, takes a
 key out once its removal is due, keeps the handover file equal to the committed key and ends a
@@ -179,7 +180,53 @@ tickr-infra's `tickr-keys-setup` sets the owner and mode of folders that are alr
 Once an environment names one, a container refuses to start without them and `deploy-server.sh`
 refuses folders that differ from this table (`keys-folder-unsafe`).
 
+## Moving a key out of the env file
+
+There is to be one way to keep a broker key on every server: entered on the site, in the sealed
+store. A server that ran on a key of its env file (`tickr-bot/env`) moves it once per environment,
+without anybody typing or seeing it:
+
+```sh
+docker compose ... run --rm -T keys python -m tickr.broker.keyprocess --config /app/config/bot.toml \
+  move-in sandbox --account-ending <last 4 of the account number the app shows> < /run/tickr/env
+```
+
+- `move-in` reads the App Key and Secret from its input and checks them as a key from the site:
+  a token, which the owner may have to approve in the Webull app, then the account list.
+- The account is the one whose number ends as said, not the env file's account variable: an
+  account chosen in the app counts only for the key it was chosen under, so the moved key must
+  name it itself. An ending that fits no account, or two, moves nothing.
+- It runs while the worker is stopped and only in an environment with no key connected, so it never
+  replaces one. The change is pending until a bot started with the key has read the account.
+- The env file and its secret are not changed. Until the secret is rewritten, the way back is the
+  earlier release with its `bot.toml`: it names no `credential_state_file` and starts with the env
+  file's key.
+
+Once both environments of a server run on moved keys, `tickr-bot/env` is written again without the
+`WEBULL_*` names.
+
+## Switching on a server
+
+Each step on a running server needs the owner's yes. One environment at a time, paper first.
+
+1. tickr-infra is applied and its `tickr-keys-setup` has run ("Broker keys worker" there).
+2. `tickr-keys/env` is filled with the three secrets of `new-keys`; `systemctl restart
+   tickr-keys-secrets`.
+3. The release is built whose `bot.toml` names the environment's `credential_state_file` (in
+   `state_dir`), `grant_key_file` and `web_broker_keys_enabled = true`. It is pulled, and its
+   `bot.toml` and `ops/keys/compose.yaml` are on the server for the worker, beside the files the
+   bot still runs with.
+4. With the worker's image and files: `set-up <environment>`, then `move-in` where the env file
+   holds a key, then the worker is started. `public-key` prints what the site pins for this
+   server.
+5. The bot is deployed. `deploy-server.sh` proves it flat with the key handed over. On a server with
+   no key yet it asks the database alone (`require-flat`), because the API that takes the first key
+   comes with this deploy; the bot itself starts once a key is connected.
+6. The change has ended (`GET /broker` shows the key and no pending change), entries are open and
+   the account is the same as before.
+7. tickr-auth's `[broker] enabled` and the site's release with the pinned key open the form.
+
 ## Not yet done
 
-The server's side in tickr-infra and the page itself. Before any of it is switched on, the whole
-path gets a security review of its own.
+Before keys are entered on the site: the probe of what Webull answers to a wrong key
+(docs/webull-facts.md), and a security read of the site's key form.

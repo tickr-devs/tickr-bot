@@ -7,7 +7,12 @@ with `--config` (default config/bot.toml):
 - `public-key`: print the public key the site pins (not a secret);
 - `set-up <environment>`: make the first key state, which says that no key is connected, and the
   folder of the sealed keys. Once per environment: a state that was lost is never made again
-  here, because its count of generations is lost with it.
+  here, because its count of generations is lost with it;
+- `move-in <environment> --account-ending <digits>`: with `serve` stopped and no key connected:
+  take the key the bot's env file holds (read from standard input) into the sealed store, checked
+  with the broker as a key from the site is. The account is named by the last digits of its number,
+  because the bot may trade another one than the file says (broker/choice.py). Prints no part of
+  the key. The env file is not changed, so an older release still starts with it.
 
 It runs under an account of its own, listens on no port and is the only
 process that holds the key which opens what the site sealed.
@@ -30,9 +35,11 @@ import json
 import os
 import secrets
 import signal
+import socket
 import sys
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -40,7 +47,14 @@ from tickr import version
 from tickr.api import signin
 from tickr.api.brokergrant import Rules
 from tickr.broker import keyreport
-from tickr.broker.enrollment import AttemptBook, Candidate, EnrollmentConfigError, Validator
+from tickr.broker.enrollment import (
+    AttemptBook,
+    AttemptState,
+    Candidate,
+    EnrollmentConfigError,
+    EnrollmentRefused,
+    Validator,
+)
 from tickr.broker.keyentry import EnvelopeRefused, Opener, new_private_key
 from tickr.broker.keyhandover import Handover, HandoverRefused, Names
 from tickr.broker.keysocket import KeyServer, KeySocketRules
@@ -51,8 +65,8 @@ from tickr.config import Config, ConfigError, key_variables, load
 from tickr.localsocket import LocalSocketError
 
 # What a command ends with in one line; each carries a plain cause and no secret.
-REFUSALS = (ConfigError, EnrollmentConfigError, EnvelopeRefused, HandoverRefused, KeyStateRefused,
-            KeyStoreRefused, LocalSocketError, signin.KeyFileError, OSError)
+REFUSALS = (ConfigError, EnrollmentConfigError, EnrollmentRefused, EnvelopeRefused, HandoverRefused,
+            KeyStateRefused, KeyStoreRefused, LocalSocketError, signin.KeyFileError, OSError)
 DIGEST_KEY_BYTES = 32  # HMAC-SHA256 with a key as long as its output (RFC 2104)
 SECRET_FILE_MODE = 0o600
 STORE_FOLDER_MODE = 0o700  # `SealedKeyStore` refuses a wider one
@@ -94,27 +108,27 @@ class KeyDesk:
 
     def __init__(self, environment: str, worker: KeyWorker, state: KeyState, shelf: Shelf,
                  report_dir: Path, report_max_age: timedelta) -> None:
-        self._environment = environment
-        self._worker = worker
+        self.environment = environment
+        self.worker = worker
         self._state = state
         self._shelf = shelf
         self._report_dir = report_dir
         self._max_age = report_max_age
 
     def round(self, now: datetime) -> None:
-        self._worker.poll(now)
-        report = keyreport.read(self._report_dir, self._environment, now, self._max_age)
-        self._worker.advance_removal(
+        self.worker.poll(now)
+        report = keyreport.read(self._report_dir, self.environment, now, self._max_age)
+        self.worker.advance_removal(
             lambda change: report is not None and report.issued == change and report.flat)
         self.hand_over()
         record = self._state.read()
         if record.pending is not None and self._runs(record.generation, report):
-            self._worker.adopted(record.generation)
+            self.worker.adopted(record.generation)
 
     def hand_over(self) -> None:
         """Make the bot's next start read the committed key. Also the first thing after a boot:
         the folder is in memory. It also puts back the old key after a choice that failed."""
-        self._worker.show(self._shelf.show)
+        self.worker.show(self._shelf.show)
 
     @staticmethod
     def _runs(generation: int, report: keyreport.KeyReport | None) -> bool:
@@ -239,6 +253,68 @@ def set_up(config: Config, environment: str) -> None:
         raise
 
 
+def key_in(lines: Iterable[str], names: tuple[str, str]) -> Candidate:
+    """The app key and secret under `names` in an env file as tickr-infra's `tickr-secrets` writes
+    it: NAME='value' lines. Every other line is passed over; a refusal names a variable only."""
+    found: dict[str, str] = {}
+    for line in lines:
+        name, _, value = line.rstrip("\n").partition("=")
+        if name not in names:
+            continue
+        if name in found or len(value) <= len("''") or value[0] != "'" or value[-1] != "'":
+            raise ConfigError(f"{name} is not one NAME='value' line")
+        found[name] = value[1:-1]
+    for name in names:
+        if name not in found:
+            raise ConfigError(f"{name} is not in the env file")
+    return Candidate(found[names[0]], found[names[1]])
+
+
+def move_in(config: Config, environment: str, ending: str, env_file: Iterable[str],
+            validators: Callable[[str, Candidate], Validator],
+            say: Callable[[str], None] = print,
+            sleep: Callable[[float], None] = lambda seconds: time.sleep(seconds)) -> int:
+    """Take the env file's key into the sealed store; returns its generation. The change is then
+    pending, as after a choice on the site, until a bot started with it has read the account."""
+    keys = config.broker_keys
+    owners = config.api.remote_signin_accounts
+    if len(owners) != 1:
+        raise ConfigError("[api] remote_signin_accounts must name exactly one owner of the key")
+    if not (ending.isalnum() and len(ending) == keys.shown_digits):
+        raise ConfigError(f"give the last {keys.shown_digits} characters of the account number")
+    desks = {desk.environment: (desk, server) for desk, server in build(config, validators)}
+    if environment not in desks:
+        raise ConfigError(f"[environments.{environment}] names no credential_state_file")
+    desk, server = desks[environment]
+    if _served(server.path):
+        raise ConfigError("the worker is running: stop it first, one process writes the key state")
+    candidate = key_in(env_file, key_variables(config, environment)[:2])
+    view = desk.worker.check_moved(owners[0], candidate, datetime.now(UTC))
+    if view.state is AttemptState.PENDING:
+        say("checking the key with the broker; if the broker's app asks, approve it there")
+    while view.state is AttemptState.PENDING:
+        sleep(keys.loop_seconds)
+        view = desk.worker.moved(owners[0], datetime.now(UTC))
+    if view.state is not AttemptState.VALID:
+        raise EnrollmentRefused(view.cause or f"the check ended {view.state.value}")
+    named = [choice for choice in view.choices if choice.label.endswith(f" {ending}")]
+    if len(named) != 1:
+        raise EnrollmentRefused(f"{len(named)} of the key's accounts end in {ending}: "
+                                + ", ".join(choice.label for choice in view.choices))
+    return desk.worker.select_moved(owners[0], view.attempt_id, named[0].handle,
+                                    datetime.now(UTC))
+
+
+def _served(path: Path) -> bool:
+    """Whether a worker answers on this socket; a file one left behind refuses the connection."""
+    with socket.socket(socket.AF_UNIX) as door:
+        try:
+            door.connect(str(path))
+        except (FileNotFoundError, ConnectionRefusedError):
+            return False
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tickr.broker.keyprocess")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"))
@@ -247,6 +323,9 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("new-keys").add_argument("--out", type=Path, required=True)
     commands.add_parser("public-key")
     commands.add_parser("set-up").add_argument("environment")
+    move = commands.add_parser("move-in")
+    move.add_argument("environment")
+    move.add_argument("--account-ending", required=True)
     args = parser.parse_args(argv)
     try:
         config = load(args.config)
@@ -258,6 +337,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "set-up":
             set_up(config, args.environment)
             print(f"{args.environment}: no broker key is connected yet")
+        elif args.command == "move-in":
+            generation = move_in(config, args.environment, args.account_ending, sys.stdin,
+                                 _webull(config))
+            print(f"{args.environment}: the key is stored as generation {generation}; a bot "
+                  "started with it ends the change")
         else:
             _serve(config)
     except REFUSALS as refused:
@@ -266,13 +350,16 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _serve(config: Config) -> None:
-    from tickr.broker.webull import key_check  # the SDK side, only in the running worker
+def _webull(config: Config) -> Callable[[str, Candidate], Validator]:
+    from tickr.broker.webull import key_check  # the SDK side, only where a key is checked
 
+    return lambda name, candidate: key_check(config, name, candidate)
+
+
+def _serve(config: Config) -> None:
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda _number, _frame: stop.set())
-    run(build(config, lambda name, candidate: key_check(config, name, candidate)), stop,
-        config.broker_keys.loop_seconds)
+    run(build(config, _webull(config)), stop, config.broker_keys.loop_seconds)
 
 
 if __name__ == "__main__":
