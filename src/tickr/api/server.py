@@ -3454,7 +3454,20 @@ class Handler(BaseHTTPRequestHandler):
             if changed is not None:
                 _write_private(path, onboarding.render(changed))
                 marks = changed
-        self._json(200, onboarding.document(marks, account))
+        self._json(200, onboarding.document(marks, account, self._bot_setup()))
+
+    def _bot_setup(self) -> contract.BotSetupV1 | None:
+        """A new user's setup as the bot knows it, until its first status file exists; None on a
+        server that does not need a phone to start."""
+        settings = self.server.settings
+        if not settings.alerts.push_is_main or settings.status_path.exists():
+            return None
+        try:
+            phone = settings.alerts.push_tokens.phone_registered(self.server.clock())
+        except StoreError as exc:
+            sys.stderr.write(f"api: the push registrations are unreadable ({type(exc).__name__})\n")
+            phone = None
+        return contract.BotSetupV1(alert_phone=phone)
 
     def _recovery(self) -> None:
         """GET /signin/recovery: 200 signin-recovery-v1 of the caller's account; 409 for a caller

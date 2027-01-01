@@ -333,7 +333,10 @@ once (a repeat keeps the first time) and answers the same document. One mark per
 by its apps and its browser sessions; display state only, kept in the API's `[api]
 onboarding_file`, never in the sign-in store. `409` for a caller that is not a bound sign-in,
 `503` for an unreadable mark file. Both go on the live socket; the site's page may read the mark
-and set it there while `/account/onboarding` is in `[api] web_read_routes`.
+and set it there while `/account/onboarding` is in `[api] web_read_routes`. On a server whose main
+alert channel is the push (a further user's), the answer also carries `setup` until the bot has
+started once: `{"alert_phone": true|false|null}`, whether a signed-in iPhone or iPad is registered
+for alerts (null: the registrations cannot be read). Everywhere else `setup` is null.
 
 Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
 web_session_enabled` is false). The site signs in at tickr-auth with a web client and redeems the

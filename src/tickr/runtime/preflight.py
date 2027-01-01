@@ -51,7 +51,6 @@ from enum import IntEnum, StrEnum
 from pathlib import Path
 
 from tickr import config as config_module
-from tickr.api.contract import PushPlatform, PushTokenKind
 from tickr.calendar import CalendarCause, CalendarRefused, SessionCalendar, ny_date_of
 from tickr.observers.errors import ObserverError
 from tickr.observers.loader import load_active
@@ -70,7 +69,7 @@ from tickr.runtime.alerts import (
     telegram_on,
 )
 from tickr.runtime.jobtimes import PRIVATE_MODE_MASK, check_timings
-from tickr.runtime.push_tokens import UNLISTED_HOLDERS, PushTokenStore, StoreError
+from tickr.runtime.push_tokens import PushTokenStore, StoreError
 from tickr.store import (
     MIGRATIONS,
     EnvironmentMismatch,
@@ -387,15 +386,10 @@ def _check_alert_push(cfg: config_module.Config,
 
 
 def _phone_registered(cfg: config_module.Config, now: datetime) -> bool:
-    """Whether a phone or tablet whose sign-in still holds is registered for alert pushes. A Mac
-    does not count (it is not carried along), nor do the local app and the Simulator.
-    StoreError when the registrations, the device list or the floors cannot be read."""
     data = cfg.root / cfg.run.data_dir
     store = PushTokenStore(data / cfg.alerts.push_tokens_file, data / cfg.api.remote_devices_file,
                            data / cfg.api.remote_revocation_file)
-    return any(t.kind is PushTokenKind.ALERT and t.platform is PushPlatform.IOS
-               and not t.expired(now) and name not in UNLISTED_HOLDERS
-               for (name, _), t in store.held(store.read()).items())
+    return store.phone_registered(now)
 
 
 def _trade_open(cfg: config_module.Config) -> bool:

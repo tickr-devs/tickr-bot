@@ -994,6 +994,15 @@ class DevicePlacesV1:
 
 
 @dataclass(frozen=True)
+class BotSetupV1:
+    """What the bot itself knows of a new user's setup; its broker key is in broker-v1.
+    `alert_phone`: whether a signed-in iPhone or iPad is registered for alerts, which the start
+    needs; null when the registrations cannot be read."""
+
+    alert_phone: bool | None
+
+
+@dataclass(frozen=True)
 class OnboardingV1:
     """GET /account/onboarding and POST /account/onboarding/tour-seen (api/onboarding.py): when
     the caller's account finished or skipped the first-run tour, UTC, or null while it has not.
@@ -1001,6 +1010,9 @@ class OnboardingV1:
 
     tour_seen_at: datetime | None
     api_version: int = _const(API_VERSION)
+    # Until the bot has started once on a server whose main alert channel is the apps' push (a
+    # further user's); null otherwise. Added after v1 shipped.
+    setup: BotSetupV1 | None = _added_later(None)
 
 
 @dataclass(frozen=True)
