@@ -23,7 +23,7 @@ from typing import NamedTuple
 
 from tickr.auth import mailtext
 
-SCHEMA_VERSION = 14  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 15  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -335,6 +335,15 @@ CREATE TABLE mails (
 );
 CREATE INDEX mails_due ON mails (state, due_at);
 """
+# One row per account whose self-service recovery the trading API is told of (tickr.auth.notices):
+# the sealed cancel token it is given. The row stays until the end of the recovery is told too.
+# Like mail, it is use, not authority: no trigger names it.
+SCHEMA_15 = """
+CREATE TABLE notices (
+  account_id TEXT PRIMARY KEY REFERENCES accounts(id),
+  sealed BLOB NOT NULL
+);
+"""
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -352,7 +361,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               10: SCHEMA_11,
               11: SCHEMA_12,
               12: SCHEMA_13,
-              13: SCHEMA_14}
+              13: SCHEMA_14,
+              14: SCHEMA_15}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -760,6 +770,20 @@ class Ceremony:
                               "expires_at > ? ORDER BY expires_at DESC LIMIT 1",
                               (account_id, kind, now)).fetchone()
         return row[0] if row else None
+
+    def notices(self) -> list[tuple[str, bytes]]:
+        """(account, sealed cancel token) of every recovery the trading API is told of."""
+        return [tuple(r) for r in self.db.execute(
+            "SELECT account_id, sealed FROM notices ORDER BY account_id")]
+
+    def set_notice(self, account_id: str, sealed: bytes) -> None:
+        self.db.execute("INSERT INTO notices (account_id, sealed) VALUES (?, ?) ON CONFLICT "
+                        "(account_id) DO UPDATE SET sealed = excluded.sealed",
+                        (account_id, sealed))
+
+    def end_notice(self, account_id: str, sealed: bytes) -> None:
+        self.db.execute("DELETE FROM notices WHERE account_id = ? AND sealed = ?",
+                        (account_id, sealed))
 
     def end_recovery(self, account_id: str, now: datetime, cause: str) -> bool:
         """End the account's self-service recovery, open or only asked for, with its unsent

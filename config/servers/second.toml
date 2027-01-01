@@ -23,3 +23,13 @@ revoke_pull_url = "https://api.tickr.bot/auth/v1/bot/events"
 [broker_keys]
 # Audience of the grants that enter or remove this user's broker key.
 grant_audience = "https://second.tickr.bot/broker"
+
+[alerts]
+# This user has no Telegram bot: every alert goes to the apps they signed in to, and the bot does not start until one of their
+# iPhones or iPads is registered for alerts, except to go back to an open trade.
+main_channel = "push"
+
+[offsite_alarm]
+# Text of the Telegram message when this server falls silent. It goes to whoever runs the servers (the off-server alarm's own
+# secret), so it names the server; the user's own phones get the push instead.
+telegram_text = "Tickr.bot server second silent: no heartbeat from the second user's bot server. Check it in AWS."

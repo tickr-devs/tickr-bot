@@ -69,8 +69,8 @@ max_waiting_challenges = 4096
 max_waiting_per_address = 3
 
 [secrets]
-# Environment variable holding the data keys that encrypt TOTP secrets and queued mail in the store with AES-256-GCM: comma-separated
-# "<version>:<base64 of 32 random bytes>", newest last; new values are sealed with the newest, older ones still open, so a key
+# Environment variable holding the data keys that encrypt TOTP secrets, queued mail and the apps' recovery cancel
+# tokens in the store with AES-256-GCM: comma-separated "<version>:<base64 of 32 random bytes>", newest last; new values are sealed with the newest, older ones still open, so a key
 # rotates by appending a version and re-sealing (`reseal`); never read elsewhere or printed; read by secretbox at start.
 data_key_variable = "TICKR_AUTH_DATA_KEY"
 
@@ -154,6 +154,9 @@ min_key_bits = 3072
 origin = "https://api.tickr.bot"
 # Account ids of the bot's user, the same as its [api] remote_signin_accounts; an account is in one table only; read by the server.
 accounts = ["1"]
+# The one of `accounts` that the bot trades for: only this account confirms Live, a broker key or a showing of device addresses
+# at this bot, whatever its role, except an admin; the others only sign in; read by the server.
+owner = "1"
 # SHA-256 (hex) of the token this bot fetches its revoke events with (POST <prefix>/bot/events; made on its own server by
 # `python -m tickr.api events-token`, which prints only this digest). "none" for the bot on this server: its events are posted to
 # [revoke] url; every other bot needs one; read by the server and the revoker.
@@ -317,11 +320,14 @@ password_seconds = 900
 enabled = false
 # Seconds the mailed link that starts a recovery stays usable (one hour; its mail says how long); at least 60; read by selfrecovery.
 start_link_seconds = 3600
-# Seconds between the start and the new setup (one day): the time the mailbox or any old factor has to
-# stop it; at least 60; read by selfrecovery.
+# Seconds between the start and the new setup (one day): the time the mailbox, any old factor or, for an account the
+# trading API is told of, a signed-in app has to stop it; at least 60; read by selfrecovery.
 wait_seconds = 86400
 # Seconds the new setup stays open after the wait (one day; its mail says how long); then the recovery ends; at least 60; read by selfrecovery.
 setup_link_seconds = 86400
+# The trading API's recovery route on its own loopback port (the bot's [api] revoke_port), never through a proxy, with the
+# [revoke] token and waits: told when an account's recovery opens and ends, so its devices hear of it; read by notices.
+notice_url = "http://127.0.0.1:8771/internal/recovery"
 
 [sync]
 # Whether the authority snapshot is served to the trading API on a Unix socket (syncsocket.py); false = no socket is made;

@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from tickr.api import contract
-from tickr.api.contract import OnboardingV1
+from tickr.api.contract import BotSetupV1, OnboardingV1
 
 TOUR_SEEN = "tour_seen_at"
 
@@ -64,5 +64,6 @@ def marked(marks: dict[str, datetime], account: str, now: datetime) -> dict[str,
     return {**marks, account: now}
 
 
-def document(marks: dict[str, datetime], account: str) -> OnboardingV1:
-    return OnboardingV1(tour_seen_at=marks.get(account))
+def document(marks: dict[str, datetime], account: str,
+             setup: BotSetupV1 | None = None) -> OnboardingV1:
+    return OnboardingV1(tour_seen_at=marks.get(account), setup=setup)

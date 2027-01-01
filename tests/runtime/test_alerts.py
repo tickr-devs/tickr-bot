@@ -30,7 +30,7 @@ from tickr.runtime.alerts import (
 CONFIG = AlertsConfig(dedupe_window_seconds=Decimal(600), notification_timeout_seconds=Decimal(5),
                       fence_alert_after_seconds=Decimal(30),
                       feed_file="alerts.jsonl",
-                      routing_file="alert-routing.json",
+                      routing_file="alert-routing.json", main_channel="telegram",
                       bot_token_variable="", chat_id_variable="",
                       telegram_host="api.telegram.org", push_tokens_file="push-tokens.json",
                       apns_key_id_variable="", apns_team_id_variable="",

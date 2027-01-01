@@ -56,13 +56,13 @@ from tickr.runtime import jobtimes, restartrequest, systemd, watchdog
 from tickr.runtime.alert_routing import routing_path, skipped_by
 from tickr.runtime.alerts import (
     ALERT_TITLE,
-    TELEGRAM,
     Alerter,
     AlertKind,
     Delivery,
     Routing,
     default_notifier,
     feed_path,
+    main_channel_names,
     route_all,
     token_pending_text,
 )
@@ -207,8 +207,8 @@ def _probe_stop(signum: int, frame: FrameType | None) -> None:
 
 
 def _alert(config_path: Path, environment: str | None, kind: AlertKind, text: str) -> bool:
-    """One alert through every channel this process has. True only when Telegram (the channel
-    that must reach the owner) showed it and no channel failed."""
+    """One alert through every channel this process has. True only when the main channel
+    (`[alerts] main_channel`, the one that must reach the user) showed it and none failed."""
     alerts = _alerts_config(config_path)
     if alerts is None:
         _emit("alert", {"kind": kind.value, "text": text, "delivery": "no-alerts-config",
@@ -225,11 +225,13 @@ def _alert(config_path: Path, environment: str | None, kind: AlertKind, text: st
     outcomes += alerter.flush()  # background channels before this process exits
     for outcome in outcomes:
         _emit("alert", outcome.journal_body())
-    reached = any(o.delivery == Delivery.SHOWN and o.channel == TELEGRAM for o in outcomes)
+    reached = any(o.delivery == Delivery.SHOWN and o.channel == alerts.main_channel
+                  for o in outcomes)
     failed = any(o.delivery == Delivery.FAILED for o in outcomes)
     if notifier is None:
-        print(f"alert: no channel in this process: {alerts.bot_token_variable} and "
-              f"{alerts.chat_id_variable} are not set here. On the server the env file is "
+        names = main_channel_names(alerts)
+        print(f"alert: no channel in this process: {', '.join(names)} are not set "
+              "here. On the server the env file is "
               "loaded only by the container entrypoint, so `docker exec` sees none of it; "
               "use `docker compose ... --profile jobs run --rm preflight python -m "
               "tickr.runtime ... alert ...`", file=sys.stderr)
@@ -423,7 +425,7 @@ def _watchdog(config_path: Path) -> int:
     alerter = Alerter(cfg.alerts, f"{TITLE} {cfg.environment_name}", notifier,
                       clock=WATCHDOG_NOW, routing=skipped_by(routing_path(cfg)))
     if notifier is None:
-        # No channel (Telegram is not set up): every alert is journaled "no-notifier" only.
+        # No channel (the main one is not set up): every alert is journaled "no-notifier" only.
         # Recorded once at the start so the journal says why nobody was told; the exit code is
         # then never 0, so the host scheduler shows a failed job.
         journal.write(watchdog.CHANNEL_REFUSED, {"cause": PreflightCause.ALERT_CHANNEL_MISSING,

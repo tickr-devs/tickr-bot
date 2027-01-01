@@ -105,8 +105,8 @@ Live proof (off while `[live] enabled` is false; both parts then answer 404): th
 bot for a Live-on intent, then for a challenge here with `{"purpose": "live-on", "client",
 "binding"}`, where `binding` is the bot's (base64url of 32 bytes) and is kept with the challenge.
 Only a request with the site's Origin and a site client may ask. `/live/proof` takes the
-assertion (user verification required, a PIN is enough) and, only for the account with role
-`owner` (never an admin), at its current security version and with no revoke waiting, returns
+assertion (user verification required, a PIN is enough) and, only for the owner of a
+bot (`[bots.<name>] owner`, never an admin), at its current security version and with no revoke waiting, returns
 a proof: an RS256 token signed with the grant key but of its own type (header `typ`
 `tickr-live-proof+jwt`, `token_use` `live-proof`, `purpose` `live-on`, no `scope`), with
 `aud` `[live] proof_audience`, `sub`, `client_id`, `sv`, `binding`, `jti` and a lifetime of
@@ -117,8 +117,8 @@ binding with the intent it issued, spends that intent once and decides at its ow
 Places proof (off while `[places] enabled` is false; both parts then answer 404): the same
 ceremony for one showing of the device list's addresses. The site asks the bot for a binding
 (`POST /devices/places/challenge` on its live socket), then for a challenge here with
-`{"purpose": "device-places", "client", "binding"}`, and `/places/proof` returns, for the owner
-only and under the same checks, a token of its own type (`typ` `tickr-places-proof+jwt`,
+`{"purpose": "device-places", "client", "binding"}`, and `/places/proof` returns, for the bot's
+owner only and under the same checks, a token of its own type (`typ` `tickr-places-proof+jwt`,
 `token_use` `places-proof`, `purpose` `device-places`, `aud` `[places] proof_audience`, lifetime
 `[places] proof_lifetime_seconds`). The bot's `signin.check_places_proof` accepts only it; the
 grant and Live checks refuse it.
@@ -250,8 +250,10 @@ An account has a role. `owner` and `admin` are accounts of the trading API on th
 `member` is an invited person who signs in here and to the site and has no access to that trading
 API: the snapshot says `eligible: false`. An invite puts nobody in `[bots]`, so a member has no bot
 and gets no grant for one until the config names the account; from then on it gets the grants and
-the revoke events of its own bot like any other account. Only the owner confirms Live, a broker
-key or a places showing. A member's email is the invited one; the store refuses to change it.
+the revoke events of its own bot like any other account. Only the account `[bots.<name>] owner`
+names confirms Live, a broker key or a places showing, for that bot and whatever its role, except
+an admin. Only the role `owner` invites and removes people. A member's email is the invited one;
+the store refuses to change it.
 
 An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
 TOTP nothing is signed for it (no grant for an app or the site, no Live or places proof, no broker
@@ -493,8 +495,9 @@ recipient name in both configs. Turn enrollment off in the next deploy.
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
 writes one like the grant key. New values are sealed with the newest; to rotate, append a
-version, run `reseal`, then drop the old entry once the mail queued before it is gone (`reseal`
-leaves mail as it is). The grant signing key: base64 PKCS#8 DER in the variable named by
+version, run `reseal`, then drop the old entry once the mail queued before it is gone and
+every recovery opened before it is over and told (`reseal` leaves the `mails` and `notices` tables as
+they are). The grant signing key: base64 PKCS#8 DER in the variable named by
 `[grant] key_variable`, read once at start, never logged. `new-grant-key --out <file>` writes a
 new one to a 0600 file (never the terminal); `public-key` prints its public half for the bot's
 `[api] web_signin_key_file` (the site's grants) and `remote_signin_key_file` (the apps').
@@ -603,8 +606,19 @@ security version (every sign-in ends) and puts the account back in setup; the pa
 follow with the setup token, as after an invite, and no grant is signed before both are set. A
 setup link not used within `[self_recovery] setup_link_seconds` ends the recovery and changes nothing.
 
+The trading API is told of the recovery of an account whose revoke events are posted to it, and
+of no other (`src/tickr/auth/notices.py`):
+`[self_recovery] notice_url` gets when it opens, the browser and system it was started from and a
+cancel token of its own, then null once it is over, whatever ended it. It raises the owner's alert
+(Telegram and push) and hands the token to a signed-in app after Face ID or Touch ID
+(docs/api.md, "/signin/recovery"). A failed notice is retried with the `[revoke]` waits, apart from the
+revoke outbox, so it holds back no grant. The token is kept sealed with the data key
+until the end is told (so an old data key is dropped only after that); a restart says an open recovery again. The mail
+of the start names the signed-in apps only to an account the trading API is told of. A notice left of
+an account that is posted no events any more is dropped unsent.
+
 Somebody who reads the mailbox can therefore take the account only if, for the whole wait, nobody
-opens the mail that says so and nobody signs in.
+opens the mail that says so, or the notice where there is one, and nobody signs in.
 
 ## Recovery
 

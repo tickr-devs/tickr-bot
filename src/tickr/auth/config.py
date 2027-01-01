@@ -136,6 +136,7 @@ class GrantConfig:
 class BotConfig:
     origin: str
     accounts: tuple[str, ...]
+    owner: str  # the one of `accounts` that may confirm Live, a broker key or a places showing
     events_token_sha256: str  # POSTED = its events are posted to [revoke] url
 
 
@@ -232,6 +233,7 @@ class SelfRecoveryConfig:
     start_link_seconds: int
     wait_seconds: int
     setup_link_seconds: int
+    notice_url: str
 
 
 @dataclass(frozen=True)
@@ -295,6 +297,10 @@ class AuthConfig:
     def bot_accounts(self) -> frozenset[str]:
         """Every account with a bot."""
         return frozenset(a for b in self.bots.values() for a in b.accounts)
+
+    def owns_bot(self, account_id: str) -> bool:
+        """Whether the account is the one a bot trades for."""
+        return any(b.owner == account_id for b in self.bots.values())
 
     def for_account(self, account_id: str) -> tuple[AuthConfig, str] | None:
         """The settings `at` the account's own bot, and that bot's origin; None when the account
@@ -415,12 +421,23 @@ def _typed(where: str, value: Any, target: Any) -> Any:
     return tuple(value)
 
 
+def _loopback_url(url: str) -> bool:
+    host = urlsplit(url)
+    try:
+        loopback = ipaddress.ip_address(host.hostname or "").is_loopback
+    except ValueError:
+        loopback = False
+    return host.scheme == "http" and loopback and host.port is not None
+
+
 def _check_bots(cfg: AuthConfig) -> None:
     for name, bot in cfg.bots.items():
         if not SERVER.fullmatch(name):
             raise ConfigError("[bots]: a server's name is lowercase letters, digits and dashes")
         if not ORIGIN.fullmatch(bot.origin):
             raise ConfigError(f"[bots.{name}] origin: an https origin, no port and no path")
+        if bot.owner not in bot.accounts:
+            raise ConfigError(f"[bots.{name}] owner: must be one of its accounts")
         # [revoke] url reaches one bot, on this server; any other fetches its events itself.
         digest = bot.events_token_sha256
         if (digest == POSTED) != (bot.origin == cfg.grant.audience) \
@@ -504,13 +521,10 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError("[password] min_length: above max_length")
     if not cfg.password.breach_check_url.startswith("https://"):
         raise ConfigError("[password] breach_check_url: must be https")
-    revoke_host = urlsplit(cfg.revoke.url)
-    try:
-        revoke_loopback = ipaddress.ip_address(revoke_host.hostname or "").is_loopback
-    except ValueError:
-        revoke_loopback = False
-    if revoke_host.scheme != "http" or not revoke_loopback or revoke_host.port is None:
-        raise ConfigError("[revoke] url: http to a loopback address with its port")
+    for key, url in (("[revoke] url", cfg.revoke.url),
+                     ("[self_recovery] notice_url", cfg.self_recovery.notice_url)):
+        if not _loopback_url(url):
+            raise ConfigError(f"{key}: http to a loopback address with its port")
     if (cfg.passkey.enabled or cfg.password.enabled) and not cfg.revoke.enabled:
         # A grant is never signed while a revoke waits; without the sender none is delivered.
         raise ConfigError("[revoke] enabled: sign-in needs revoke delivery on")

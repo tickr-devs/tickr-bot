@@ -326,6 +326,14 @@ class PushTokenStore:
             out[row["name"]] = family
         return out
 
+    def phone_registered(self, now: datetime) -> bool:
+        """Whether a phone or tablet whose sign-in still holds is registered for alert pushes. A
+        Mac does not count (it is not carried along), nor do the local app and the Simulator.
+        StoreError when the registrations, the device list or the floors cannot be read."""
+        return any(t.kind is Kind.ALERT and t.platform is Platform.IOS
+                   and not t.expired(now) and name not in UNLISTED_HOLDERS
+                   for (name, _), t in self.held(self.read()).items())
+
     def current(self, tokens: dict[Key, PushToken],
                 note: Callable[[str], None] | None = None) -> dict[Key, PushToken]:
         """The tokens whose name is held now by the sign-in that registered them, and the

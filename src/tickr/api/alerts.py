@@ -22,7 +22,7 @@ from tickr.runtime.alert_routing import (
     group,
     routing_path,
 )
-from tickr.runtime.alerts import AlertKind
+from tickr.runtime.alerts import PUSH, AlertKind
 from tickr.runtime.preflight import CheckName, record_path
 from tickr.runtime.push_tokens import PushToken, PushTokenStore
 
@@ -41,6 +41,7 @@ class AlertsSettings:
     preflight_record: Path  # [runtime] preflight_result_file under data_dir
     push_tokens: PushTokenStore  # [alerts] push_tokens_file under data_dir: POST /push-token
     apns_topics: tuple[str, ...]  # [alerts] apns_topics: the only bundle ids registered
+    push_is_main: bool  # [alerts] main_channel is the push: the bot starts only with a phone
     apns_environments: frozenset[str]  # keys of [alerts] apns_hosts: the only environments
 
     @classmethod
@@ -50,7 +51,8 @@ class AlertsSettings:
                    PushTokenStore(data / config.alerts.push_tokens_file,
                                   data / config.api.remote_devices_file,
                                   data / config.api.remote_revocation_file),
-                   config.alerts.apns_topics, frozenset(config.alerts.apns_hosts))
+                   config.alerts.apns_topics, config.alerts.main_channel == PUSH,
+                   frozenset(config.alerts.apns_hosts))
 
 
 def push_token_document(token: PushToken | None,
