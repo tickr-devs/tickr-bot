@@ -192,6 +192,10 @@ Such a server has no tickr-auth: its API fetches its user's sign-outs from the f
 events-token`, run as the `api` service) and put the digest it prints into `config/auth.toml`
 `[bots.<name>] events_token_sha256`.
 
+Its broker key comes only from the site. `tickr-bot/env` gets no `WEBULL_*` value there, and the
+credentials worker's host set-up runs before the first deploy, which otherwise refuses with
+`keys-folder-unsafe` (docs/broker-keys.md, "A further user's server").
+
 Release one server at a time, the first one first: deploy it, read its checks, then deploy the same
 commit to the next. A server whose bot is not flat refuses by itself and keeps its release; the
 others are not affected. Every release must therefore read what the release before it wrote and

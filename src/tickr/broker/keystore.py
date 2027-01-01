@@ -11,8 +11,7 @@ tickr-auth can read or replace a file.
 A file is written once: `put` refuses a generation that is there already, whatever it holds. No
 error names a key, a secret, an account id or the operating system's own text.
 
-`broker/keyprocess.py` runs it for an environment that names a `credential_state_file`; none
-does yet.
+`broker/keyprocess.py` runs it for an environment that names a `credential_state_file`.
 """
 
 from __future__ import annotations

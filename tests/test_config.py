@@ -1012,9 +1012,11 @@ def test_each_environment_may_have_its_own_key_state(tmp_path):
     assert [e.credential_state_file for e in cfg.environments.values()] == states
 
 
-def test_the_shipped_config_checks_no_generation():
+def test_only_the_environment_switched_over_takes_its_key_from_the_site():
+    """The other one still starts with the env file's key and checks no generation."""
     cfg = config.load(BOT)
-    assert all(e.credential_state_file == "" for e in cfg.environments.values())
+    assert {name: e.credential_state_file for name, e in cfg.environments.items()} == {
+        "sandbox": f"{cfg.broker_keys.state_dir}/sandbox.json", "production": ""}
 
 
 def test_the_committed_generation_opens_the_gate(paper):

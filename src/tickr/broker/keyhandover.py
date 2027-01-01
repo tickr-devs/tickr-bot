@@ -9,8 +9,7 @@ the containers that trade or watch mount the folder: the API has the same accoun
 folder. The disk never holds the file; after a reboot the worker writes it again from its sealed
 store.
 
-`broker/keyprocess.py` runs it for an environment that names a `credential_state_file`; none
-does yet.
+`broker/keyprocess.py` runs it for an environment that names a `credential_state_file`.
 """
 
 from __future__ import annotations
