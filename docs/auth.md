@@ -105,8 +105,8 @@ Live proof (off while `[live] enabled` is false; both parts then answer 404): th
 bot for a Live-on intent, then for a challenge here with `{"purpose": "live-on", "client",
 "binding"}`, where `binding` is the bot's (base64url of 32 bytes) and is kept with the challenge.
 Only a request with the site's Origin and a site client may ask. `/live/proof` takes the
-assertion (user verification required, a PIN is enough) and, only for the account with role
-`owner` (never an admin), at its current security version and with no revoke waiting, returns
+assertion (user verification required, a PIN is enough) and, only for the owner of a
+bot (`[bots.<name>] owner`, never an admin), at its current security version and with no revoke waiting, returns
 a proof: an RS256 token signed with the grant key but of its own type (header `typ`
 `tickr-live-proof+jwt`, `token_use` `live-proof`, `purpose` `live-on`, no `scope`), with
 `aud` `[live] proof_audience`, `sub`, `client_id`, `sv`, `binding`, `jti` and a lifetime of
@@ -117,8 +117,8 @@ binding with the intent it issued, spends that intent once and decides at its ow
 Places proof (off while `[places] enabled` is false; both parts then answer 404): the same
 ceremony for one showing of the device list's addresses. The site asks the bot for a binding
 (`POST /devices/places/challenge` on its live socket), then for a challenge here with
-`{"purpose": "device-places", "client", "binding"}`, and `/places/proof` returns, for the owner
-only and under the same checks, a token of its own type (`typ` `tickr-places-proof+jwt`,
+`{"purpose": "device-places", "client", "binding"}`, and `/places/proof` returns, for the bot's
+owner only and under the same checks, a token of its own type (`typ` `tickr-places-proof+jwt`,
 `token_use` `places-proof`, `purpose` `device-places`, `aud` `[places] proof_audience`, lifetime
 `[places] proof_lifetime_seconds`). The bot's `signin.check_places_proof` accepts only it; the
 grant and Live checks refuse it.
@@ -250,8 +250,10 @@ An account has a role. `owner` and `admin` are accounts of the trading API on th
 `member` is an invited person who signs in here and to the site and has no access to that trading
 API: the snapshot says `eligible: false`. An invite puts nobody in `[bots]`, so a member has no bot
 and gets no grant for one until the config names the account; from then on it gets the grants and
-the revoke events of its own bot like any other account. Only the owner confirms Live, a broker
-key or a places showing. A member's email is the invited one; the store refuses to change it.
+the revoke events of its own bot like any other account. Only the account `[bots.<name>] owner`
+names confirms Live, a broker key or a places showing, for that bot and whatever its role, except
+an admin. Only the role `owner` invites and removes people. A member's email is the invited one;
+the store refuses to change it.
 
 An account can be held in setup (`accounts.setup_required`): until it has a passkey, a password and
 TOTP nothing is signed for it (no grant for an app or the site, no Live or places proof, no broker

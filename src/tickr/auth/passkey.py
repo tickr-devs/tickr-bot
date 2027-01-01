@@ -65,8 +65,10 @@ LIMITED = "rate_limited"  # the account's failure budget is spent
 # allauth's registrations produce (RFC 9053, IANA COSE Algorithms registry).
 ALLOWED_ALGORITHMS = frozenset({-7, -257})
 SIGNING_ROLES = BOT_ROLES | {MEMBER}  # who may sign in here; the trading API takes BOT_ROLES
-# Only the owner account may confirm Live or a broker key or invite a person, never an admin.
+# The role the trading API of this server takes a Live confirmation of, and the only one that may
+# invite a person.
 LIVE_ROLE = "owner"
+ADMIN = "admin"  # may sign in, but never confirms Live, a broker key or a places showing
 MILLISECONDS = 1000
 
 

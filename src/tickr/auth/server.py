@@ -51,7 +51,7 @@ from tickr.auth import (
 from tickr.auth.config import POSTED, AuthConfig
 from tickr.auth.grant import Signer
 from tickr.auth.notices import Notifier
-from tickr.auth.passkey import LIVE_ROLE
+from tickr.auth.passkey import ADMIN
 from tickr.auth.password import HashBusy
 from tickr.auth.revoker import Revoker, as_sent
 from tickr.auth.store import SECONDS_PER_DAY, Account, Ceremony, Refusal, Store
@@ -714,13 +714,15 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
         def _owner_confirmed(self, signed: passkey.SignedIn, event: str, now: datetime,
                              note: str = "ok", well_formed: bool = True) -> AuthConfig:
-            """Refuses unless the owner account confirmed from the site, at its current security
+            """Refuses unless the owner of a bot confirmed from the site, at its current security
             version and with no revoke waiting; either way it is in the journal. Returns the
             settings with the audiences of the account's own bot."""
             account = signed.account
             with service.store.ceremony() as work:
-                if account.role != LIVE_ROLE or signed.client not in cfg.grant.web_clients \
-                        or not well_formed:
+                # an account with no bot at all is told so below
+                may = account.role != ADMIN and (cfg.owns_bot(account.id)
+                                                 or account.id not in cfg.bot_accounts)
+                if not may or signed.client not in cfg.grant.web_clients or not well_formed:
                     work.journal(now, f"{event}_refused", account.id, "not the owner's site")
                     raise Refusal(passkey.REFUSED, "not the owner's site", account.id)
                 own = cfg.for_account(account.id)

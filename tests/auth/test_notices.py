@@ -129,8 +129,8 @@ def test_a_recovery_opened_before_the_last_ones_end_was_told(ready, on):  # noqa
 def _without_a_bot_here(on):  # noqa: F811
     """The settings with the owner's bot on another server."""
     return replace(on, bots={
-        "first": config.BotConfig(on.grant.audience, ("2",), config.POSTED),
-        "second": config.BotConfig("https://other.example.invalid", (OWNER,), "a" * 64)})
+        "first": config.BotConfig(on.grant.audience, ("2",), "2", config.POSTED),
+        "second": config.BotConfig("https://other.example.invalid", (OWNER,), OWNER, "a" * 64)})
 
 
 @pytest.mark.parametrize("here", [True, False])

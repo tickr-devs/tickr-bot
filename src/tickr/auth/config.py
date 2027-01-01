@@ -136,6 +136,7 @@ class GrantConfig:
 class BotConfig:
     origin: str
     accounts: tuple[str, ...]
+    owner: str  # the one of `accounts` that may confirm Live, a broker key or a places showing
     events_token_sha256: str  # POSTED = its events are posted to [revoke] url
 
 
@@ -297,6 +298,10 @@ class AuthConfig:
         """Every account with a bot."""
         return frozenset(a for b in self.bots.values() for a in b.accounts)
 
+    def owns_bot(self, account_id: str) -> bool:
+        """Whether the account is the one a bot trades for."""
+        return any(b.owner == account_id for b in self.bots.values())
+
     def for_account(self, account_id: str) -> tuple[AuthConfig, str] | None:
         """The settings `at` the account's own bot, and that bot's origin; None when the account
         has no bot."""
@@ -431,6 +436,8 @@ def _check_bots(cfg: AuthConfig) -> None:
             raise ConfigError("[bots]: a server's name is lowercase letters, digits and dashes")
         if not ORIGIN.fullmatch(bot.origin):
             raise ConfigError(f"[bots.{name}] origin: an https origin, no port and no path")
+        if bot.owner not in bot.accounts:
+            raise ConfigError(f"[bots.{name}] owner: must be one of its accounts")
         # [revoke] url reaches one bot, on this server; any other fetches its events itself.
         digest = bot.events_token_sha256
         if (digest == POSTED) != (bot.origin == cfg.grant.audience) \
