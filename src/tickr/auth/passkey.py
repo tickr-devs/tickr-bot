@@ -44,6 +44,7 @@ PURPOSE = "passkey-sign-in"  # a challenge for signing in
 PROOF_PASSWORD = "passkey-proof-password-set"
 PROOF_TOTP = "passkey-proof-totp-enroll"
 PROOF_REGISTER = "passkey-proof-passkey-register"
+PROOF_DROP = "passkey-proof-passkey-remove"  # one of the account's own passkeys
 PROOF_CODES = "passkey-proof-recovery-codes"  # a new set of recovery codes
 PROOF_INVITE = "passkey-proof-member-invite"  # the owner invites a person (tickr.auth.invite)
 PROOF_INVITE_AGAIN = "passkey-proof-member-invite-again"
@@ -53,7 +54,8 @@ BROKER = "passkey-broker-key"  # a challenge the site asks for one broker key re
 PLACES = "passkey-device-places"  # one showing of the device list's addresses on the site
 # The names the challenge route takes (config.CHALLENGE_PURPOSES) and the stored purpose.
 PURPOSES = {"sign-in": PURPOSE, "password-set": PROOF_PASSWORD,
-            "totp-enroll": PROOF_TOTP, "passkey-register": PROOF_REGISTER, "live-on": LIVE,
+            "totp-enroll": PROOF_TOTP, "passkey-register": PROOF_REGISTER,
+            "passkey-remove": PROOF_DROP, "live-on": LIVE,
             "recovery-codes": PROOF_CODES, "broker-key": BROKER, "device-places": PLACES,
             "member-invite": PROOF_INVITE, "member-invite-again": PROOF_INVITE_AGAIN,
             "member-remove": PROOF_REMOVE}

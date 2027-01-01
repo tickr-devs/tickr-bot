@@ -50,6 +50,7 @@ def serve(factors, rsa_key):  # noqa: F811
     def start(cfg):
         web = replace(cfg, grant=replace(cfg.grant, web_enabled=True),
                       live=replace(cfg.live, enabled=True),
+                      site=replace(cfg.site, enabled=True),
                       broker=replace(cfg.broker, enabled=True),
                       places=replace(cfg.places, enabled=True),
                       recovery=replace(cfg.recovery, enabled=True),

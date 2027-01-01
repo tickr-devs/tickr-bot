@@ -95,7 +95,7 @@ def register_start(factors: Factors, secret: object,
 
 
 def register_finish(factors: Factors, token: object, credential: Any,
-                    now: datetime | None = None) -> None:
+                    now: datetime | None = None, system: str = "") -> None:
     now = now or datetime.now(UTC)
     raw = flows.token_of(token)
     with factors.store.ceremony() as work:
@@ -111,7 +111,7 @@ def register_finish(factors: Factors, token: object, credential: Any,
             work.journal(now, "recovery_register_refused", account_id, "approval ended")
             raise Refusal(passkey.REFUSED, "approval ended", account_id)
         flows.added(work, factors.cfg, account_id, work.user_handle(account_id), challenge,
-                    credential, now)
+                    credential, now, system)
         spent = work.db.execute("UPDATE recovery_approvals SET state = 'used', ended_at = ? "
                                 "WHERE digest = ? AND state = 'open'",
                                 (now.isoformat(), approval.decode())).rowcount

@@ -29,14 +29,16 @@ password and TOTP are off.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{purpose}` (a proof for one change) | `200 {challenge, rp_id, timeout_ms, user_verification}` |
-| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email, bot}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup or without a password or TOTP, while `[invite]` or `[self_recovery]` is enabled, `200 {setup, missing, email, expires_in}` |
+| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email, bot}`, plus `site_grant, site_expires_in, account_read, account_read_expires_in` for a site client while `[site] enabled`; for a site client of an account in setup or without a password or TOTP, while `[invite]` or `[self_recovery]` is enabled, `200 {setup, missing, email, expires_in}` |
 | `/auth/v1/password/sign-in` | `{email, password, client}` | `200 {pending, second_step: "totp", expires_in}` |
-| `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email, bot}`, plus `site_grant, site_expires_in` for a site client while `[site] enabled` |
-| `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
+| `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email, bot}`, plus `site_grant, site_expires_in, account_read, account_read_expires_in` for a site client while `[site] enabled` |
+| `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}`, plus `account_read, account_read_expires_in` for the site |
 | `/auth/v1/totp/enroll` | `{proof}` | `200 {enrollment, secret, uri, expires_in}` |
-| `/auth/v1/totp/enroll/confirm` | `{enrollment, code}` | `200 {status: "ok"}` |
+| `/auth/v1/totp/enroll/confirm` | `{enrollment, code}` | as `password/set`; only `{status: "ok"}` when it finishes a setup |
 | `/auth/v1/passkey/register/start` | `{proof}` | `200 {registration, options}` (WebAuthn creation options) |
 | `/auth/v1/passkey/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
+| `/auth/v1/passkey/remove` | `{proof, id}` (purpose `passkey-remove`) | as `password/set`; 404 `no_passkey`, 409 `last_passkey` |
+| `/auth/v1/account/factors` | `{read}` (the `account_read`) | `200 {passkeys: [{id, system, created_at, last_used_at}], password, totp}` (`[site] enabled`); 401 `read_refused` |
 | `/auth/v1/live/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[live] enabled`) |
 | `/auth/v1/places/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[places] enabled`) |
 | `/auth/v1/broker/grant` | `{credential}` | `200 {grant, expires_in, read_grant, read_expires_in}` (site only, `[broker] enabled`; a `read` gets the last two) |
@@ -98,7 +100,7 @@ needs its own credential.
 
 `proof` is a passkey assertion over a challenge asked for with the purpose of the one change it
 authorizes: `password-set` for `/password/set`, `totp-enroll` for `/totp/enroll`,
-`passkey-register` for `/passkey/register/start`. Each route consumes only its own purpose, so a
+`passkey-register` for `/passkey/register/start`, `passkey-remove` for `/passkey/remove`. Each route consumes only its own purpose, so a
 proof made for one change cannot authorize another; a proof never signs in, and a sign-in
 challenge never proves.
 
@@ -143,6 +145,21 @@ checks it with the pinned grant key and opens its session for the account with t
 bot accepts it at no route (`signin.check`, the Live and places checks and the credentials worker's
 broker-grant check `tickr.api.brokergrant` refuse it), so the web
 app never holds anything that opens the bot.
+
+Account read (with the site grant, off while `[site] enabled` is false): every site sign-in also
+answers `account_read`, which the site's Security page sends to `/account/factors` to list what
+the account signs in with: its passkeys (`id`; `system`, what each was made on, such as `macOS` or
+`iOS` (an iPad may say `macOS`), null when the browser did not say or it was made before schema 17; `created_at`;
+`last_used_at`, null until used) and whether it has a password and an authenticator. It is a token
+of its own type (`typ` `tickr-account-read+jwt`, `token_use` `account-read`) for this service only
+(`aud` is its own issuer), lives `[site] account_read_seconds`, opens and changes nothing else, and
+ends with any change that raises the account's security version. Setting a password, confirming an
+authenticator and removing a passkey therefore answer the site a new one. `401 read_refused`
+means the page asks for a sign-in; it counts against no failure budget.
+
+`/passkey/remove` takes one passkey of the proving account by `id`. It raises the security version,
+so every sign-in of the account ends, as a new password or authenticator does; adding a passkey
+ends none. The proof may come from the passkey it removes. The last passkey always stays.
 
 Broker grant (off while `[broker] enabled` is false; both parts then answer 404): the site asks for
 a challenge with `{"purpose": "broker-key", "client", "request"}`. `request` is one of

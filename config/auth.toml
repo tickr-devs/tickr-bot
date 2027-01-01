@@ -30,7 +30,7 @@ cors_max_age_seconds = 600
 # Read by the server.
 site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in", "/password/set",
                "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish",
-               "/live/proof", "/broker/grant", "/places/proof",
+               "/passkey/remove", "/account/factors", "/live/proof", "/broker/grant", "/places/proof",
                "/recovery/register/start", "/recovery/register/finish",
                "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
                "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
@@ -38,7 +38,7 @@ site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/
                "/password/reset/finish", "/password/reset/sign-in", "/recovery/link", "/recovery/start",
                "/recovery/status", "/recovery/cancel", "/recovery/setup/start", "/recovery/setup/finish", "/methods"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
-site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes",
+site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "passkey-remove", "live-on", "recovery-codes",
                  "broker-key", "device-places", "member-invite", "member-invite-again", "member-remove"]
 
 [store]
@@ -237,6 +237,10 @@ enabled = true
 grant_audience = "https://tickr.bot/site"
 # Seconds a site grant or a member receipt lives (exp - iat); at most [grant] lifetime_seconds; read by grant.
 grant_lifetime_seconds = 60
+# Seconds an account read lives (`account_read`: the site's Security page lists the account's passkeys, password and
+# authenticator with it, and it opens nothing else); as long as the site keeps a session (7 days); a change of the account
+# ends it earlier; read by grant.
+account_read_seconds = 604800
 
 [email]
 # Whether this service sends mail (link mails and security notices: the outbox, its worker and SES). It then does not start
