@@ -196,11 +196,16 @@ docker compose ... run --rm -T keys python -m tickr.broker.keyprocess --config /
 - The account is the one whose number ends as said, not the env file's account variable: an
   account chosen in the app counts only for the key it was chosen under, so the moved key must
   name it itself. An ending that fits no account, or two, moves nothing.
+- The bot is stopped and its account proven flat (`require-flat` of the release that ran it) before
+  the move, and the bot starts again only with the moved key. The check makes a new token for the App
+  Key the bot ran on, and whether that disturbs the token in use is not proven
+  (docs/webull-facts.md, "Two processes, one token"): a running bot could lose the means to move a
+  stop or to exit. The watchdog may report `watchdog-cannot-check` until then.
 - It runs while the worker is stopped and only in an environment with no key connected, so it never
   replaces one. The change is pending until a bot started with the key has read the account.
 - The env file and its secret are not changed. Until the secret is rewritten, the way back is the
   earlier release with its `bot.toml`: it names no `credential_state_file` and starts with the env
-  file's key.
+  file's key. It may then ask for a token to be approved in the Webull app once more.
 
 Once both environments of a server run on moved keys, `tickr-bot/env` is written again without the
 `WEBULL_*` names.
@@ -216,8 +221,9 @@ Each step on a running server needs the owner's yes. One environment at a time, 
    `state_dir`), `grant_key_file` and `web_broker_keys_enabled = true`. It is pulled, and its
    `bot.toml` and `ops/keys/compose.yaml` are on the server for the worker, beside the files the
    bot still runs with.
-4. With the worker's image and files: `set-up <environment>`, then `move-in` where the env file
-   holds a key, then the worker is started. `public-key` prints what the site pins for this
+4. With the worker's image and files: `set-up <environment>`. Where the env file holds a key: the bot
+   is stopped, `require-flat` passes, and only then `move-in`; the bot stays stopped until step 5 is
+   done. Then the worker is started. `public-key` prints what the site pins for this
    server.
 5. The bot is deployed. `deploy-server.sh` proves it flat with the key handed over. On a server with
    no key yet it asks the database alone (`require-flat`), because the API that takes the first key

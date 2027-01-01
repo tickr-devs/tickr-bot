@@ -393,6 +393,14 @@ def test_a_key_moves_only_while_no_worker_runs_and_for_one_owner(config, state):
     assert state.read().issued == 0
 
 
+def test_a_socket_left_by_a_killed_worker_does_not_stop_the_move(config):
+    [(_, server)] = keyprocess.build(config, lambda *_: Check())
+    with socket.socket(socket.AF_UNIX) as left:
+        left.bind(str(server.path))
+    assert server.path.is_socket()
+    assert _move(config) == 1
+
+
 def test_the_move_command_reads_the_env_file_from_its_input(config, command, monkeypatch, capsys):
     monkeypatch.setattr(keyprocess, "_webull", lambda _config: lambda *_: Check())
     monkeypatch.setattr(keyprocess.time, "sleep", lambda _seconds: None)

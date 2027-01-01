@@ -343,7 +343,7 @@ def _require(config_path, monkeypatch, broker, capsys, open_trades=0):
 
 def test_require_flat_passes_only_when_everything_is_flat(config_path, monkeypatch, capsys):
     code, row = _require(config_path, monkeypatch, _Broker(), capsys)
-    assert code == 0 and row["flat"] is True
+    assert code == 0 and row["flat"] is True and row["broker_read"] is True
 
 
 @pytest.mark.parametrize("broker,trades,cause", [
