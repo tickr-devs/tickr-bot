@@ -25,6 +25,11 @@ services:
     # at start) and Caddy on the host forwards /auth/v1 to it. What this uid may reach on the
     # host (loopback ports, instance metadata) is limited by the host's firewall rules for it.
     network_mode: host
+    # The SES endpoint ([email] ses_region) is the host's mail relay (tickr-infra,
+    # tickr-auth-mail.socket): this uid reaches no resolver and no other machine. TLS still ends at
+    # SES, checked against this name.
+    extra_hosts:
+      - "email.us-east-1.amazonaws.com:127.0.0.2"
     init: true
     read_only: true
     tmpfs:
@@ -66,7 +71,8 @@ services:
     # once at this share, so sign-ins stay fast and the bot keeps the rest.
     cpus: 0.5
     # Processes and threads: one process with [server] max_concurrent_requests request threads,
-    # the revoke sender and the accept loop; 64 bounds a runaway.
+    # the revoke sender, the mail worker, the recovery notifier and the accept loop; 64 bounds a
+    # runaway.
     pids_limit: 64
     # When the host runs out of memory the kernel kills this service first, never the bot.
     oom_score_adj: 1000

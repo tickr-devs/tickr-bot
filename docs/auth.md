@@ -560,6 +560,12 @@ store, no ambient proxy, endpoint or config file, one attempt per claim and time
 `[email] claim_seconds`. The two SES variables are read only while `[email] enabled` is true; the
 service then does not start without them.
 
+On the server this uid reaches no resolver and no other machine. `ops/auth/compose.yaml` maps the
+SES endpoint's name to the host's mail relay on 127.0.0.2 (tickr-infra, `tickr-auth-mail.socket`),
+which passes the bytes on; TLS still ends at SES. Before the relay is installed nothing listens
+there, so it comes before tickr-auth starts with mail on. The breached-password service has no such
+relay: on the server that check is always unavailable, and a new password is accepted without it.
+
 ## Forgotten password
 
 For a person who still has the authenticator app (`src/tickr/auth/reset.py`). Only the site asks.

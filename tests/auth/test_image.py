@@ -4,6 +4,7 @@ that the service imports, or the service does not start."""
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).parents[2]
@@ -41,3 +42,9 @@ def test_the_image_holds_every_shared_module_the_service_imports():
     allowed = (ROOT / "ops/auth/Dockerfile.dockerignore").read_text("utf-8").splitlines()
     assert needed <= copied
     assert {f"!{path}" for path in needed} <= set(allowed)
+
+
+def test_the_mail_relay_stands_in_for_the_configured_ses_endpoint(cfg):
+    compose = (ROOT / "ops/auth/compose.yaml").read_text("utf-8")
+    hosts = re.findall(r'^ +- "([^":]+):(127\.[0-9.]+)"$', compose, re.MULTILINE)
+    assert hosts == [(f"email.{cfg.email.ses_region}.amazonaws.com", "127.0.0.2")]
