@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -143,7 +144,7 @@ def setup_start(factors: Factors, token: object, now: datetime | None = None) ->
 
 
 def setup_finish(factors: Factors, token: object, credential: Any,
-                 now: datetime | None = None) -> dict[str, Any]:
+                 now: datetime | None = None, system: str = "") -> dict[str, Any]:
     """Replace every old factor by the new passkey; the setup token for the other two."""
     now = now or datetime.now(UTC)
     raw = flows.token_of(token)
@@ -162,7 +163,7 @@ def setup_finish(factors: Factors, token: object, credential: Any,
         recovery.retire(work, account.id, "recovered", now)  # ends the recovery's rows too
         work.set_user_handle(account.id, handle)
         work.restart_setup(account.id)
-        work.add_passkey(key, now)
+        work.add_passkey(replace(key, system=system), now)
         work.journal(now, "recovered", account.id, "ok")
         return accountsetup.begin(factors, work, work.account(account.id), now)
 

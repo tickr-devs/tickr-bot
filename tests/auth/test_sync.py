@@ -77,6 +77,7 @@ def test_a_version_8_store_gets_a_generation_and_keeps_it(setup, cfg):
         work.db.execute("DROP TABLE mails")
         work.db.execute("DROP TABLE notices")
         work.db.execute("DROP TABLE closings")
+        work.db.execute("ALTER TABLE passkeys DROP COLUMN system")
         work.db.execute("PRAGMA user_version = 8")
     store.open()
     first = store.read().authority()
@@ -98,6 +99,7 @@ def _back_to_version_10(store):
         work.db.execute("DROP TABLE mails")
         work.db.execute("DROP TABLE notices")
         work.db.execute("DROP TABLE closings")
+        work.db.execute("ALTER TABLE passkeys DROP COLUMN system")
         work.db.execute("PRAGMA user_version = 10")
 
 

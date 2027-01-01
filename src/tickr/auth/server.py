@@ -42,6 +42,7 @@ from tickr.auth import (
     keygrant,
     mail,
     mailtext,
+    ownfactors,
     passkey,
     recovery,
     recoverycodes,
@@ -80,6 +81,9 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           invite.HAS_BOT: HTTPStatus.CONFLICT,
           removal.UNDER_WAY: HTTPStatus.CONFLICT,
           removal.WATCH_REFUSED: HTTPStatus.UNAUTHORIZED,
+          ownfactors.READ_REFUSED: HTTPStatus.UNAUTHORIZED,
+          ownfactors.NO_PASSKEY: HTTPStatus.NOT_FOUND,
+          ownfactors.LAST_PASSKEY: HTTPStatus.CONFLICT,
           NO_BOT: HTTPStatus.FORBIDDEN}
 # Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
 # with the owner's address) can never block another (the owner's passkey).
@@ -281,6 +285,9 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/passkey/register/finish": (cfg.passkey.enabled
                                              and service.factors is not None,
                                              self._register_finish),
+                "/passkey/remove": (cfg.passkey.enabled, self._passkey_remove),
+                "/account/factors": (cfg.passkey.enabled and cfg.site.enabled,
+                                     self._account_factors),
                 "/live/proof": (cfg.passkey.enabled and cfg.live.enabled, self._live_proof),
                 "/broker/grant": (cfg.passkey.enabled and cfg.broker.enabled,
                                   self._broker_grant),
@@ -532,7 +539,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
             def run() -> Answer:
                 answer = selfrecovery.setup_finish(service.factors, body["registration"],
-                                                   body["credential"])
+                                                   body["credential"],
+                                                   system=self._system())
                 service.wake_revoker()
                 service.wake_notifier()
                 return Answer(HTTPStatus.OK, answer)
@@ -567,7 +575,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
             def run() -> Answer:
                 recovery.register_finish(service.factors, body["registration"],
-                                         body["credential"])
+                                         body["credential"], system=self._system())
                 return Answer(HTTPStatus.OK, {"status": "ok"})
             return self._guarded(address, run)
 
@@ -627,8 +635,9 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self._shape(body, {"registration", "credential"})
 
             return self._guarded(address, lambda: Answer(
-                HTTPStatus.OK, invite.register_finish(service.factors, body["registration"],
-                                                      body["credential"])))
+                HTTPStatus.OK, invite.register_finish(
+                    service.factors, body["registration"], body["credential"],
+                    system=self._system())))
 
         def _setup_password(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"setup", "password"})
@@ -645,9 +654,9 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self._shape(body, {"proof", "password"})
 
             def run() -> Answer:
-                service.factors.set_password(body["proof"], body["password"])
+                account_id = service.factors.set_password(body["proof"], body["password"])
                 service.wake_revoker()
-                return Answer(HTTPStatus.OK, {"status": "ok"})
+                return self._changed(account_id)
             return self._guarded(address, run)
 
         def _totp_enroll(self, body: dict[str, Any], address: str) -> Answer:
@@ -659,9 +668,11 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self._shape(body, {"enrollment", "code"})
 
             def run() -> Answer:
-                service.factors.totp_enroll_confirm(body["enrollment"], body["code"])
+                account_id = service.factors.totp_enroll_confirm(body["enrollment"],
+                                                                 body["code"])
                 service.wake_revoker()
-                return Answer(HTTPStatus.OK, {"status": "ok"})
+                return self._changed(account_id) if account_id else \
+                    Answer(HTTPStatus.OK, {"status": "ok"})
             return self._guarded(address, run)
 
         def _register_start(self, body: dict[str, Any], address: str) -> Answer:
@@ -674,9 +685,41 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
             def run() -> Answer:
                 flows.register_finish(service.factors, body["registration"],
-                                      body["credential"])
+                                      body["credential"], system=self._system())
                 return Answer(HTTPStatus.OK, {"status": "ok"})
             return self._guarded(address, run)
+
+        def _system(self) -> str:
+            """The system the request's browser runs on, for the list of passkeys; '' if unknown."""
+            return useragent.browser_and_system(self.headers.get("User-Agent"))[1] or ""
+
+        def _passkey_remove(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"proof", "id"})
+
+            def run() -> Answer:
+                account_id = ownfactors.remove_passkey(service.store, cfg.passkey, body["proof"],
+                                                       body["id"])
+                service.wake_revoker()
+                return self._changed(account_id)
+            return self._guarded(address, run)
+
+        def _account_factors(self, body: dict[str, Any], address: str) -> Answer:
+            """What the account of an account read signs in with; a read changes nothing."""
+            self._shape(body, {"read"})
+            return self._guarded(address, lambda: Answer(HTTPStatus.OK, ownfactors.listed(
+                service.store, service.signer, body["read"], datetime.now(UTC))))
+
+        def _changed(self, account_id: str) -> Answer:
+            """A factor change is done. The site also gets a new account read, since the change
+            ended the one its page holds."""
+            account = service.store.read().account(account_id)
+            return Answer(HTTPStatus.OK, {"status": "ok"} | (
+                self._read_of(account) if self._from_site and cfg.site.enabled else {}))
+
+        def _read_of(self, account: Account) -> dict[str, Any]:
+            token, seconds = service.signer.account_read(
+                cfg.site, account.id, datetime.now(UTC), account.security_version)
+            return {"account_read": token, "account_read_expires_in": seconds}
 
         def _live_proof(self, body: dict[str, Any], address: str) -> Answer:
             """A Live proof for the owner who just confirmed the bot's Live-on binding with a
@@ -820,6 +863,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 answer["site_grant"], answer["site_expires_in"] = service.signer.site_grant(
                     cfg.site, account.id, account.email, client, now, account.security_version,
                     answer["bot"])
+                answer |= self._read_of(account)
             return Answer(HTTPStatus.OK, answer)
 
         def _guarded(self, address: str, run: Callable[[], Answer],

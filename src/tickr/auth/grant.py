@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
@@ -50,6 +51,10 @@ SITE_USE = "site-session"
 # lifetime are a site grant's, its type is not.
 MEMBER_RECEIPT_TYPE = "tickr-member-receipt+jwt"
 MEMBER_RECEIPT_USE = "member-change"
+# An account read lets the web app's Security page ask this service what the account signs in with
+# (tickr.auth.ownfactors), and nothing else: its audience is this service itself, its type its own.
+ACCOUNT_READ_TYPE = "tickr-account-read+jwt"
+ACCOUNT_READ_USE = "account-read"
 
 
 class GrantKeyError(Exception):
@@ -117,6 +122,32 @@ class Signer:
             "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,
         }
         return self._signed(SITE_TYPE, claims), site.grant_lifetime_seconds
+
+    def account_read(self, site: SiteConfig, account_id: str, now: datetime,
+                     security_version: int) -> tuple[str, int]:
+        """A signed account read for `account_id`, good until its security version moves."""
+        issued = int(now.timestamp())
+        claims = {
+            "iss": self.rules.issuer, "aud": self.rules.issuer, "sub": account_id,
+            "token_use": ACCOUNT_READ_USE, "iat": issued,
+            "exp": issued + site.account_read_seconds, VERSION_CLAIM: security_version,
+        }
+        return self._signed(ACCOUNT_READ_TYPE, claims), site.account_read_seconds
+
+    def read_account(self, token: object, now: datetime) -> tuple[str, int] | None:
+        """(account id, security version) of an account read signed here and not yet expired;
+        None for anything else, every other token of this key included."""
+        try:
+            signing_input, _, signature = token.rpartition(".")
+            self.key.public_key().verify(_unb64(signature), signing_input.encode("ascii"),
+                                         padding.PKCS1v15(), hashes.SHA256())
+            header, claims = (json.loads(_unb64(part)) for part in signing_input.split("."))
+        except (AttributeError, ValueError, InvalidSignature):
+            return None
+        if header["typ"] != ACCOUNT_READ_TYPE or claims["token_use"] != ACCOUNT_READ_USE \
+                or claims["aud"] != self.rules.issuer or now.timestamp() >= claims["exp"]:
+            return None
+        return claims["sub"], claims[VERSION_CLAIM]
 
     def member_receipt(self, site: SiteConfig, change: str, account_id: str, email: str,
                        by: str, invite: str | None, now: datetime) -> str:
@@ -204,6 +235,10 @@ def _json(value: dict) -> bytes:
 
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _unb64(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
 b64 = _b64  # base64url without padding, for the server's canonical-form checks

@@ -23,7 +23,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -142,7 +142,8 @@ class Factors:
         work.end_recovery(account_id, now, "an authenticator code was used")
         return account, bound
 
-    def set_password(self, proof: Any, new: object, now: datetime | None = None) -> None:
+    def set_password(self, proof: Any, new: object, now: datetime | None = None) -> str:
+        """Set or replace the password of the proving account; its id."""
         now = now or datetime.now(UTC)
         problem = self.passwords.acceptable(new)
         if problem is not None:
@@ -155,6 +156,7 @@ class Factors:
             work.set_password(signed.account.id, hashed, now)
             work.advance(signed.account.id, "password_set", now)
             work.journal(now, "password_set", signed.account.id, note)
+        return signed.account.id
 
     def new_hash(self, new: str, account_id: str, now: datetime) -> tuple[str, str]:
         """The hash of an acceptable new password that is in no known breach, and the breach
@@ -190,7 +192,9 @@ class Factors:
                 "expires_in": self.cfg.pending.seconds}
 
     def totp_enroll_confirm(self, token: object, given: object,
-                            now: datetime | None = None) -> None:
+                            now: datetime | None = None) -> str | None:
+        """Store the enrolment's secret once its first code is right. The account whose sign-ins
+        that ended; None when it ended none (a setup, or the first TOTP of one without)."""
         now = now or datetime.now(UTC)
         raw = token_of(token)
         with self.store.ceremony() as work:
@@ -222,9 +226,11 @@ class Factors:
                 raise Refusal(CODE_REFUSED, "code refused", account_id)
             work.set_totp(account_id, sealed, step, now)
             work.end_pending(raw)
-            if changed and not account.setup_required:  # else nothing to end (accountsetup)
+            ends = changed and not account.setup_required  # else nothing to end (accountsetup)
+            if ends:
                 work.advance(account_id, "totp_reset", now)
             work.journal(now, "totp_enrolled", account_id, "ok")
+        return account_id if ends else None
 
     def _pending(self, work: Any, account_id: str, kind: str, data: bytes | None,
                  now: datetime, version: int) -> str:
@@ -321,7 +327,7 @@ def register_start(factors: Factors, proof: Any, now: datetime | None = None) ->
 
 
 def register_finish(factors: Factors, token: object, credential: Any,
-                    now: datetime | None = None) -> None:
+                    now: datetime | None = None, system: str = "") -> None:
     now = now or datetime.now(UTC)
     cfg = factors.cfg
     raw = token_of(token)
@@ -340,14 +346,15 @@ def register_finish(factors: Factors, token: object, credential: Any,
             work.journal(now, "passkey_register_refused", account_id, "account may not sign in")
             raise Refusal(passkey.REFUSED, "account may not sign in", account_id)
         added(work, cfg, account_id, work.user_handle(account_id) or b"", challenge, credential,
-              now)
+              now, system)
         work.journal(now, "passkey_registered", account_id, "ok")
 
 
 def added(work: Any, cfg: AuthConfig, account_id: str, handle: bytes, challenge: bytes,
-          credential: Any, now: datetime) -> None:
+          credential: Any, now: datetime, system: str = "") -> None:
     """Verify a new passkey's creation and store it under `handle`."""
-    work.add_passkey(verified(work, cfg, account_id, handle, challenge, credential, now), now)
+    key = verified(work, cfg, account_id, handle, challenge, credential, now)
+    work.add_passkey(replace(key, system=system), now)
 
 
 def verified(work: Any, cfg: AuthConfig, account_id: str, handle: bytes, challenge: bytes,

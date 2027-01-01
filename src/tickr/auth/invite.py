@@ -129,7 +129,7 @@ def register_start(factors: Factors, token: object,
 
 
 def register_finish(factors: Factors, token: object, credential: Any,
-                    now: datetime | None = None) -> dict[str, Any]:
+                    now: datetime | None = None, system: str = "") -> dict[str, Any]:
     """Store the first passkey; the setup token for the factors still missing."""
     now = now or datetime.now(UTC)
     raw = flows.token_of(token)
@@ -145,7 +145,7 @@ def register_finish(factors: Factors, token: object, credential: Any,
             work.journal(now, "invite_register_refused", account_id, "invite ended")
             raise Refusal(INVITE_REFUSED, "invite ended")
         flows.added(work, factors.cfg, account_id, work.user_handle(account_id), challenge,
-                    credential, now)
+                    credential, now, system)
         work.end_pending_of(account_id)  # the invite and every other registration of it
         work.journal(now, "invite_passkey_registered", account_id, "ok")
         return accountsetup.begin(factors, work, account, now)

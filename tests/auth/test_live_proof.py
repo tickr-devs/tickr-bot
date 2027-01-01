@@ -50,11 +50,13 @@ def live(cfg, setup, rsa_key):
         httpd.server_close()
 
 
-def _call(port, path, body, origin=SITE):
+def _call(port, path, body, origin=SITE, agent=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     headers = {"Host": "api.tickr.bot", "Content-Type": "application/json"}
     if origin is not None:
         headers["Origin"] = origin
+    if agent is not None:
+        headers["User-Agent"] = agent
     conn.request("POST", f"/auth/v1{path}", json.dumps(body).encode(), headers)
     response = conn.getresponse()
     status, payload = response.status, json.loads(response.read())

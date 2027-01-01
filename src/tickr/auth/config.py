@@ -18,7 +18,8 @@ from tickr.auth.mailtext import MINUTE
 # dispatch table must name exactly these).
 ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in",
           "/password/set", "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start",
-          "/passkey/register/finish", "/live/proof", "/broker/grant", "/places/proof",
+          "/passkey/register/finish", "/passkey/remove", "/account/factors", "/live/proof",
+          "/broker/grant", "/places/proof",
           "/recovery/register/start", "/recovery/register/finish",
           "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
           "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
@@ -28,9 +29,9 @@ ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/
           "/recovery/start", "/recovery/status", "/recovery/cancel", "/recovery/setup/start",
           "/recovery/setup/finish", "/methods", "/bot/events")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
-CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on",
-                      "recovery-codes", "broker-key", "device-places", "member-invite",
-                      "member-invite-again", "member-remove")
+CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register",
+                      "passkey-remove", "live-on", "recovery-codes", "broker-key", "device-places",
+                      "member-invite", "member-invite-again", "member-remove")
 
 
 class ConfigError(ValueError):
@@ -160,6 +161,7 @@ class SiteConfig:
     enabled: bool
     grant_audience: str
     grant_lifetime_seconds: int
+    account_read_seconds: int
 
 
 @dataclass(frozen=True)

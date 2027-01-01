@@ -149,7 +149,7 @@ def test_conflicting_handles_refuse_recovery_and_registration(factors, cfg):
     now = datetime.now(UTC)
     with store.ceremony() as work:
         work.db.execute("UPDATE accounts SET user_handle = NULL")
-        work.db.execute("INSERT INTO passkeys VALUES (?, ?, ?, ?, 0, 1, ?, NULL)",
+        work.db.execute("INSERT INTO passkeys VALUES (?, ?, ?, ?, 0, 1, ?, NULL, '')",
                         (b"other", OWNER, b"another-handle", Authenticator().cose(),
                          now.isoformat()))
     with pytest.raises(recovery.NotApproved, match="disagree"):
@@ -195,6 +195,7 @@ def test_a_version_6_store_gets_each_accounts_handle(cfg):
         work.db.execute("DROP TABLE mails")
         work.db.execute("DROP TABLE notices")
         work.db.execute("DROP TABLE closings")
+        work.db.execute("ALTER TABLE passkeys DROP COLUMN system")
         work.db.execute("PRAGMA user_version = 6")
     store.open()
     work = store.read()

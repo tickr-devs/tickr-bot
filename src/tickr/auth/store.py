@@ -23,7 +23,7 @@ from typing import NamedTuple
 
 from tickr.auth import mailtext
 
-SCHEMA_VERSION = 16  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 17  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -357,6 +357,9 @@ CREATE TABLE closings (
   stopped_at TEXT
 );
 """
+# The system each passkey was made on ("macOS", "iOS"), for the person's own list; '' when the
+# browser did not say, or it was made before.
+SCHEMA_17 = "ALTER TABLE passkeys ADD COLUMN system TEXT NOT NULL DEFAULT '';"
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -376,7 +379,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               12: SCHEMA_13,
               13: SCHEMA_14,
               14: SCHEMA_15,
-              15: SCHEMA_16}
+              15: SCHEMA_16,
+              16: SCHEMA_17}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -428,6 +432,7 @@ class Passkey:
     public_key: bytes
     sign_count: int
     backup_eligible: bool
+    system: str = ""  # what it was made on, for the person's list; '' = not known
 
 
 class Closing(NamedTuple):
@@ -700,9 +705,9 @@ class Ceremony:
                         (key.user_handle, key.account_id, key.account_id))
         if self.user_handle(key.account_id) != key.user_handle:
             raise StoreError("the passkey's user handle is not its account's")
-        self.db.execute("INSERT INTO passkeys VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+        self.db.execute("INSERT INTO passkeys VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)",
                         (key.credential_id, key.account_id, key.user_handle, key.public_key,
-                         key.sign_count, int(key.backup_eligible), now.isoformat()))
+                         key.sign_count, int(key.backup_eligible), now.isoformat(), key.system))
         self._factor_added(key.account_id, now)
 
     def user_handle(self, account_id: str) -> bytes | None:
@@ -724,6 +729,12 @@ class Ceremony:
                                "sign_count, backup_eligible FROM passkeys "
                                "WHERE account_id = ? ORDER BY created_at", (account_id,))
         return [Passkey(r[0], r[1], r[2], r[3], r[4], bool(r[5])) for r in rows]
+
+    def passkey_list(self, account_id: str) -> list[tuple[bytes, str, str, str | None]]:
+        """(credential id, system, created, last used) of the account's passkeys, oldest first."""
+        return [tuple(r) for r in self.db.execute(
+            "SELECT credential_id, system, created_at, last_used_at FROM passkeys "
+            "WHERE account_id = ? ORDER BY created_at", (account_id,))]
 
     def used_passkey(self, credential_id: bytes, sign_count: int, now: datetime) -> None:
         """Raise the counter high-water mark (never lower it) and stamp the use."""
