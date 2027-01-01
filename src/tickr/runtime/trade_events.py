@@ -21,9 +21,11 @@ The thread never touches the store: the engine journals the reads the events mov
 - `accepted_at`: the last confirmation; `ended`: the code the last subscription ended with;
 - `ends`, `events`: subscriptions ended and events received since the start.
 
-A row is written when the state, its cause or the last end changes, and at the first answer
-after `event_wake_connect_seconds` without one, so the newest row is never much older than one
-subscription. Each `refused` row is a log warning too.
+Each combination of state, cause and last end is written at its first answer, and again at the
+first one `event_wake_connect_seconds` or more after its last row. So a steady subscription
+gives a row each time it is reopened, and one that fails or changes every few seconds gives a
+few rows an hour; there the newest row can be up to that much behind the latest answer. Each
+`refused` row is a log warning too.
 """
 
 from __future__ import annotations
@@ -78,8 +80,8 @@ class TradeEventWakes:
         self._answer: str | None = None  # ACCEPTED or REFUSED, by the current subscription
         self._accepted_at: datetime | None = None
         self._ended: str | None = None  # the code the last subscription ended with
-        self._reported: tuple[str, str | None, str | None] | None = None
-        self._reported_at: datetime | None = None
+        # When each (state, cause, last end) was last reported.
+        self._reported: dict[tuple[str, str | None, str | None], datetime] = {}
         self._reports: list[dict[str, Any]] = []  # not taken by the loop yet
 
     def start(self) -> None:
@@ -107,10 +109,10 @@ class TradeEventWakes:
     def _report(self, state: str, cause: str | None) -> None:
         at = self._now()
         told = (state, cause, self._ended)
-        if told == self._reported and self._reported_at is not None and (
-                at - self._reported_at).total_seconds() < self._connect_seconds:
+        before = self._reported.get(told)
+        if before is not None and (at - before).total_seconds() < self._connect_seconds:
             return
-        self._reported, self._reported_at = told, at
+        self._reported[told] = at
         if state == REFUSED:
             log.warning("trade events: subscription refused (%s)", cause)
         accepted = self._accepted_at

@@ -7,6 +7,8 @@ import logging
 import threading
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from tickr.runtime.trade_events import TradeEventWakes
 
 JSON = "application/json"
@@ -155,6 +157,21 @@ def test_the_same_refusal_is_told_once_per_subscription_length(caplog):
                              now=lambda: clock[0])
     assert [r["ends"] for r in reports] == [1, 4]  # 75 s apart, the first past 60 s
     assert len(caplog.messages) == 2
+
+
+@pytest.mark.parametrize(("scripts", "told"), [
+    ([[ACCEPTED, event({}, name="SubscribeExpired"), ended("UNAVAILABLE")]] * 20, [
+        ("accepted", None, None), ("refused", "SubscribeExpired", None),
+        ("accepted", None, "UNAVAILABLE"), ("refused", "SubscribeExpired", "UNAVAILABLE")]),
+    ([[ended("UNAVAILABLE")], [ended("DEADLINE_EXCEEDED")]] * 20, [
+        ("refused", "UNAVAILABLE", "UNAVAILABLE"),
+        ("refused", "DEADLINE_EXCEEDED", "DEADLINE_EXCEEDED")]),
+])
+def test_answers_that_alternate_are_told_once_each(scripts, told, caplog):
+    with caplog.at_level(logging.WARNING):
+        reports = reports_of(Source(scripts))
+    assert [(r["state"], r["cause"], r["ended"]) for r in reports] == told
+    assert len(caplog.messages) == sum(state == "refused" for state, _, _ in told)
 
 
 def test_the_end_a_stop_asks_for_is_no_refusal():
