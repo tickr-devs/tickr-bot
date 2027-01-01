@@ -238,7 +238,7 @@ grant_lifetime_seconds = 60
 
 [email]
 # Whether this service sends mail (link mails and security notices: the outbox, its worker and SES). Refused at load until
-# mail activation (egress and IAM principal) lands; read by the service at start.
+# mail activation lands; read by the service at start.
 enabled = false
 # Sliding window of the four request budgets below, seconds (one hour); read by mail.
 request_window_seconds = 3600
