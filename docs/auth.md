@@ -558,6 +558,11 @@ store, no ambient proxy, endpoint or config file, one attempt per claim and time
 change, together with the server's egress to SES and the IAM principal; the two SES variables
 are read only then.
 
+On the server this uid reaches no resolver and no other machine. `ops/auth/compose.yaml` maps the
+SES endpoint's name to the host's mail relay on 127.0.0.2 (tickr-infra, `tickr-auth-mail.socket`),
+which passes the bytes on; TLS still ends at SES. Before the relay is installed nothing listens
+there, so it comes before `[email] enabled`.
+
 ## Forgotten password
 
 For a person who still has the authenticator app (`src/tickr/auth/reset.py`). Only the site asks.
