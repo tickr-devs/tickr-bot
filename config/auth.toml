@@ -34,7 +34,7 @@ site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/
                "/recovery/register/start", "/recovery/register/finish",
                "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
                "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
-               "/invite/again", "/member/remove", "/password/reset/request", "/password/reset/code",
+               "/invite/again", "/member/remove", "/member/removal", "/password/reset/request", "/password/reset/code",
                "/password/reset/finish", "/password/reset/sign-in", "/recovery/link", "/recovery/start",
                "/recovery/status", "/recovery/cancel", "/recovery/setup/start", "/recovery/setup/finish", "/methods"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
@@ -295,7 +295,7 @@ code_bytes = 16
 codes_key_variable = "TICKR_AUTH_RECOVERY_CODE_KEY"
 
 [invite]
-# Whether the owner may invite, invite again and remove a person (POST <prefix>/invite/* and /member/remove, and /setup/* like [self_recovery]; challenge
+# Whether the owner may invite, invite again and remove a person (POST <prefix>/invite/*, /member/remove and /member/removal, and /setup/* like [self_recovery]; challenge
 # purposes "member-invite", "member-invite-again" and "member-remove"); needs [passkey], [password] and
 # [totp] enabled and [grant] web_enabled; false = all answer 404; read by the server.
 enabled = false

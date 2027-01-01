@@ -76,6 +76,7 @@ def test_a_version_8_store_gets_a_generation_and_keeps_it(setup, cfg):
         work.db.execute("DROP TABLE enrollments")
         work.db.execute("DROP TABLE mails")
         work.db.execute("DROP TABLE notices")
+        work.db.execute("DROP TABLE closings")
         work.db.execute("PRAGMA user_version = 8")
     store.open()
     first = store.read().authority()
@@ -96,6 +97,7 @@ def _back_to_version_10(store):
         work.db.execute("DROP TABLE enrollments")
         work.db.execute("DROP TABLE mails")
         work.db.execute("DROP TABLE notices")
+        work.db.execute("DROP TABLE closings")
         work.db.execute("PRAGMA user_version = 10")
 
 
@@ -124,7 +126,7 @@ def test_a_store_with_no_event_keeps_its_revision_through_version_11(setup):
 
 
 # Tables with an account column whose writes are use, not authority (store.py, SCHEMA_10).
-NOT_AUTHORITY = {"challenges", "journal", "pending", "mails", "notices",
+NOT_AUTHORITY = {"challenges", "journal", "pending", "mails", "notices", "closings",
                  "mail_requests", "recovery_requests"}
 
 

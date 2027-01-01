@@ -34,7 +34,7 @@ def bound(request: Any) -> str | None:
     if shape is None or set(request) != shape | {"action", "environment"}:
         return None
     checks = {"environment": _matches(ENVIRONMENT), "envelope": _matches(DIGEST),
-              "attempt": _matches(ATTEMPT), "generation": _generation,
+              "attempt": _matches(ATTEMPT), "generation": generation,
               "mode": lambda value: isinstance(value, str) and value in MODES}
     if not all(checks[name](value) for name, value in request.items() if name != "action"):
         return None
@@ -50,6 +50,6 @@ def _matches(pattern: re.Pattern[str]):
     return lambda value: isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
-def _generation(value: object) -> bool:
+def generation(value: object) -> bool:
     """None (no key yet) or a positive whole number."""
     return value is None or (isinstance(value, int) and not isinstance(value, bool) and value > 0)

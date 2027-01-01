@@ -22,7 +22,8 @@ ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/
           "/recovery/register/start", "/recovery/register/finish",
           "/recovery/codes", "/recovery/request", "/invite/create", "/invite/register/start",
           "/invite/register/finish", "/setup/password", "/setup/totp/enroll",
-          "/invite/again", "/member/remove", "/password/reset/request", "/password/reset/code",
+          "/invite/again", "/member/remove", "/member/removal", "/password/reset/request",
+          "/password/reset/code",
           "/password/reset/finish", "/password/reset/sign-in", "/recovery/link",
           "/recovery/start", "/recovery/status", "/recovery/cancel", "/recovery/setup/start",
           "/recovery/setup/finish", "/methods", "/bot/events")
@@ -298,9 +299,12 @@ class AuthConfig:
         """Every account with a bot."""
         return frozenset(a for b in self.bots.values() for a in b.accounts)
 
+    def bot_owned_by(self, account_id: str) -> BotConfig | None:
+        """The bot that trades for the account."""
+        return next((b for b in self.bots.values() if b.owner == account_id), None)
+
     def owns_bot(self, account_id: str) -> bool:
-        """Whether the account is the one a bot trades for."""
-        return any(b.owner == account_id for b in self.bots.values())
+        return self.bot_owned_by(account_id) is not None
 
     def for_account(self, account_id: str) -> tuple[AuthConfig, str] | None:
         """The settings `at` the account's own bot, and that bot's origin; None when the account

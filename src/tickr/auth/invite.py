@@ -17,9 +17,9 @@ to setup and a new invite replaces any other. It also brings a removed member ba
 own owner proof) disables the account, so it signs in no more. Both raise the security version,
 which ends the account's half-finished ceremonies and, at its bot if it has one, its sign-ins; a
 session the site has open is the site's to end. Both refuse an account that is not a member, so
-neither can touch the owner; `remove` also refuses a member `[bots]` names, whose positions and
-broker key would be left with nobody able to sign in to them. The three return who made the change
-(`by`, the owner's email) for the receipt the server signs.
+neither can touch the owner. For a member a bot trades for, `remove` only starts the removal: the
+bot is emptied first (tickr.auth.removal); where that bot cannot be told, it is refused. The three
+return who made the change (`by`, the owner's email) for the receipt the server signs.
 """
 
 from __future__ import annotations
@@ -29,9 +29,9 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any
 
-from tickr.auth import accountsetup, flows, passkey, recovery
+from tickr.auth import accountsetup, flows, passkey, recovery, removal
 from tickr.auth.flows import Factors
-from tickr.auth.store import INVITE, MEMBER, Account, Ceremony, Refusal, digest
+from tickr.auth.store import INVITE, MEMBER, Account, Refusal, digest
 
 TOKEN_BYTES = flows.PENDING_TOKEN_BYTES  # an invite token: random bytes, base64url in the link
 ACCOUNT_ID_BYTES = 16  # a member's account id: random bytes as hex, never derived from the email
@@ -77,6 +77,11 @@ def again(factors: Factors, proof: Any, email: object,
     with factors.store.ceremony() as work:
         flows.proved(work, owner, now)
         member = _member(work, email, owner, passkey.PROOF_INVITE_AGAIN, now)
+        if removal.under_way(work, member.id):
+            work.journal(now, REFUSED_EVENTS[passkey.PROOF_INVITE_AGAIN], owner.id,
+                         "removal under way")
+            raise Refusal(removal.UNDER_WAY, "removal under way")
+        work.end_closing(member.id)
         recovery.retire(work, member.id, "invited_again", now)
         work.restart_setup(member.id)
         work.journal(now, "invited_again", member.id, "factors retired")
@@ -90,18 +95,16 @@ def remove(factors: Factors, proof: Any, email: object,
     with factors.store.ceremony() as work:
         flows.proved(work, owner, now)
         member = _member(work, email, owner, passkey.PROOF_REMOVE, now)
-        if factors.cfg.for_account(member.id) is not None:
+        made = {"account": member.id, "email": member.email, "by": owner.email}
+        bot = factors.cfg.bot_owned_by(member.id)
+        if bot is None or not member.active:
+            removal.close(work, member, now)
+            return made
+        if not removal.possible(factors.cfg, bot):
             work.journal(now, REFUSED_EVENTS[passkey.PROOF_REMOVE], owner.id, "member has a bot")
             raise Refusal(HAS_BOT, "member has a bot")
-        close(work, member, now)
-        return {"account": member.id, "email": member.email, "by": owner.email}
-
-
-def close(work: Ceremony, member: Account, now: datetime) -> None:
-    """The removal itself, in the caller's transaction; who may ask for it is checked before."""
-    work.disable_account(member.id)
-    work.advance(member.id, "member_removed", now)
-    work.journal(now, "member_removed", member.id, "ok")
+        watch, closing = removal.begin(work, member, owner, now)
+        return {**made, "watch": watch, "closing": closing}
 
 
 def register_start(factors: Factors, token: object,

@@ -40,7 +40,7 @@ password and TOTP are off.
 | `/auth/v1/live/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[live] enabled`) |
 | `/auth/v1/places/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[places] enabled`) |
 | `/auth/v1/broker/grant` | `{credential}` | `200 {grant, expires_in, read_grant, read_expires_in}` (site only, `[broker] enabled`; a `read` gets the last two) |
-| `/auth/v1/bot/events` | `{delivered, newest}`, bearer token of one bot | `200 {events}` (a bot on another server, below) |
+| `/auth/v1/bot/events` | `{delivered, newest}`, optional `keys`, bearer token of one bot | `200 {events, recoveries, removals}` (a bot on another server, below) |
 | `/auth/v1/recovery/register/start` | `{secret}` | `200 {registration, options}` (`[recovery] enabled`) |
 | `/auth/v1/recovery/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 | `/auth/v1/recovery/codes` | `{proof}` (purpose `recovery-codes`) | `200 {codes}` (shown once) |
@@ -51,7 +51,8 @@ password and TOTP are off.
 | `/auth/v1/setup/password` | `{setup, password}` | `200 {missing}` (`[invite]` or `[self_recovery] enabled`) |
 | `/auth/v1/setup/totp/enroll` | `{setup}` | `200 {enrollment, secret, uri, expires_in}`, confirmed at `totp/enroll/confirm` |
 | `/auth/v1/invite/again` | `{proof, email}` (purpose `member-invite-again`, the owner) | as `invite/create` |
-| `/auth/v1/member/remove` | `{proof, email}` (purpose `member-remove`, the owner) | `200 {status: "ok", receipt}` |
+| `/auth/v1/member/remove` | `{proof, email}` (purpose `member-remove`, the owner) | `200 {status: "ok", receipt}`, or `200 {status: "closing", state, buys_stopped_at, watch}` while the member's bot is emptied first |
+| `/auth/v1/member/removal` | `{watch}` | `200 {status: "closing", state, buys_stopped_at}`, at the end `200 {status: "ok", receipt}` |
 | `/auth/v1/password/reset/request` | `{email, client, language}` (`en` or `es`) | `200 {status: "received", expires_in}` (every address alike, site only, `[reset] enabled`) |
 | `/auth/v1/password/reset/code` | `{reset, code}` (the link's token) | `200 {reset, email, expires_in}` (the token of the next step) |
 | `/auth/v1/password/reset/finish` | `{reset, password}` | `200 {sign_in, expires_in}` |
@@ -301,9 +302,32 @@ in setup, raises the security version and answers a new token, which replaces an
 account keeps its id, email and user handle. It also brings a removed member back.
 `member/remove` disables the account and raises its version: no sign-in, setup or invite of it
 works from then on. An address that is no member's, the owner's included, answers 404
-`no_such_member` and changes nothing. A member `[bots]` gives a bot is not removed (409 `has_bot`):
-its positions and broker key would be left with nobody able to sign in to them. Neither ends a session the site already opened: the web
+`no_such_member` and changes nothing. Neither ends a session the site already opened: the web
 app ends it when it makes the call.
+
+A member who owns a bot (`[bots.<name>] owner`) is removed last, after the bot is emptied, so that
+no positions and no broker key are left with nobody able to sign in to them
+(`src/tickr/auth/removal.py`). `member/remove` then answers `closing` with a `watch` token, and:
+
+1. The account is marked as closing. The member still signs in, to see and to sell what is held,
+   but confirms nothing more: a Live proof, a places proof and a broker grant answer 409
+   `removal_under_way`, and so does `invite/again`.
+2. The bot reports its broker keys with every fetch of its events (below) and gets for each a
+   broker grant `remove` / `when_flat` for the generation it reported: buys stop, the positions
+   end by the bot's own rules, then the key is deleted (docs/broker-keys.md).
+3. The report that names an environment, no key and no change under way disables the account, as
+   above; the event of that goes out in the same answer.
+
+`member/removal` reads how far it is: `state` is `waiting` (the bot has not taken the removal),
+`closing_positions` or `deleting_key`, and `buys_stopped_at` when the bot first reported the removal
+(null before); at the end it answers the receipt. An unknown `watch` token
+answers 401 `removal_refused`. Calling `member/remove` again goes on with the same removal and
+replaces the token. The mark stays after the end, so a key connected by a grant signed just before
+it is removed too; `invite/again` ends the mark.
+
+The member is refused with 409 `has_bot` where the bot cannot be told: the bot on this server, or
+`[broker] enabled = false`. A bot that is gone for good never reports; taking it out of `[bots]`
+and calling `member/remove` again closes the account at once.
 
 The three answers carry a `receipt` for the web app, which does its own part of the change (its
 account, the mail) only with one, never on its own session alone. It is signed with the grant key
@@ -351,8 +375,10 @@ cannot be on without `[revoke] enabled`, and the url must be http to a loopback 
 Only the bot on this server is posted to. A bot on another server (`[bots.<name>]
 events_token_sha256` not "none") fetches its own events (`src/tickr/api/revokepull.py`): every `[api]
 revoke_pull_seconds` its API posts to `/auth/v1/bot/events` with its bearer token,
-`{"delivered": [<event ids it applied>], "newest": <true until its first good round>}`, and gets
-`{"events": [<bodies as posted>], "recoveries": [{account, recovery}]}`: the waiting events of its own accounts, at most `[revoke]
+`{"delivered": [<event ids it applied>], "newest": <true until its first good round>, "keys":
+{<environment>: {generation, pending}}}` (`keys` left out when it cannot read them), and gets
+`{"events": [<bodies as posted>], "recoveries": [{account, recovery}], "removals": [{environment,
+grant}]}` (`removals` only while its owner is being removed, "Invites"): the waiting events of its own accounts, at most `[revoke]
 events_per_answer`, and with `newest` also each account's newest one. An event counts as delivered
 once its id comes back, so the account gets no grant before that, as with a posted one. Neither
 server opens a port for this, and tickr-auth still connects nowhere but the loopback route. A token
