@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from baseline import env_keys
 
 from tickr import config
 from tickr.api import contract
@@ -37,7 +38,7 @@ class Clock:
 @pytest.fixture
 def settings(tmp_path) -> ApiSettings:
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    return replace(settings_from_config(cfg), port=0)
+    return replace(settings_from_config(env_keys(cfg)), port=0)
 
 
 @pytest.fixture

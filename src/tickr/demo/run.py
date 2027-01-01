@@ -166,6 +166,11 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
         shutil.copytree(repo / part, root / part)
     path = root / "config" / "bot.toml"
     text = path.read_text("utf-8")
+    # No credentials worker and no key: the copied environment would stay closed on a key entered on
+    # the site, and the demo's API would read the real key's state of the others.
+    text = _set_line(text, "web_broker_keys_enabled", "false")
+    text = re.sub(r'^credential_state_file = "[^"]*"', 'credential_state_file = ""', text,
+                  flags=re.MULTILINE)
     source = _open_environment(base)
     broker = base.environments[source].broker
     table = _table(text, f"[environments.{source}]")

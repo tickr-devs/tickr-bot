@@ -11,6 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from baseline import env_keys
 
 from tickr import config
 from tickr.api import contract
@@ -41,7 +42,7 @@ def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     shutil.copytree(ROOT / "config" / "calendar", tmp_path / "config" / "calendar")
     shutil.copy(ROOT / "config" / "settings_schema.toml", tmp_path / "config")
-    return config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+    return env_keys(config.load(ROOT / "config" / "bot.toml", root=tmp_path))
 
 
 def _target(cfg: config.Config) -> str:

@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from baseline import pinned_text
+from baseline import env_keys, env_keys_text, pinned_text
 
 from tickr import config
 from tickr.api.reasons import gate_reason
@@ -546,7 +546,7 @@ def _open_name(cfg: config.Config) -> str:
 
 def test_gate_open_for_environment_without_authorization(tmp_path):
     cfg = config.load(BOT)
-    loaded = config.load(_with_environment(tmp_path, _open_name(cfg)))
+    loaded = env_keys(config.load(_with_environment(tmp_path, _open_name(cfg))))
     assert config.trading_gate(loaded).open
     assert gate_reason(config.trading_gate(loaded).cause).code == "trading_enabled"
 
@@ -989,7 +989,7 @@ def _code(cfg: config.Config) -> str:
 
 
 def _with_key_states(tmp_path, states: list[str]) -> Path:
-    text = BOT.read_text("utf-8")
+    text = env_keys_text(BOT.read_text("utf-8"))
     for state in states:  # each takes the next environment
         text = text.replace('\ncredential_state_file = ""\n',
                             f'\ncredential_state_file = "{state}"\n', 1)

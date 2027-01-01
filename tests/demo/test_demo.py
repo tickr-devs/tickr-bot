@@ -20,7 +20,7 @@ from pathlib import Path
 from time import monotonic
 
 import pytest
-from baseline import write_baseline
+from baseline import set_keys, write_baseline
 
 from tickr import cli, config
 from tickr.api import contract as api
@@ -301,6 +301,22 @@ def test_folder_is_separate_and_only_a_demo_folder_is_replaced(tmp_path):
     (root / scenario.root_dir / demo.MARKER).unlink()
     with pytest.raises(demo.DemoRefused, match="not made by"):
         demo.build_folder(root, scenario)
+
+
+def test_the_demo_takes_no_key_from_the_site_when_the_bot_does(tmp_path):
+    root = repo(tmp_path)
+    bot = root / "config" / "bot.toml"
+    shipped = config.load(bot)
+    bot.write_text(set_keys(bot.read_text("utf-8"), {
+        ("api", "web_broker_keys_enabled"): "true",
+        **{(f"environments.{name}", "credential_state_file"):
+           f'"{shipped.broker_keys.state_dir}/{name}.json"' for name in shipped.environments},
+    }), "utf-8")
+    assert settings_from_config(config.load(bot)).key_states.keys() == shipped.environments.keys()
+    cfg = config.load(demo.build_folder(root, load(root / "config" / "demo.toml")))
+    assert not cfg.api.web_broker_keys_enabled
+    assert settings_from_config(cfg).key_states == {}  # neither the copy's nor the real bot's
+    assert config.trading_gate(cfg).open
 
 
 def test_a_second_demo_on_the_same_folder_is_refused_before_touching_it(tmp_path):
