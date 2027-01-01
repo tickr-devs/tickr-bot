@@ -105,7 +105,7 @@ def test_a_removal_that_fails_is_logged_once_and_tried_with_the_next_grant(
 
 
 def test_with_the_keys_switched_off_nothing_is_sent_and_that_is_alerted(
-        trading, serve, rules, desk):  # noqa: F811
+        trading, serve, rules, desk, connected):  # noqa: F811
     off = replace(trading, web=replace(trading.web, keys=None))
     now, tries = [0.0], []
 
@@ -170,16 +170,45 @@ def test_a_lost_answer_is_told_from_the_key_state(
     assert log[-1] == "api revoke fetch: removal of the broker key (paper): taken\n"
 
 
-def test_a_lost_answer_of_a_removal_that_did_not_start_says_nothing(
-        trading, serve, rules, desk, connected, monkeypatch):  # noqa: F811
+def test_a_removal_begun_by_a_late_grant_is_told_though_the_next_was_refused(
+        trading, serve, rules, worker, desk, connected, monkeypatch):  # noqa: F811
+    first, second = (desk.grant("remove", generation=1, mode="when_flat") for _ in range(2))
+    real = keyrelay.relay
+
+    def late(settings, body):
+        if body["grant"] == first:  # held up: nothing has come of it yet
+            raise keyrelay.RelayFailed(keyrelay.NO_ANSWER, sent=True)
+        worker.worker.remove(first, NOW)
+        return real(settings, body)
+
+    monkeypatch.setattr(keyrelay, "relay", late)
+    made, auth, log, told = puller(serve, trading, rules, removal(first), removal(second),
+                                   {"events": []}, {"events": []})
+    made.pull_once()
+    thread = answering(worker)
+    made.pull_once()
+    thread.join(5)
+    assert auth.asked[1]["keys"]["paper"]["pending"] is None and not told
+    assert "another key change is under way (remove_when_flat)" in log[-1]
+    made.pull_once()
+    made.pull_once()
+    assert told == [REMOVING]
+    assert log[-1] == "api revoke fetch: removal of the broker key (paper): taken\n"
+
+
+def test_a_removal_called_off_is_not_told_when_the_key_is_removed_later(
+        trading, serve, rules, worker, desk, connected, monkeypatch):  # noqa: F811
     def loses(*_asked):
         raise keyrelay.RelayFailed(keyrelay.NO_ANSWER, sent=True)
 
     monkeypatch.setattr(keyrelay, "relay", loses)
-    made, _, _, told = puller(serve, trading, rules, removal(desk.grant("remove")),
-                              {"events": []})
+    made, auth, _, told = puller(serve, trading, rules, removal(desk.grant("remove")),
+                                 {"events": []}, {"events": []})
     made.pull_once()
     made.pull_once()
+    worker.worker.remove(desk.grant("remove", generation=1, mode="when_flat"), NOW)  # the page's
+    made.pull_once()
+    assert auth.asked[2]["keys"]["paper"]["pending"] == "remove_when_flat"
     assert not told
 
 

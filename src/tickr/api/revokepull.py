@@ -156,7 +156,7 @@ class Puller:
         self._unkept: str | None = None  # why a recovery notice was last not kept, as logged
         self._misshapen = False  # whether the last removals were out of shape, as logged
         self._removal: dict[str, str] = {}  # each environment's removal: the outcome last logged
-        self._unsure: set[str] = set()  # a grant was sent, and the worker's answer was lost
+        self._due: set[str] = set()  # a grant came, and no removal is known to be under way yet
         self._taken: set[str] = set()  # removals under way and not yet alerted
         self._stuck: dict[str, float] = {}  # since when a removal could not be handed over
         self._stuck_told: set[str] = set()  # those of them already alerted
@@ -206,11 +206,12 @@ class Puller:
                       + (f"not kept ({unkept})" if unkept else "kept again") + "\n")
 
     def _look_for_removals(self, keys: dict[str, dict[str, Any]]) -> None:
-        """Learn from the key states what came of a lost answer, and alert what is under way."""
-        for name in self._unsure & keys.keys():
+        """Learn from the key states which due removal is under way, and alert it. The worker may
+        have begun one whatever its last answer was: an earlier grant's was lost, or came late."""
+        for name in self._due & keys.keys():
             key = keys[name]
             if key["pending"] in REMOVALS or key == {"generation": None, "pending": None}:
-                self._unsure.discard(name)
+                self._due.discard(name)
                 self._taken.add(name)
                 self._removal_outcome(name, TAKEN)
         self._tell_taken()
@@ -236,10 +237,13 @@ class Puller:
         if not misshapen:
             for name in self._stuck.keys() - due.keys():
                 self._unstick(name)
+            # Named as held with nothing under way, and no grant: tickr-auth wants it gone no more.
+            self._due -= {name for name, key in keys.items()
+                          if key["pending"] is None and name not in due}
         self._tell_taken()
 
     def _remove_key(self, environment: str, grant: str) -> None:
-        self._unsure.discard(environment)  # a new grant: the last one came to nothing
+        self._due.add(environment)
         web = self.api.settings.web
         relay = None if web is None else web.keys
         if relay is None:
@@ -249,14 +253,11 @@ class Puller:
                 answer = keyrelay.relay(relay, {
                     "action": Action.REMOVE, "environment": environment, "grant": grant})
                 outcome = TAKEN if answer.refused is None else answer.refused.text
-            except keyrelay.BadKeyRequest as failed:
+            except (keyrelay.BadKeyRequest, keyrelay.RelayFailed) as failed:
                 outcome = failed.cause
-            except keyrelay.RelayFailed as failed:
-                outcome = failed.cause
-                if failed.sent:
-                    self._unsure.add(environment)
         self._removal_outcome(environment, outcome)
         if outcome == TAKEN:
+            self._due.discard(environment)
             self._taken.add(environment)
             self._unstick(environment)
             return
