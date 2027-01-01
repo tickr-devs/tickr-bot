@@ -35,7 +35,6 @@ import json
 import os
 import secrets
 import signal
-import socket
 import sys
 import threading
 import time
@@ -62,7 +61,7 @@ from tickr.broker.keystate import KeyState, KeyStateRefused
 from tickr.broker.keystore import KEY_BYTES, KeyStoreRefused, SealedKeyStore
 from tickr.broker.keyworker import KeyWorker
 from tickr.config import Config, ConfigError, key_variables, load
-from tickr.localsocket import LocalSocketError
+from tickr.localsocket import LocalSocketError, answered
 
 # What a command ends with in one line; each carries a plain cause and no secret.
 REFUSALS = (ConfigError, EnrollmentConfigError, EnrollmentRefused, EnvelopeRefused, HandoverRefused,
@@ -286,7 +285,7 @@ def move_in(config: Config, environment: str, ending: str, env_file: Iterable[st
     if environment not in desks:
         raise ConfigError(f"[environments.{environment}] names no credential_state_file")
     desk, server = desks[environment]
-    if _served(server.path):
+    if answered(server.path):
         raise ConfigError("the worker is running: stop it first, one process writes the key state")
     candidate = key_in(env_file, key_variables(config, environment)[:2])
     view = desk.worker.check_moved(owners[0], candidate, datetime.now(UTC))
@@ -303,16 +302,6 @@ def move_in(config: Config, environment: str, ending: str, env_file: Iterable[st
                                 + ", ".join(choice.label for choice in view.choices))
     return desk.worker.select_moved(owners[0], view.attempt_id, named[0].handle,
                                     datetime.now(UTC))
-
-
-def _served(path: Path) -> bool:
-    """Whether a worker answers on this socket; a file one left behind refuses the connection."""
-    with socket.socket(socket.AF_UNIX) as door:
-        try:
-            door.connect(str(path))
-        except (FileNotFoundError, ConnectionRefusedError):
-            return False
-    return True
 
 
 def main(argv: list[str] | None = None) -> int:
