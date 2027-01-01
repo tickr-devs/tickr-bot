@@ -75,8 +75,8 @@ max_waiting_per_address = 3
 data_key_variable = "TICKR_AUTH_DATA_KEY"
 
 [password]
-# Whether POST <prefix>/password/* answers; false = 404 (off until the apps and site use it); read by the server.
-enabled = false
+# Whether POST <prefix>/password/* answers; false = 404; read by the server.
+enabled = true
 # Argon2id passes over memory (OWASP Password Storage Cheat Sheet, 19 MiB / 2 passes / 1 lane); read by password.
 time_cost = 2
 # Argon2id memory per hash, KiB (19 MiB, OWASP); read by password.
@@ -98,7 +98,7 @@ breach_max_bytes = 262144
 
 [totp]
 # Whether TOTP enrolment and the TOTP second step answer; false = 404; read by the server.
-enabled = false
+enabled = true
 # Digits of one code (RFC 6238 / authenticator apps default); read by totp.
 digits = 6
 # Seconds per time step (RFC 6238 default); read by totp.
@@ -229,7 +229,7 @@ proof_lifetime_seconds = 60
 # Whether a sign-in started for a site client (`[grant] web_clients`) also answers a site grant (`site_grant`): the tickr.bot
 # web app opens its own session for the account's email with it, so one passkey opens the site's pages and the bot's web
 # session; needs [grant] web_enabled; false = the answer carries only the web grant; read by the server.
-enabled = false
+enabled = true
 # `aud` of a site grant and of a member receipt (the answer of [invite] changes): only the tickr.bot web app accepts it (its TICKR_WEB_SITE_GRANT_AUDIENCE); the bot accepts it at no
 # route; differs from every other audience; read by grant.
 grant_audience = "https://tickr.bot/site"
@@ -237,9 +237,9 @@ grant_audience = "https://tickr.bot/site"
 grant_lifetime_seconds = 60
 
 [email]
-# Whether this service sends mail (link mails and security notices: the outbox, its worker and SES). Refused at load until
-# mail activation (egress and IAM principal) lands; read by the service at start.
-enabled = false
+# Whether this service sends mail (link mails and security notices: the outbox, its worker and SES). It then does not start
+# without the two SES variables below; read by the service at start.
+enabled = true
 # Sliding window of the four request budgets below, seconds (one hour); read by mail.
 request_window_seconds = 3600
 # Seconds between two requests of one kind of mail for one typed address (case ignored), known or not; an earlier one is refused
@@ -298,14 +298,14 @@ codes_key_variable = "TICKR_AUTH_RECOVERY_CODE_KEY"
 # Whether the owner may invite, invite again and remove a person (POST <prefix>/invite/* and /member/remove, and /setup/* like [self_recovery]; challenge
 # purposes "member-invite", "member-invite-again" and "member-remove"); needs [passkey], [password] and
 # [totp] enabled and [grant] web_enabled; false = all answer 404; read by the server.
-enabled = false
+enabled = true
 # Seconds an invite's link stays usable for the account's first passkey (one day); read by invite.
 invite_seconds = 86400
 
 [reset]
 # Whether a forgotten password can be replaced from the site with an emailed link and an authenticator code (POST <prefix>/password/reset/*);
 # needs [email], [password] and [totp] enabled and [grant] web_enabled; false = all answer 404; read by the server.
-enabled = false
+enabled = true
 # Seconds a reset link stays usable (one hour; its mail says how long); at least 60; read by reset.
 link_seconds = 3600
 # Wrong authenticator codes before a reset link is void; the account's own budget ([limits] failures_per_account) counts them too; read by reset.
@@ -317,7 +317,7 @@ password_seconds = 900
 # Whether an account whose passkey and authenticator app are lost can be set up again from its mailbox after a wait (POST
 # <prefix>/recovery/link, start, status, cancel and setup/*); needs [email], [passkey], [password] and [totp] enabled and
 # [grant] web_enabled; false = all answer 404; read by the server.
-enabled = false
+enabled = true
 # Seconds the mailed link that starts a recovery stays usable (one hour; its mail says how long); at least 60; read by selfrecovery.
 start_link_seconds = 3600
 # Seconds between the start and the new setup (one day): the time the mailbox, any old factor or, for an account the

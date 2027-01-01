@@ -236,19 +236,14 @@ INVITE_NEEDS = (("passkey", "enabled"), ("password", "enabled"), ("totp", "enabl
                 ("grant", "web_enabled"))
 
 
-def test_the_shipped_config_keeps_invites_off(tmp_path):
-    raw = tomllib.loads(CONFIG.read_text("utf-8"))
-    assert config.parse(raw, tmp_path).invite.enabled is False
-
-
 @pytest.mark.parametrize("missing", INVITE_NEEDS)
 def test_invites_need_every_factor_and_the_site(tmp_path, missing):
     raw = tomllib.loads(CONFIG.read_text("utf-8"))
     raw["invite"]["enabled"] = True
     for section, key in INVITE_NEEDS:
         raw[section][key] = True
-    # These need web_enabled too: off, so that the invite check is the one that answers.
-    for section in ("live", "broker", "places", "site"):
+    # These need some of it too: off, so that the invite check is the one that answers.
+    for section in ("live", "broker", "places", "site", "reset", "self_recovery"):
         raw[section]["enabled"] = False
     assert config.parse(raw, tmp_path).invite.enabled
     raw[missing[0]][missing[1]] = False
