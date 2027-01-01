@@ -13,9 +13,10 @@ from http.server import ThreadingHTTPServer
 import pytest
 from authenticator import OWNER
 from test_bots import FIRST, SECOND, TOKEN, _with
+from test_mail import OUTBOX_BOX
 
-from tickr.auth import grant, revoker, server
-from tickr.auth.store import Account
+from tickr.auth import grant, notices, revoker, server
+from tickr.auth.store import RECOVERY, Account
 
 SECOND_USER, NO_BOT = "2", "3"
 
@@ -29,8 +30,8 @@ def two(cfg, setup, rsa_key):
         for account in (SECOND_USER, NO_BOT):
             work.add_account(Account(account, f"{account}@example.invalid", "member", True),
                              datetime.now(UTC))
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(server.Service.build(
-        rules, store, grant.signer(rsa_key, rules.grant))))
+    service = server.Service.build(rules, store, grant.signer(rsa_key, rules.grant))
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(service))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     def ask(delivered=(), newest=False, token=TOKEN, scheme="Bearer ", **more):
@@ -43,8 +44,10 @@ def two(cfg, setup, rsa_key):
         response = conn.getresponse()
         status, answer = response.status, json.loads(response.read())
         conn.close()
+        ask.recoveries = answer.get("recoveries")
         return (status, answer["events"]) if status == 200 else (status, answer["error"])
 
+    ask.service = service
     yield rules, store, ask
     httpd.shutdown()
     httpd.server_close()
@@ -72,6 +75,24 @@ def test_a_bot_gets_its_own_events_until_it_names_them(two):
     assert ask(delivered=[mine.event_id]) == (200, [])
     assert not _pending(store, SECOND_USER)
     assert ask(newest=True) == (200, events)  # a bot that starts gets the newest again
+
+
+def test_the_answer_says_whether_a_recovery_of_its_own_account_is_open(two):
+    rules, store, ask = two
+    now = datetime.now(UTC)
+    assert ask() == (200, []) and ask.recoveries == []  # self-service recovery is off
+    ask.service.notifier = notices.Notifier(rules, store, OUTBOX_BOX, "token")
+    assert ask() == (200, []) and ask.recoveries == [{"account": SECOND_USER, "recovery": None}]
+    started = {"browser": "Safari", "system": None}
+    with store.ceremony() as work:
+        for account in (OWNER, SECOND_USER):
+            work.add_pending(account.encode() * 32, account, RECOVERY, json.dumps(
+                {"opens_at": now.timestamp(), "from": started}).encode(), now.timestamp() + 60, 0)
+            notices.keep(work, OUTBOX_BOX, account, f"cancel-{account}")
+    assert ask() == (200, [])
+    assert ask.recoveries == [{"account": SECOND_USER, "recovery": {
+        "opens_at": now.strftime("%Y-%m-%dT%H:%M:%S.000Z"), **started,
+        "cancel": f"cancel-{SECOND_USER}"}}]
 
 
 def test_a_bot_can_not_acknowledge_another_bots_event(two):

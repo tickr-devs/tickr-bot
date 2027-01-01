@@ -126,28 +126,29 @@ def test_a_recovery_opened_before_the_last_ones_end_was_told(ready, on):  # noqa
     assert first != second
 
 
-def _without_a_bot_here(on):  # noqa: F811
-    """The settings with the owner's bot on another server."""
+def _bot_elsewhere(on, owner=OWNER):  # noqa: F811
+    """The settings with the bot of account `owner` on another server; it fetches."""
     return replace(on, bots={
         "first": config.BotConfig(on.grant.audience, ("2",), "2", config.POSTED),
-        "second": config.BotConfig("https://other.example.invalid", (OWNER,), OWNER, "a" * 64)})
+        "second": config.BotConfig("https://other.example.invalid", (owner,), owner, "a" * 64)})
 
 
-@pytest.mark.parametrize("here", [True, False])
-def test_only_an_account_the_trading_api_is_told_of_reads_of_the_apps(ready, on, here):  # noqa: F811
+@pytest.mark.parametrize("bot", ["here", "elsewhere", "none"])
+def test_only_an_account_with_a_bot_reads_of_the_apps(ready, on, bot):  # noqa: F811
     f, mails, store, *_, now = ready
-    f = replace(f, cfg=on if here else _without_a_bot_here(on))
+    cfgs = {"here": on, "elsewhere": _bot_elsewhere(on), "none": _bot_elsewhere(on, "3")}
+    f, has_apps = replace(f, cfg=cfgs[bot]), bot != "none"
     for language, words in (("en", "in any signed-in tickr.bot app"),
                             ("es", "en cualquier app de tickr.bot con la sesión iniciada")):
         selfrecovery.request(f, mails, OWNER_EMAIL, language, ADDRESS, now=now)
         link = _token(_sent(mails, now)[0], "recover")
         selfrecovery.start(f, mails, link, FROM, now=now)
         (text,) = _sent(mails, now)
-        assert (words in text) is here
-        assert [account for account, _ in store.read().notices()] == ([OWNER] if here else [])
+        assert (words in text) is has_apps
+        assert [account for account, _ in store.read().notices()] == ([OWNER] if has_apps else [])
         cancels = store.read().db.execute("SELECT COUNT(*) FROM pending WHERE kind = ?",
                                           (RECOVERY_CANCEL,)).fetchone()[0]
-        assert cancels == (2 if here else 1)  # no token that nobody holds
+        assert cancels == (2 if has_apps else 1)  # no token that nobody holds
         selfrecovery.cancel(f, link, now=now)
         now += timedelta(seconds=on.email.resend_seconds)
 
@@ -168,12 +169,39 @@ def test_a_notice_that_does_not_open_does_not_hold_back_the_next(ready, on, caps
     assert "not delivered" in capsys.readouterr().err
 
 
-def test_a_notice_of_an_account_that_moved_to_another_bot_is_dropped_unsent(ready, on):  # noqa: F811
+def test_a_notice_of_an_account_whose_bot_is_gone_is_dropped_unsent(ready, on):  # noqa: F811
     f, mails, store, *_, now = ready
     _started(f, mails, now)
     api = Api()
-    assert _notifier(_without_a_bot_here(on), store, api).tell_once(now)
+    assert _notifier(_bot_elsewhere(on, "3"), store, api).tell_once(now)
     assert api.told == [] and store.read().notices() == []
+
+
+def test_a_bot_elsewhere_is_told_the_same_in_every_answer_and_nothing_is_posted(ready, on):  # noqa: F811
+    f, mails, store, *_, now = ready
+    here, elsewhere = Api(), Api()
+    fetched = _notifier(_bot_elsewhere(on), store, elsewhere)
+    assert fetched.said_to((OWNER,), now) == [{"account": OWNER, "recovery": None}]
+    _started(f, mails, now)
+    assert _notifier(on, store, here).tell_once(now)
+    for _ in range(2):
+        assert fetched.tell_once(now)
+        assert fetched.said_to((OWNER,), now) == here.told
+    cancel = here.told[0]["recovery"]["cancel"]
+    selfrecovery.cancel(f, cancel, now=now)
+    assert fetched.said_to((OWNER,), now) == [{"account": OWNER, "recovery": None}]
+    assert fetched.tell_once(now) and store.read().notices() == []
+    assert elsewhere.told == []
+
+
+def test_a_recovery_whose_token_does_not_open_is_left_out_not_called_over(ready, on, capsys):  # noqa: F811
+    f, mails, store, *_, now = ready
+    _started(f, mails, now)
+    with store.ceremony() as work:
+        work.set_notice(OWNER, b"sealed with a key that is gone")
+    fetched = _notifier(_bot_elsewhere(on), store, Api())
+    assert fetched.said_to((OWNER, "3"), now) == [{"account": "3", "recovery": None}]
+    assert not fetched.tell_once(now) and "not delivered" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("url", [

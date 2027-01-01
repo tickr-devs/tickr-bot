@@ -352,7 +352,7 @@ Only the bot on this server is posted to. A bot on another server (`[bots.<name>
 events_token_sha256` not "none") fetches its own events (`src/tickr/api/revokepull.py`): every `[api]
 revoke_pull_seconds` its API posts to `/auth/v1/bot/events` with its bearer token,
 `{"delivered": [<event ids it applied>], "newest": <true until its first good round>}`, and gets
-`{"events": [<bodies as posted>]}`: the waiting events of its own accounts, at most `[revoke]
+`{"events": [<bodies as posted>], "recoveries": [{account, recovery}]}`: the waiting events of its own accounts, at most `[revoke]
 events_per_answer`, and with `newest` also each account's newest one. An event counts as delivered
 once its id comes back, so the account gets no grant before that, as with a posted one. Neither
 server opens a port for this, and tickr-auth still connects nowhere but the loopback route. A token
@@ -601,16 +601,18 @@ security version (every sign-in ends) and puts the account back in setup; the pa
 follow with the setup token, as after an invite, and no grant is signed before both are set. A
 setup link not used within `[self_recovery] setup_link_seconds` ends the recovery and changes nothing.
 
-The trading API is told of the recovery of an account whose revoke events are posted to it, and
-of no other (`src/tickr/auth/notices.py`):
+The trading API of the account's own bot is told of its recovery (`src/tickr/auth/notices.py`). A bot
+on another server reads it in `recoveries` of every `/auth/v1/bot/events` answer: each of its
+accounts with its open recovery or null, as a notice says it, so there is nothing to acknowledge.
+The bot on this server is posted it:
 `[self_recovery] notice_url` gets when it opens, the browser and system it was started from and a
 cancel token of its own, then null once it is over, whatever ended it. It raises the owner's alert
 (Telegram and push) and hands the token to a signed-in app after Face ID or Touch ID
 (docs/api.md, "/signin/recovery"). A failed notice is retried with the `[revoke]` waits, apart from the
 revoke outbox, so it holds back no grant. The token is kept sealed with the data key
 until the end is told (so an old data key is dropped only after that); a restart says an open recovery again. The mail
-of the start names the signed-in apps only to an account the trading API is told of. A notice left of
-an account that is posted no events any more is dropped unsent.
+of the start names the signed-in apps only to an account with a bot. A notice left of an account
+whose bot is gone is dropped unsent.
 
 Somebody who reads the mailbox can therefore take the account only if, for the whole wait, nobody
 opens the mail that says so, or the notice where there is one, and nobody signs in.

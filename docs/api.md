@@ -252,7 +252,8 @@ refusals, tells whether a self-service recovery of the account is open at tickr-
 "cancel"}`, when its wait ends, the browser and system it was started from (null when not known) and
 the token that cancels it there. The state is kept in `[api] account_recovery_file`, `204`; a
 repeat changes nothing, and a new recovery raises the `account-recovery` alert, whose text never
-holds the token. The state decides no access.
+holds the token. The state decides no access. With `[api] revoke_pull_url` set the same notices come with
+the fetched revoke events instead.
 
 `GET /signin/recovery` (on the live socket, as every read) answers `signin-recovery-v1` for the caller's own
 account: `pending`, and while it is true `opens_at` and `started_from` `{browser, system}`. A
