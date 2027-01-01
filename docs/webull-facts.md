@@ -1,7 +1,7 @@
 # Webull facts
 
 What we know about Webull OpenAPI, with the source of each fact. Ported from the old `Trading` project (2026-11-14).
-Sources: **SDK** = webull-openapi-python-sdk 3.0.3 source; **docs** = developer.webull.com (as read on the date given); **probe** = observed on our Sandbox account.
+Sources: **SDK** = webull-openapi-python-sdk 3.0.3 source (3.1.4, the pinned release, differs in the `core` and `trade` code Tickr runs only by masking credentials in the SDK's own logs); **docs** = developer.webull.com (as read on the date given); **probe** = observed on our Sandbox account.
 A fact marked UNPROVEN must not be relied on by trading code until a probe proves it.
 Questions for Webull support that these facts leave open: `docs/webull-questions.md`.
 

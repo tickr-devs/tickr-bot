@@ -9,8 +9,8 @@ the site's own sign-in, so a new sign-in no longer needs tickr.bot to be up.
 - A separate service on the bot host: its own process, OS user, loopback port, data folder
   (`[store] store_dir`, never the bot's `data_dir`) and secret. It never reads the bot's data
   folder, order inbox, broker credentials, env file or `config/bot.toml`.
-- Its own environment and image: the WebAuthn verifier (py_webauthn, pinned with hashes in
-  `ops/auth/requirements.txt`) needs a cryptography release the Webull SDK refuses, so the bot's
+- Its own environment and image: only its own libraries, pinned with hashes in
+  `ops/auth/requirements.txt` (py_webauthn verifies the passkeys), and no broker SDK. The bot's
   environment never imports `tickr.auth` and CI tests it in a separate step.
 - Hand-off to the bot: after a strong sign-in tickr-auth signs the same 60-second single-use
   RS256 grant the bot's `POST /session` already checks (`tickr.api.signin`: issuer, audience,

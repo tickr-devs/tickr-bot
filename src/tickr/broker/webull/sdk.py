@@ -235,7 +235,7 @@ def _no_token_hook() -> None:
 
 
 class SdkTransport:
-    """`Transport` over webull-openapi-python-sdk 3.0.3. `on_token_pending` runs at most once,
+    """`Transport` over webull-openapi-python-sdk 3.1.4. `on_token_pending` runs at most once,
     during construction, when the token waits for the owner's confirmation in the Webull app.
 
     `send` is called from several threads at once (the trading loop, the discovery thread, the
