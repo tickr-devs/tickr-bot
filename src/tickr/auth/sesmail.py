@@ -24,6 +24,7 @@ import os
 import sys
 import threading
 from collections.abc import Callable, Mapping
+from email.utils import formataddr
 from typing import Any
 
 import botocore.config
@@ -93,7 +94,7 @@ class SesMailer:
     def send(self, recipient: str, message: Message) -> None:
         try:
             answer = self.client.send_email(
-                FromEmailAddress=self.rules.sender,
+                FromEmailAddress=formataddr((self.rules.sender_name, self.rules.sender)),
                 Destination={"ToAddresses": [recipient]},
                 Content={"Simple": {
                     "Subject": {"Data": message.subject, "Charset": CHARSET},

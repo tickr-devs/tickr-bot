@@ -265,6 +265,8 @@ max_sends = 3
 notice_seconds = 86400
 # The From address of every mail; the SES principal may send from this exact address only; read by sesmail.
 sender = "signin@tickr.bot"
+# The name mail apps show in front of that address; printable ASCII without quotes, angle brackets or backslashes; read by sesmail.
+sender_name = "Tickr.bot"
 # AWS region of the SES API the mail goes through (its endpoint is email.<region>.amazonaws.com); read by sesmail.
 ses_region = "us-east-1"
 # Seconds to open the HTTPS connection to SES before the attempt counts as unanswered; read by sesmail.

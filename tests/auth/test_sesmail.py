@@ -29,7 +29,8 @@ def stubbed(rules):
 
 
 def _expect(stub, rules, answer=None, error=None, status=400):
-    params = {"FromEmailAddress": rules.sender, "Destination": {"ToAddresses": [TO]},
+    params = {"FromEmailAddress": '"Tickr.bot" <signin@tickr.bot>',
+              "Destination": {"ToAddresses": [TO]},
               "Content": {"Simple": {
                   "Subject": {"Data": MESSAGE.subject, "Charset": "UTF-8"},
                   "Body": {"Text": {"Data": MESSAGE.text, "Charset": "UTF-8"},
@@ -200,6 +201,15 @@ def test_one_attempt_must_end_inside_its_claim_and_names_are_distinct(cfg):
                               ("ses_connect_timeout_seconds", 0, "above 0"),
                               ("idle_seconds", 0, "above 0"),
                               ("sender", "Sign In <signin@tickr.bot>", "sender"),
+                              ("sender_name", "a\"b", r"\[email\] sender_name: plain"),
+                              ("sender_name", "a<b", r"\[email\] sender_name: plain"),
+                              ("sender_name", "a>b", r"\[email\] sender_name: plain"),
+                              ("sender_name", "a\\b", r"\[email\] sender_name: plain"),
+                              ("sender_name", "T\u00edckr", r"\[email\] sender_name: plain"),
+                              ("sender_name", "a\tb", r"\[email\] sender_name: plain"),
+                              ("sender_name", "a\r\nBcc: x", r"\[email\] sender_name: plain"),
+                              ("sender_name", " Tickr", r"\[email\] sender_name: plain"),
+                              ("sender_name", "Tickr ", r"\[email\] sender_name: plain"),
                               ("ses_region", "us_east_1", "ses_region"),
                               ("ses_secret_variable", raw["email"]["ses_key_id_variable"],
                                r"\[email\] ses_secret_variable: same variable as "

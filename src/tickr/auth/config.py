@@ -195,6 +195,7 @@ class EmailConfig:
     max_sends: int
     notice_seconds: int
     sender: str
+    sender_name: str
     ses_region: str
     ses_connect_timeout_seconds: int
     ses_read_timeout_seconds: int
@@ -347,6 +348,8 @@ MAX_CHALLENGE_BYTES = 255  # a pending registration stores the challenge length 
 MIN_HANDLE_BYTES = 16  # a WebAuthn user handle: random, at least 16 bytes (L3 section 14.6.1)
 MAX_HANDLE_BYTES = 64  # and at most 64 bytes (L3 section 5.4.3, user.id)
 MIN_CODE_BYTES = 16  # a recovery code carries at least 128 random bits
+SENDER_NAME = re.compile(r"(?! )[ -~]+(?<! )")  # goes quoted into a From header (fullmatch)
+SENDER_NAME_BARRED = frozenset('"<>\\')  # these could end the quoted name
 SENDER = re.compile(r"[a-z0-9.-]+@[a-z0-9.-]+\.[a-z]+")  # one plain lower-case address (fullmatch)
 SUN_PATH_MAX = 107  # bytes of a Unix socket path (sockaddr_un.sun_path, 108 with its NUL)
 DEPLOYMENT = re.compile(r"[0-9a-f]{32}")  # a deployment id: 16 random bytes as hex (fullmatch)
@@ -555,6 +558,9 @@ def _check(cfg: AuthConfig) -> None:
                           "claim_seconds")
     if not SENDER.fullmatch(cfg.email.sender):
         raise ConfigError("[email] sender: one plain address")
+    if not SENDER_NAME.fullmatch(cfg.email.sender_name) \
+            or SENDER_NAME_BARRED & set(cfg.email.sender_name):
+        raise ConfigError("[email] sender_name: plain ASCII words without quotes or brackets")
     if not REGION.fullmatch(cfg.email.ses_region):
         raise ConfigError("[email] ses_region: an AWS region name")
     if not MIN_HANDLE_BYTES <= cfg.recovery.handle_bytes <= MAX_HANDLE_BYTES:
