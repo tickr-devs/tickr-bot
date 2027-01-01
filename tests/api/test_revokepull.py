@@ -114,18 +114,20 @@ def test_a_recovery_is_kept_and_alerted_once_until_it_is_over(settings, serve, p
     assert said["recovery"]["cancel"] not in str(alerts.shown)
 
 
-@pytest.mark.parametrize(("notice", "cause"), [
-    ({"account": ACCOUNT}, "out of shape"), ("x", "out of shape"),
-    ({"account": "77", "recovery": None}, "unknown_account")])
+@pytest.mark.parametrize(("recoveries", "cause"), [
+    ([{"account": ACCOUNT}], "out of shape"), (["x"], "out of shape"),
+    (None, "out of shape"), ({}, "out of shape"), ("x", "out of shape"),  # no list at all
+    ([{"account": "77", "recovery": None}], "unknown_account")])
 def test_a_notice_that_is_not_kept_holds_back_no_event(settings, serve, provider, rules,  # noqa: F811
-                                                       notice, cause):
+                                                       recoveries, cause):
     log = []
-    bad = {"events": [BODY], "recoveries": [notice]}
+    bad = {"events": [BODY], "recoveries": recoveries}
     auth = Auth(bad, {**bad, "events": []}, {"events": [], "recoveries": []})
     puller = revokepull.Puller(serve(settings), rules, send=auth, log=log.append)
     for _ in range(3):
         puller.pull_once()
     assert auth.asked[1]["delivered"] == [BODY["event_id"]]
+    assert not settings.recovery_path.exists()
     assert [line for line in log if "notices" in line] == [
         f"api revoke fetch: recovery notices not kept ({cause})\n",
         "api revoke fetch: recovery notices kept again\n"]
