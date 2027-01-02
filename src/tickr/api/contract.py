@@ -2924,6 +2924,321 @@ class LabReplayV1:
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
 
 
+# ---------------------------------------------------------------- history simulation (simulated)
+
+
+class SimulationRuleGroup(StrEnum):
+    ENTRY = "entry"  # all that are on must hold on one finished minute
+    EXIT = "exit"  # the first that comes true sells
+    MONEY = "money"
+
+
+class SimulationUnit(StrEnum):
+    USD = "usd"
+    PERCENT = "percent"
+    TIMES = "times"
+    MINUTES = "minutes"  # whole
+    COUNT = "count"  # whole
+    TIME = "time"  # New York "HH:MM"
+    FLAG = "flag"  # on or off: the value is "true"
+
+
+@dataclass(frozen=True)
+class SimulationRuleV1:
+    """One rule that is on. `value` in the unit of its limit: a number in plain digits, a New York
+    time "HH:MM", or "true"."""
+
+    group: SimulationRuleGroup
+    rule: str
+    value: str
+
+
+@dataclass(frozen=True)
+class SimulationLimitV1:
+    """What one rule accepts, in the order the apps list them. `low`, `high` and `start` (the value
+    it gets when switched on) are written like `SimulationRuleV1.value`, `step` is a number
+    (minutes for a time); all four are null for a flag. `optional`: it can be off."""
+
+    group: SimulationRuleGroup
+    rule: str
+    unit: SimulationUnit
+    optional: bool
+    low: str | None
+    high: str | None
+    step: str | None
+    start: str | None
+
+
+@dataclass(frozen=True)
+class SimulationSetV1:
+    """A set of rules. A built-in one never changes. `rules` is null when a saved set no longer
+    fits the limits: it can be deleted, not run."""
+
+    id: str
+    title: str
+    about: str
+    built_in: bool
+    from_ai: bool
+    saved_at: datetime | None
+    rules: tuple[SimulationRuleV1, ...] | None
+
+
+@dataclass(frozen=True)
+class SimulationHistoryDayV1:
+    """A past session of the whole market. `stocks`: how many of it the simulation holds."""
+
+    day: date
+    rose: int
+    fell: int
+    stocks: int
+
+
+@dataclass(frozen=True)
+class SimulationV1:
+    """GET /simulation: what can be simulated. `available_at`: while the bot's trading day refuses
+    a new calculation, its extended close; null when one may start now."""
+
+    days: tuple[SimulationHistoryDayV1, ...]  # oldest first; empty: no history on this server
+    limits: tuple[SimulationLimitV1, ...]
+    sets: tuple[SimulationSetV1, ...]  # built-in first, then saved, oldest first
+    available_at: datetime | None
+    api_version: int = _const(API_VERSION)
+
+
+class SimulationRunState(StrEnum):
+    IDLE = "idle"  # days are missing and nothing calculates them
+    RUNNING = "running"
+    DONE = "done"  # every day of the range has a result
+    FAILED = "failed"  # `cause` says why
+
+
+class SimulationExit(StrEnum):
+    STOP = "stop"
+    TRAIL = "trail"
+    TARGET = "target"
+    BELOW_VWAP = "below_vwap"
+    TREND_DOWN = "trend_down"
+    AFTER_MINUTES = "after_minutes"
+    FLAT_TIME = "flat_time"
+    LAST_TRADE = "last_trade"  # the stock did not trade again that day
+
+
+@dataclass(frozen=True)
+class SimulationSummaryV1:
+    """SIMULATED totals. `slippage_usd` is already taken from `net_usd`; spread and fees are not
+    counted. `gained_usd` and `lost_usd` are both zero or above."""
+
+    days: int
+    days_in_plus: int
+    buys: int
+    won: int
+    net_usd: Decimal
+    gained_usd: Decimal
+    lost_usd: Decimal
+    slippage_usd: Decimal
+    deepest_fall_usd: Decimal
+    without_best_usd: Decimal  # without the `best_left_out` best trades
+    best_left_out: int
+
+
+@dataclass(frozen=True)
+class SimulationRunDayV1:
+    day: date
+    buys: int
+    net_usd: Decimal
+
+
+@dataclass(frozen=True)
+class SimulationExitTotalV1:
+    exit: SimulationExit
+    trades: int
+    net_usd: Decimal
+
+
+@dataclass(frozen=True)
+class SimulationPointV1:
+    at: datetime
+    total_usd: Decimal
+
+
+@dataclass(frozen=True)
+class SimulationRunV1:
+    """POST and GET /simulation/run: one set of rules over a range of days, SIMULATED. `key` names
+    the rules in the other routes. While `state` is not done, everything below `cause` covers the
+    days counted so far."""
+
+    key: str
+    rules: tuple[SimulationRuleV1, ...]
+    first_day: date
+    last_day: date
+    state: SimulationRunState
+    days_total: int
+    days_done: int
+    available_at: datetime | None  # as in simulation-v1
+    cause: str | None
+    summary: SimulationSummaryV1
+    days: tuple[SimulationRunDayV1, ...]
+    exits: tuple[SimulationExitTotalV1, ...]
+    closed_up_usd: Decimal  # result of the trades in stocks that closed the day higher
+    closed_down_usd: Decimal
+    curve: tuple[SimulationPointV1, ...]  # running total, one point a trade or a day
+    api_version: int = _const(API_VERSION)
+
+    cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
+
+
+@dataclass(frozen=True)
+class SimulationStopV1:
+    since: datetime
+    price: Decimal
+
+
+@dataclass(frozen=True)
+class SimulationTradeV1:
+    """One SIMULATED trade. `signal_at`: the minute on which all entry rules held; the buy is at
+    the stock's next trade. `stops`: the stop price by change, for the chart; empty in lists of
+    several days. `highest_price`: from the buy until everything is sold, sold before or not."""
+
+    day: date
+    symbol: str
+    signal_at: datetime
+    bought_at: datetime
+    buy_price: Decimal
+    shares: int
+    sold_at: datetime
+    sell_price: Decimal
+    exit: SimulationExit
+    net_usd: Decimal
+    slippage_usd: Decimal
+    change_percent: Decimal  # the stock's day
+    highest_price: Decimal
+    stops: tuple[SimulationStopV1, ...]
+
+
+class SimulationOrder(StrEnum):
+    TIME = "time"
+    BEST = "best"
+    WORST = "worst"
+
+
+@dataclass(frozen=True)
+class SimulationTradesV1:
+    """GET /simulation/trades. `total`: how many the range has; `trades`: the first of them in
+    `order`, at most `limit`."""
+
+    key: str
+    first_day: date
+    last_day: date
+    order: SimulationOrder
+    total: int
+    trades: tuple[SimulationTradeV1, ...]
+    api_version: int = _const(API_VERSION)
+
+
+class SimulationRefusal(StrEnum):
+    """Why a buy did not happen although every entry rule held."""
+
+    POSITIONS = "positions"
+    DAY_LOSS = "day_loss"
+    SIZE = "size"  # one share costs more than the money for one position
+    CASH = "cash"
+    THIN = "thin"  # too little volume for one share
+    LATE = "late"  # no trade soon after the signal
+
+
+@dataclass(frozen=True)
+class SimulationStockRowV1:
+    """One stock of a day. `line`: evenly spaced closes of the whole day. With rules: `net_usd` of
+    its trades (null without one) and `refusal` when a buy was signalled and did not happen."""
+
+    symbol: str
+    change_percent: Decimal
+    close: Decimal
+    line: tuple[Decimal, ...]
+    buys: int
+    net_usd: Decimal | None
+    refusal: SimulationRefusal | None
+
+
+@dataclass(frozen=True)
+class SimulationDayV1:
+    """GET /simulation/day: the gainers and losers of a past day, biggest rise first. `counted`:
+    the rules named by `key` have a result for it (false without `key`)."""
+
+    day: date
+    key: str | None
+    counted: bool
+    rose: int
+    fell: int
+    stocks: tuple[SimulationStockRowV1, ...]
+    trades: tuple[SimulationTradeV1, ...]
+    api_version: int = _const(API_VERSION)
+
+
+@dataclass(frozen=True)
+class SimulationCheckV1:
+    """One entry rule on one minute: what it measured and what it asked for, null when it could
+    not be judged yet."""
+
+    rule: str
+    holds: bool
+    value: Decimal | None
+    limit: Decimal | None
+
+
+@dataclass(frozen=True)
+class SimulationMomentV1:
+    """The entry rules on one minute: a trade's signal, or for a stock never bought the minute a
+    buy was refused or came closest."""
+
+    at: datetime
+    refusal: SimulationRefusal | None
+    checks: tuple[SimulationCheckV1, ...]
+
+
+@dataclass(frozen=True)
+class SimulationSpanV1:
+    """Traded minutes in a row: from the start of the first to the end of the last."""
+
+    since: datetime
+    until: datetime
+
+
+@dataclass(frozen=True)
+class SimulationSignalV1:
+    """When one entry rule held on this stock. `used`: it is one of the rules named by `key`;
+    otherwise it is judged by `value`, its limit's `start`. `value` is null for a flag."""
+
+    rule: str
+    used: bool
+    value: str | None
+    spans: tuple[SimulationSpanV1, ...]
+
+
+@dataclass(frozen=True)
+class SimulationStockV1:
+    """GET /simulation/stock: one stock's past day for the chart. The lines have one value a bar.
+    `moments`: one per trade in the order of `trades`; for a stock never bought one, or none when
+    it did not trade in the buying hours. Both are empty without `key` or its result. `signals`:
+    every entry rule that is judged by the minute, in the order of the limits."""
+
+    day: date
+    symbol: str
+    key: str | None
+    counted: bool
+    previous_close: Decimal
+    close: Decimal
+    change_percent: Decimal
+    bars: tuple[ChartBarV1, ...]
+    vwap: tuple[Decimal, ...]
+    fast_average: tuple[Decimal, ...]
+    slow_average: tuple[Decimal, ...]
+    trades: tuple[SimulationTradeV1, ...]
+    moments: tuple[SimulationMomentV1, ...]
+    signals: tuple[SimulationSignalV1, ...]
+    api_version: int = _const(API_VERSION)
+
+
 # ---------------------------------------------------------------- trade what-if (simulated)
 
 
@@ -4248,6 +4563,11 @@ SCHEMA_TYPES: dict[str, type] = {
     "day-events-v1": DayEventsV1,
     "advisor-runs-v1": AdvisorRunsV1,
     "lab-replay-v1": LabReplayV1,
+    "simulation-v1": SimulationV1,
+    "simulation-run-v1": SimulationRunV1,
+    "simulation-trades-v1": SimulationTradesV1,
+    "simulation-day-v1": SimulationDayV1,
+    "simulation-stock-v1": SimulationStockV1,
     "trade-whatif-v1": TradeWhatIfV1,
     "explain-v1": ExplainV1,
     "observers-v1": ObserversV1,

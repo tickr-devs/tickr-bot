@@ -46,6 +46,9 @@ ALLOWED_SITES = [
     ("src/tickr/data/massive_history.py",
      'raise HistoryUnavailable("calendar_unavailable", exc.cause.value) from None',
      "only the calendar refusal's cause is kept: a CalendarCause enum value, never its detail"),
+    ("src/tickr/simulation/rules.py",
+     'raise SimulationRefused("settings_invalid", f"[{name}] {exc.detail}") from exc',
+     "the detail of parse_rules' own refusal: the rule's name and its limits, never a path"),
 ]
 
 

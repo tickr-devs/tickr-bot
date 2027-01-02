@@ -70,14 +70,14 @@ class ResultStore:
         self.folder = folder
         self.limit = limit_mb * BYTES_PER_MB
 
-    def _path(self, key: str, day: date) -> Path:
+    def path(self, key: str, day: date) -> Path:
         return self.folder / key / f"{day.isoformat()}.json.gz"
 
     def read(self, days: Path, key: str, day: date) -> DayResult | None:
         """None when it has to be calculated. A sealed day is refused, kept or not."""
         refuse_sealed_day(day)
         try:
-            raw = json.loads(gzip.decompress(self._path(key, day).read_bytes()))
+            raw = json.loads(gzip.decompress(self.path(key, day).read_bytes()))
             if raw["source"] != _source(days, day):
                 return None
             found = raw["result"]
@@ -94,7 +94,7 @@ class ResultStore:
     def write(self, key: str, day: date, source: list[int], result: DayResult) -> None:
         refuse_sealed_day(day)
         text = json.dumps({"source": source, "result": asdict(result)}, separators=(",", ":"))
-        write_whole(self._path(key, day), gzip.compress(text.encode(), mtime=0))
+        write_whole(self.path(key, day), gzip.compress(text.encode(), mtime=0))
 
     def touch(self, key: str) -> None:
         """Marks the key as used now, for `trim`."""

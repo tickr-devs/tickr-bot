@@ -25,6 +25,20 @@ min_price_usd = 1
 min_volume_usd = 1000000
 
 [runs]
+# Folder of the simulation under [run] data_dir: days/ (day files), results/ (kept results) and sets.json (saved sets); read by api/simulation.py.
+folder = "simulation"
+# `nice` increment of a running simulation (0-19, higher = lower CPU priority), so it never starves the bot; read by api/simulation.py.
+run_niceness = 19
+# true = a simulation that has to calculate is refused during the bot's trading day (calendar: pre-market open to extended close), to keep the CPU for the bot; kept results are shown at any time; read by api/simulation.py.
+simulation_outside_session_only = true
+# Points of the small price line of one stock in the list of a day; count; read by api/simulation.py.
+line_points = 40
+# Trades in one answer, at most; count; read by api/simulation.py.
+trades_per_answer = 500
+# Largest body of a request that starts a simulation or saves a set; bytes; read by api/server.py.
+simulation_request_bytes = 8192
+# Trades above which the curve of a result has one point a day instead of one a trade; count; read by api/simulation.py.
+curve_trades = 1000
 # Space the kept results may take; the sets of rules used longest ago go first, and are calculated again when asked for; megabytes (1024 x 1024 bytes); read by simulation/store.py.
 results_mb = 200
 # Sets of rules a person can save, at most; count; read by simulation/sets.py.

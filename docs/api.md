@@ -465,7 +465,7 @@ deflated: a day's `/symbols` or `/flow` is a few MB of JSON that deflates about 
 | Frame | Direction | What it is |
 |---|---|---|
 | `hello` | bot -> app | first frame: protocol, epoch (a new one per API process: every `rev` restarts), server clock, when the socket's access token expires, beat and silence limits |
-| `request` | app -> bot | one route: `method` (GET, POST, PUT, DELETE; the apps send DELETE over HTTP), `path` with its query, `key` (the route's `Idempotency-Key`, or null), `body` (a command's JSON body, or null) |
+| `request` | app -> bot | one route: `method` (GET, POST, PUT, DELETE; the apps send DELETE over HTTP, those of `/simulation` excepted), `path` with its query, `key` (the route's `Idempotency-Key`, or null), `body` (a command's JSON body, or null) |
 | `reply` | bot -> app | the route's answer to a `request` (or to a `watch`): `status`, `retry_after_seconds`, `body` |
 | `watch` | app -> bot | the whole set of GET routes to push, each under the app's name, with an optional `have` (`epoch`, `sha256`) for a document the app already holds |
 | `doc` | bot -> app | a watched route's answer when it changed: `rev` (+1 per doc of the watch), `sha256`, `built_at`, `status`, `body` |
@@ -473,7 +473,8 @@ deflated: a day's `/symbols` or `/flow` is a few MB of JSON that deflates about 
 | `beat` | bot -> app | every `live_beat_seconds`: server clock and each watch's last build time, plus a WebSocket ping |
 
 Reads served: every GET route but `/` and `/app-support`. Writes served: every command route,
-`/commands/start-bot`, `/commands/challenge`, `/lab/replay`, `/advisor/decision`,
+`/commands/start-bot`, `/commands/challenge`, `/lab/replay`, `/simulation/run` and
+`/simulation/sets` (POST, DELETE), `/advisor/decision`,
 `/settings/validate`, `/settings/apply`, `/settings/rollback` (POST) and `/alerts/routing` (PUT).
 Sign-in, refresh, sign-out, pairing and push tokens stay HTTP, and so does `GET /live-activity`
 (the iPhone reads it while it leaves the front). On the remote port a served read or write sent
@@ -599,6 +600,8 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/advisor/decision` | Body `{"run": "<run id>", "verdict": "accepted"\|"rejected"}`. Records the owner's review of a proposal or idea (a note, nothing is deployed): `200` `advisor-runs-v1`; `404 not_found` without that run; `409 conflict` for a refused, no-change or unreadable run. Not a bot command. |
 | GET | `/lab/replay` | `200` `lab-replay-v1`: the Lab's latest SIMULATED replay of a strategy version (and the one compared with it) over the last sessions of fetched data or one day, plus the versions and days a run may ask for (see Lab replay below). |
 | POST | `/lab/replay` | Body `{}` or `{"version", "compare", "day"}` (any of them). Starts that replay: `202` `lab-replay-v1` (state `running`), or `409 conflict` with the cause it cannot start now. Not a bot command: nothing goes to the inbox. |
+| GET | `/simulation`, `/simulation/run`, `/simulation/trades`, `/simulation/day`, `/simulation/stock` | `200`: the history simulation, SIMULATED (see History simulation below). |
+| POST, DELETE | `/simulation/run`, `/simulation/sets` | Starts or cancels a calculation; saves, replaces or deletes a set of rules. Not a bot command: nothing goes to the inbox. |
 | GET | `/trades/whatif?date=<YYYY-MM-DD>&symbol=<ticker>&version=<folder>` | `200` `trade-whatif-v1`: what strategy folder `version` would have done on that symbol and day, SIMULATED from the captured bars (see Another version on one trade below). `409 conflict` during the bot's trading day (pre-market open to extended close). |
 | GET | `/explain?symbol=<ticker>` | `200` `explain-v1`: the latest decision of the active strategy recorded today for one symbol, with every check. `404 not_found` when none is recorded today. |
 | GET | `/observers?date=<YYYY-MM-DD>` | `200` `observers-v1`: every configured observer with its recorded decisions of that date (default today), oldest first, its simulated day result and simulated trades. |
@@ -2059,6 +2062,35 @@ exactly (no `run.json`: a run from before this file, or a malformed file) is lis
 `cause` is set when the folder does not exist yet or cannot be listed. POST /advisor/decision
 writes the owner's verdict into the run folder as `decision.json`; a later verdict replaces it.
 A decision is a note only: nothing copies, loads or deploys a strategy from it.
+### History simulation: /simulation (simulated, never the bot)
+
+What a set of rules would have bought and sold on past days of the whole market
+(`docs/simulation.md`). Code: `src/tickr/api/simulation.py`. Nothing here changes the bot's settings.
+
+| Method | Route | Answer |
+|---|---|---|
+| GET | `/simulation` | `simulation-v1`: the days there are, every rule with its limits, the built-in and saved sets, `available_at` |
+| POST | `/simulation/run` | Body `{"rules": [{"group", "rule", "value"}, ...], "from", "to"}`. `202` `simulation-run-v1`; its `key` names these rules in the other routes |
+| GET | `/simulation/run?key=&from=&to=` | `simulation-run-v1`: totals, days, exits and the curve of the days calculated so far |
+| DELETE | `/simulation/run?key=&from=&to=` | Ends that calculation; its finished days stay |
+| GET | `/simulation/trades?key=&from=&to=[&order=time\|best\|worst][&limit=]` | `simulation-trades-v1`, at most `[runs] trades_per_answer` |
+| GET | `/simulation/day?day=[&key=]` | `simulation-day-v1`: the stocks of a day, biggest rise first, with what the rules did |
+| GET | `/simulation/stock?day=&symbol=[&key=]` | `simulation-stock-v1`: bars, lines, trades, the rules on the minute of the signal, and when each rule held |
+| POST | `/simulation/sets` | Body `{"title", "about", "from_ai", "rules"}`, and `"id"` with `"saved_at"` to replace a set; `200` `simulation-v1` |
+| DELETE | `/simulation/sets?id=` | `200` `simulation-v1` without it |
+
+- A rule's `value` is text in the unit of its limit: plain digits, `HH:MM` New York, or `true` for a
+  flag. A rule that is off is left out. A value outside its limits is `400`, never adjusted.
+- Days without a result are calculated by one child process under `nice`; a request with other rules
+  ends the one before it. `state` is `running` until `days_done` reaches `days_total`; read the run
+  again to follow it.
+- While `[runs] simulation_outside_session_only` holds, a calculation is refused during the bot's
+  trading day (`409`, the cause names the time); kept results are shown at any time.
+- `409` also when a set with that title exists, when the set was changed since `saved_at`, or when
+  the settings files of the simulation cannot be used; `404` for a day, stock, set or `key` that is
+  not there. Kept results are a cache: a `key` can be gone, and the same rules sent again bring it
+  back.
+
 ### GET and POST /lab/replay (simulated, never the bot)
 
 The Lab's "replay the last days", "compare with another version" and "replay one day": a strategy

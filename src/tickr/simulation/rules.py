@@ -8,9 +8,11 @@ rule that is off is absent (or null).
 
 from __future__ import annotations
 
+import re
 import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, fields, replace
+from decimal import Decimal
 from math import isfinite
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,7 @@ GROUPS = ("entry", "exit", "money")
 WHOLE_UNITS = frozenset({"minutes", "count"})
 NUMBER_UNITS = frozenset({"usd", "percent", "times"}) | WHOLE_UNITS
 NUMBERS = ("low", "high", "step", "start")
+PLAIN = re.compile(r"[0-9]{1,12}(\.[0-9]{1,6})?")
 
 
 @dataclass(frozen=True)
@@ -195,6 +198,38 @@ def rules_as_mapping(rules: Rules, book: RuleBook) -> dict[str, dict[str, Any]]:
                     for k, limit in book.limits[group].items()
                     if (v := getattr(getattr(rules, group), k)) is not None}
             for group in GROUPS}
+
+
+def plain(number: float) -> str:
+    """Plain digits, without an exponent or zeros at the end."""
+    return f"{Decimal(str(number)).normalize():f}"
+
+
+def in_words(unit: str, value: Any) -> str:
+    """A value as the API writes it: plain digits, "HH:MM", or "true" for a flag that is on."""
+    if unit == "flag":
+        return "true"
+    return clock(int(value)) if unit == "time" else plain(value)
+
+
+def parse_words(rules: Iterable[tuple[str, str, str]], book: RuleBook) -> Rules:
+    """The rules of (group, rule, value in the form of `in_words`)."""
+    raw: dict[str, dict[str, Any]] = {group: {} for group in GROUPS}
+    for group, name, word in rules:
+        limit = book.limits.get(group, {}).get(name)
+        if limit is None or name in raw[group]:
+            raise _invalid(group, "holds an unknown rule or one rule twice")
+        value: Any = word
+        if limit.unit == "flag":
+            if word != "true":
+                raise _invalid(name, 'must be "true" or left out')
+            value = True
+        elif limit.unit != "time":
+            if not PLAIN.fullmatch(word):
+                raise _invalid(name, "must be a number in plain digits")
+            value = float(word)
+        raw[group][name] = value
+    return parse_rules(raw, book)
 
 
 def _limit(name: str, raw: Any) -> Limit:

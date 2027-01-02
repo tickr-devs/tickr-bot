@@ -358,10 +358,29 @@ def test_many_unknown_parts_stay_linear():
 # ---------------------------------------------------------------- refusals the apps show
 
 API = Path(reasons.__file__).resolve().parent
-REFUSALS = {"LabReplayRefused", "TradeWhatIfRefused", "StartRefused"}
+REFUSALS = {"LabReplayRefused", "TradeWhatIfRefused", "StartRefused", "SimulationUnavailable"}
 # One example of every refusal the Lab's replay, another version on a trade and the Start button
 # can answer, as the bot writes it (each `raise` below must have one: see the next test).
 REFUSAL_SAMPLES = (
+    "cannot start (FileNotFoundError)",
+    "refused during the bot's trading day until 2026-11-17T01:00:00.000Z "
+    "([runs] simulation_outside_session_only)",
+    "rules_invalid: rise_percent must be between 5 and 200",
+    "rules_missing",
+    "settings_invalid: simulation.toml: FileNotFoundError",
+    "day_missing: 2024-01-02",
+    "day_missing: 2024-01-02..2024-02-29",
+    "day_unreadable: 2024-01-02: header",
+    "sealed_window: 2026-07-01",
+    "stock_missing: ABCD 2024-01-02",
+    "set_invalid: title: up to 40 characters",
+    "set_invalid: title: empty",
+    "set_invalid: about: a character that cannot be shown",
+    "set_missing",
+    "set_title_taken",
+    "set_changed",
+    "sets_full: 30 sets",
+    "sets_unreadable: format",
     "a replay is already running",
     "the API was started without its config file path",
     "no fetched backtest data: pool.csv is missing in [api] lab_replay_data_dir",

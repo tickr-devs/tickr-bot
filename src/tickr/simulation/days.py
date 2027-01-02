@@ -143,7 +143,7 @@ def refuse_sealed_day(day: date) -> None:
     try:
         refuse_sealed("simulation day", days=[day])
     except SealedWindowRefused as exc:
-        raise SimulationRefused(exc.cause, day.isoformat()) from exc
+        raise SimulationRefused("sealed_window", day.isoformat()) from exc
 
 
 def write_day(folder: Path, header: DayHeader, stocks: list[Stock]) -> Path:
@@ -187,18 +187,42 @@ def read_header(folder: Path, day: date) -> DayHeader:
     return _header(next(_lines(folder, day), ""), day)
 
 
-def read_day(folder: Path, day: date) -> tuple[DayHeader, list[Stock]]:
-    """The whole day, or a refusal: a file cut short is never read as a quieter day."""
+def each_stock(folder: Path, day: date) -> Iterator[Stock]:
+    """The stocks one at a time, so a reader need not hold the whole day. A file cut short is
+    refused at its end, never read as a quieter day."""
     refuse_sealed_day(day)
     lines = _lines(folder, day)
-    header = _header(next(lines, ""), day)
-    try:
-        stocks = [_unpacked(json.loads(line)) for line in lines]
-    except (ValueError, TypeError, KeyError) as exc:
-        raise SimulationRefused("day_unreadable", f"{day.isoformat()}: stock") from exc
-    if len(stocks) != header.stocks or len({s.symbol for s in stocks}) != len(stocks):
+    header, seen = _header(next(lines, ""), day), set()
+    for line in lines:
+        try:
+            stock = _unpacked(json.loads(line))
+        except (ValueError, TypeError, KeyError) as exc:
+            raise SimulationRefused("day_unreadable", f"{day.isoformat()}: stock") from exc
+        seen.add(stock.symbol)
+        yield stock
+    if len(seen) != header.stocks:
         raise SimulationRefused("day_unreadable", f"{day.isoformat()}: stock count")
+
+
+def read_day(folder: Path, day: date) -> tuple[DayHeader, list[Stock]]:
+    stocks = list(each_stock(folder, day))
+    header = read_header(folder, day)
+    if len(stocks) != header.stocks:
+        raise SimulationRefused("day_unreadable", f"{day.isoformat()}: a stock twice")
     return header, stocks
+
+
+def read_stock(folder: Path, day: date, symbol: str) -> Stock | None:
+    """One stock without unpacking the others; None when the day does not hold it."""
+    refuse_sealed_day(day)
+    start = json.dumps({"symbol": symbol}, separators=(",", ":"))[:-1] + ","
+    for line in _lines(folder, day):
+        if line.startswith(start):
+            try:
+                return _unpacked(json.loads(line))
+            except (ValueError, TypeError, KeyError) as exc:
+                raise SimulationRefused("day_unreadable", f"{day.isoformat()}: stock") from exc
+    return None
 
 
 def list_days(folder: Path) -> list[date]:

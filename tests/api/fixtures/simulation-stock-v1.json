@@ -1,0 +1,515 @@
+{
+  "day": "2024-01-04",
+  "symbol": "ABCD",
+  "key": "b4c711fb1885867ab12cfa344527dd5a",
+  "counted": true,
+  "previous_close": "10.0000",
+  "close": "12.3000",
+  "change_percent": "23.00",
+  "bars": [
+    {
+      "start": "2024-01-04T14:25:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": true,
+      "session": "pre"
+    },
+    {
+      "start": "2024-01-04T14:26:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": true,
+      "session": "pre"
+    },
+    {
+      "start": "2024-01-04T14:27:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": true,
+      "session": "pre"
+    },
+    {
+      "start": "2024-01-04T14:28:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": true,
+      "session": "pre"
+    },
+    {
+      "start": "2024-01-04T14:29:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": true,
+      "session": "pre"
+    },
+    {
+      "start": "2024-01-04T14:30:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:31:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:32:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:33:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:34:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:35:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:36:00.000Z",
+      "open": "10.0000",
+      "high": "10.0200",
+      "low": "9.9800",
+      "close": "10.0000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:37:00.000Z",
+      "open": "10.0000",
+      "high": "11.2200",
+      "low": "9.9800",
+      "close": "11.2000",
+      "volume": "600000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:38:00.000Z",
+      "open": "11.2000",
+      "high": "11.3200",
+      "low": "11.1800",
+      "close": "11.3000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:39:00.000Z",
+      "open": "11.3000",
+      "high": "11.4200",
+      "low": "11.2800",
+      "close": "11.4000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:40:00.000Z",
+      "open": "11.4000",
+      "high": "11.5200",
+      "low": "11.3800",
+      "close": "11.5000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:41:00.000Z",
+      "open": "11.5000",
+      "high": "11.6200",
+      "low": "11.4800",
+      "close": "11.6000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:42:00.000Z",
+      "open": "11.6000",
+      "high": "11.7200",
+      "low": "11.5800",
+      "close": "11.7000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:43:00.000Z",
+      "open": "11.7000",
+      "high": "11.8200",
+      "low": "11.6800",
+      "close": "11.8000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:44:00.000Z",
+      "open": "11.8000",
+      "high": "11.9200",
+      "low": "11.7800",
+      "close": "11.9000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:45:00.000Z",
+      "open": "11.9000",
+      "high": "12.0200",
+      "low": "11.8800",
+      "close": "12.0000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:46:00.000Z",
+      "open": "12.0000",
+      "high": "12.1200",
+      "low": "11.9800",
+      "close": "12.1000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:47:00.000Z",
+      "open": "12.1000",
+      "high": "12.2200",
+      "low": "12.0800",
+      "close": "12.2000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    },
+    {
+      "start": "2024-01-04T14:48:00.000Z",
+      "open": "12.2000",
+      "high": "12.3200",
+      "low": "12.1800",
+      "close": "12.3000",
+      "volume": "200000",
+      "extended": false,
+      "session": "regular"
+    }
+  ],
+  "vwap": [
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.1600",
+    "10.2292",
+    "10.2961",
+    "10.3611",
+    "10.4246",
+    "10.4867",
+    "10.5476",
+    "10.6076",
+    "10.6667",
+    "10.7250",
+    "10.7827",
+    "10.8397"
+  ],
+  "fast_average": [
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.2400",
+    "10.4520",
+    "10.6416",
+    "10.8133",
+    "10.9706",
+    "11.1165",
+    "11.2532",
+    "11.3826",
+    "11.5060",
+    "11.6248",
+    "11.7399",
+    "11.8519"
+  ],
+  "slow_average": [
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.0000",
+    "10.1143",
+    "10.2272",
+    "10.3389",
+    "10.4495",
+    "10.5591",
+    "10.6677",
+    "10.7756",
+    "10.8826",
+    "10.9891",
+    "11.0949",
+    "11.2001",
+    "11.3049"
+  ],
+  "trades": [
+    {
+      "day": "2024-01-04",
+      "symbol": "ABCD",
+      "signal_at": "2024-01-04T14:37:00.000Z",
+      "bought_at": "2024-01-04T14:38:00.000Z",
+      "buy_price": "11.2112",
+      "shares": 89,
+      "sold_at": "2024-01-04T14:48:00.000Z",
+      "sell_price": "12.2877",
+      "exit": "last_trade",
+      "net_usd": "95.81",
+      "slippage_usd": "2.09",
+      "change_percent": "23.00",
+      "highest_price": "12.3200",
+      "stops": [
+        {
+          "since": "2024-01-04T14:38:00.000Z",
+          "price": "10.8749"
+        }
+      ]
+    }
+  ],
+  "moments": [
+    {
+      "at": "2024-01-04T14:37:00.000Z",
+      "refusal": null,
+      "checks": [
+        {
+          "rule": "rise_percent",
+          "holds": true,
+          "value": "12.0000",
+          "limit": "10.0000"
+        },
+        {
+          "rule": "price_usd",
+          "holds": true,
+          "value": "11.2000",
+          "limit": "1.0000"
+        },
+        {
+          "rule": "traded_usd",
+          "holds": true,
+          "value": "30720000.0000",
+          "limit": "5000000.0000"
+        },
+        {
+          "rule": "volume_times",
+          "holds": true,
+          "value": "3.0000",
+          "limit": "2.0000"
+        }
+      ]
+    }
+  ],
+  "signals": [
+    {
+      "rule": "rise_percent",
+      "used": true,
+      "value": "10",
+      "spans": [
+        {
+          "since": "2024-01-04T14:37:00.000Z",
+          "until": "2024-01-04T14:49:00.000Z"
+        }
+      ]
+    },
+    {
+      "rule": "price_usd",
+      "used": true,
+      "value": "1",
+      "spans": [
+        {
+          "since": "2024-01-04T14:25:00.000Z",
+          "until": "2024-01-04T14:49:00.000Z"
+        }
+      ]
+    },
+    {
+      "rule": "traded_usd",
+      "used": true,
+      "value": "5000000",
+      "spans": [
+        {
+          "since": "2024-01-04T14:27:00.000Z",
+          "until": "2024-01-04T14:49:00.000Z"
+        }
+      ]
+    },
+    {
+      "rule": "new_high_minutes",
+      "used": false,
+      "value": "10",
+      "spans": [
+        {
+          "since": "2024-01-04T14:37:00.000Z",
+          "until": "2024-01-04T14:49:00.000Z"
+        }
+      ]
+    },
+    {
+      "rule": "above_opening_range",
+      "used": false,
+      "value": null,
+      "spans": [
+        {
+          "since": "2024-01-04T14:45:00.000Z",
+          "until": "2024-01-04T14:49:00.000Z"
+        }
+      ]
+    },
+    {
+      "rule": "above_vwap",
+      "used": false,
+      "value": null,
+      "spans": [
+        {
+          "since": "2024-01-04T14:37:00.000Z",
+          "until": "2024-01-04T14:49:00.000Z"
+        }
+      ]
+    },
+    {
+      "rule": "trend_up",
+      "used": false,
+      "value": null,
+      "spans": [
+        {
+          "since": "2024-01-04T14:37:00.000Z",
+          "until": "2024-01-04T14:49:00.000Z"
+        }
+      ]
+    },
+    {
+      "rule": "volume_times",
+      "used": true,
+      "value": "2",
+      "spans": [
+        {
+          "since": "2024-01-04T14:37:00.000Z",
+          "until": "2024-01-04T14:38:00.000Z"
+        }
+      ]
+    },
+    {
+      "rule": "max_above_vwap_percent",
+      "used": false,
+      "value": "5",
+      "spans": [
+        {
+          "since": "2024-01-04T14:25:00.000Z",
+          "until": "2024-01-04T14:37:00.000Z"
+        }
+      ]
+    },
+    {
+      "rule": "max_rsi",
+      "used": false,
+      "value": "75",
+      "spans": [
+        {
+          "since": "2024-01-04T14:25:00.000Z",
+          "until": "2024-01-04T14:37:00.000Z"
+        }
+      ]
+    },
+    {
+      "rule": "macd_up",
+      "used": false,
+      "value": null,
+      "spans": []
+    },
+    {
+      "rule": "min_adx",
+      "used": false,
+      "value": "25",
+      "spans": []
+    },
+    {
+      "rule": "above_band",
+      "used": false,
+      "value": null,
+      "spans": []
+    }
+  ],
+  "api_version": 1
+}

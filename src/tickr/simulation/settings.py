@@ -6,13 +6,15 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass, fields
 from datetime import date, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from tickr.simulation.errors import SimulationRefused
 
 MINUTES_PER_HOUR = 60
 HOURS_PER_DAY = 24
+MAX_NICENESS = 19  # POSIX nice range for an unprivileged increment
+MIN_LINE_POINTS = 2  # a line has two ends
 # The times of [days], in the order they come in a day.
 TIMES = ("first_minute", "regular_open", "early_close", "regular_close", "end_minute")
 
@@ -39,6 +41,13 @@ class DaySettings:
 class RunSettings:
     """Each field is the key of the same name in [runs]; its comment there says what it is."""
 
+    folder: str
+    run_niceness: int
+    simulation_outside_session_only: bool
+    line_points: int
+    trades_per_answer: int
+    simulation_request_bytes: int
+    curve_trades: int
     results_mb: int
     saved_sets: int
     title_characters: int
@@ -107,8 +116,14 @@ def _days(table: dict[str, Any]) -> DaySettings:
 
 
 def _runs(table: dict[str, Any]) -> RunSettings:
-    if not all(type(v) is int and v > 0 for v in table.values()):
-        raise SimulationRefused("settings_invalid", "[runs] must hold whole numbers above zero")
+    for f in fields(RunSettings):
+        value = table[f.name]
+        if type(value).__name__ != f.type or (f.type == "int" and value <= 0):
+            raise SimulationRefused("settings_invalid", f"[runs] {f.name}")
+    folder = PurePosixPath(table["folder"])
+    if folder.is_absolute() or ".." in folder.parts or not folder.parts \
+            or table["run_niceness"] > MAX_NICENESS or table["line_points"] < MIN_LINE_POINTS:
+        raise SimulationRefused("settings_invalid", "[runs] folder, run_niceness or line_points")
     return RunSettings(**table)
 
 

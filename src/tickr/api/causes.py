@@ -33,6 +33,8 @@ REFUSALS = frozenset({
     "tickr.api.observer_results.NoInputs",
     "tickr.api.lab_replay.LabReplayRefused",
     "tickr.api.trade_whatif.TradeWhatIfRefused",
+    "tickr.api.simulation.SimulationUnavailable",
+    "tickr.simulation.errors.SimulationRefused",
     "tickr.api.server.BadQuery",
     "tickr.api.settingsview.SettingsUnavailable",
     "tickr.api.settingsview.BadDraft",

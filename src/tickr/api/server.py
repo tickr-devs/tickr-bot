@@ -136,6 +136,11 @@ from tickr.api.settingsview import (
     schema_document,
     values_document,
 )
+from tickr.api.simulation import (
+    Simulation,
+    SimulationSettings,
+    SimulationUnavailable,
+)
 from tickr.api.system import SystemSettings, system_document
 from tickr.api.warm import PastDayWarmer
 from tickr.broker.keystate import KeyStateRefused
@@ -161,6 +166,7 @@ from tickr.runtime.push_tokens import (
     parse_kind,
     parse_registration,
 )
+from tickr.simulation.errors import SimulationRefused
 from tickr.strategy.base import MODEL_STRATEGY, Role
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -372,6 +378,7 @@ class ApiSettings:
     system: SystemSettings  # GET /system: links, preflight record, training, model
     readiness: ReadinessSettings  # GET /readiness: the readiness view
     alerts: AlertsSettings  # GET /alerts and PUT /alerts/routing: the notification settings
+    history_simulation: SimulationSettings | str  # the /simulation routes, or why they refuse
     lab: LabReplaySettings  # GET and POST /lab/replay: the Lab's simulated replay
     start: StartSettings  # POST /commands/start-bot: the start of the bot job
     trade_whatif: trade_whatif.TradeWhatIfSettings  # GET /trades/whatif
@@ -631,6 +638,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         system=SystemSettings.from_config(cfg),
         readiness=ReadinessSettings.from_config(cfg),
         alerts=AlertsSettings.from_config(cfg),
+        history_simulation=_history_simulation(cfg, config_path),
         lab=LabReplaySettings.from_config(cfg, config_path),
         start=StartSettings.from_config(cfg),
         trade_whatif=trade_whatif.TradeWhatIfSettings.from_config(cfg),
@@ -797,6 +805,11 @@ class ApiServer(ThreadingHTTPServer):
         self._table_full_logged = {kind: False for kind in self.auth_limits}
         # Shared too, so one replay at a time whichever listener started it.
         self.lab = lab or LabReplay(settings.lab, clock)
+        self.history_simulation: Simulation | None = None
+        if shared is not None:
+            self.history_simulation = shared.history_simulation
+        elif not isinstance(settings.history_simulation, str):
+            self.history_simulation = Simulation(settings.history_simulation, clock)
         self.page = (STATIC_DIR / "status.html").read_bytes()
         # True in the serving API (make_server(warm=True)): past days are built by a child
         # process only; the phone's listener follows the local one.
@@ -1492,6 +1505,13 @@ GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/d
               "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
               LIVE_ACTIVITY, LAB_REPLAY, DEVICES_ROUTE, ONBOARDING_ROUTE, RECOVERY_ROUTE,
               "/settings/schema", "/settings/values", "/settings/history", "/alerts")
+# The history simulation (api/simulation.py): GET reads, POST starts a run or saves a set, DELETE
+# removes a saved set. Outside the command inbox: nothing here reaches the bot.
+SIMULATION = "/simulation"
+SIMULATION_RUN = "/simulation/run"
+SIMULATION_SETS = "/simulation/sets"
+SIMULATION_READS = (SIMULATION, SIMULATION_RUN, "/simulation/trades", "/simulation/day",
+                    "/simulation/stock")
 MAX_NICENESS = 19  # POSIX nice: 19 is the lowest priority (protocol constant)
 MAX_PORT = 65535  # TCP ports are 16-bit (protocol constant)
 HTML_TYPE = "text/html; charset=utf-8"
@@ -1508,6 +1528,7 @@ START_BOT = "/commands/start-bot"  # POST only; runs the start command, outside 
 TRADE_WHATIF = "/trades/whatif"  # GET: another version on one trade's day, simulated
 # A strategy folder name: one path segment, never "." or "..".
 FOLDER_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+COUNT_PATTERN = re.compile(r"[1-9][0-9]{0,5}")  # a count in a query
 ADVISOR_DECISION = "/advisor/decision"  # POST only: the owner's note on a run, never a command
 SETTINGS_VALIDATE = "/settings/validate"  # POST only: checks a draft, writes nothing
 SETTINGS_APPLY = "/settings/apply"  # POST only: applies a draft (api/settingsapply.py)
@@ -1517,12 +1538,15 @@ ALERT_ROUTING = "/alerts/routing"  # PUT only: one cell of the owner's alert rou
 DAY_PREFIX = "/days/"
 # The GET routes the apps' live socket serves and may watch (api/live.py): every JSON read but the
 # page and the minimum app build, which an app reads before it has a token.
-LIVE_READS = frozenset(GET_ROUTES) - {"/", APP_SUPPORT}
+LIVE_READS = frozenset(GET_ROUTES + SIMULATION_READS) - {"/", APP_SUPPORT}
 # The writes the live socket serves: every command and change the apps send. Sign-in, refresh,
 # sign-out, pairing and push tokens stay HTTP (they make or give up the credential, or run while
 # the app is in the background).
 LIVE_WRITES = frozenset({("POST", path) for path in COMMAND_ROUTES}
-                        | {("POST", START_BOT), ("POST", LAB_REPLAY), ("POST", ADVISOR_DECISION),
+                        | {("POST", START_BOT), ("POST", LAB_REPLAY),
+                           ("POST", SIMULATION_RUN), ("POST", SIMULATION_SETS),
+                           ("DELETE", SIMULATION_SETS), ("DELETE", SIMULATION_RUN),
+                           ("POST", ADVISOR_DECISION),
                            ("POST", SETTINGS_VALIDATE), ("POST", SETTINGS_APPLY),
                            ("POST", SETTINGS_ROLLBACK), ("POST", CHALLENGE_ROUTE),
                            *(("POST", path) for path in livetrading.ROUTES),
@@ -1579,6 +1603,20 @@ def _day(text: str) -> date:
         return contract.parse_date(text)
     except ContractError as exc:
         raise BadQuery(safe_cause(exc)) from exc
+
+
+def _time(text: str) -> datetime:
+    try:
+        return contract.parse_time(text)
+    except ContractError as exc:
+        raise BadQuery(safe_cause(exc)) from exc
+
+
+def _days_between(first: str, last: str) -> tuple[date, date]:
+    days = _day(first), _day(last)
+    if days[0] > days[1]:
+        raise BadQuery(f"from {first} is after to {last}")
+    return days
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2126,6 +2164,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.server.lab.state())
             elif path == TRADE_WHATIF:
                 self._trade_whatif()
+            elif path in SIMULATION_READS:
+                self._simulation(path)
             elif path == "/explain":
                 self._explain()
             elif path in ("/observers", "/decisions", "/skipped", "/flow", "/watching",
@@ -2161,6 +2201,9 @@ class Handler(BaseHTTPRequestHandler):
             path = self._path()
             if path == LAB_REPLAY:
                 self._start_lab_replay()
+                return
+            if path in (SIMULATION_RUN, SIMULATION_SETS):
+                self._simulation_change(path)
                 return
             if path == START_BOT:
                 self._start_bot()
@@ -2228,7 +2271,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._error("not_found", f"no resource {path!r}")
                 return
             if path not in COMMAND_ROUTES:
-                if path in GET_ROUTES or path.startswith(DAY_PREFIX):
+                if path in GET_ROUTES + SIMULATION_READS or path.startswith(DAY_PREFIX):
                     self._error("method_not_allowed", "use GET", {"Allow": "GET"})
                 else:
                     self._error("not_found", f"no resource {path!r}")
@@ -2408,6 +2451,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == DEVICES_ROUTE:
                 self._sign_out_devices()
+                return
+            if path in (SIMULATION_SETS, SIMULATION_RUN):
+                self._simulation_answer(200, self._delete_simulation_set
+                                        if path == SIMULATION_SETS else self._cancel_simulation)
                 return
             if path != SESSION_ROUTE or not self.server.remote:
                 self._error("method_not_allowed", "only GET and POST are supported",
@@ -3731,6 +3778,97 @@ class Handler(BaseHTTPRequestHandler):
         except LabReplayRefused as exc:
             self._error("conflict", safe_cause(exc))
 
+    def _simulation_answer(self, code: int, answer: Callable[[Simulation], Any]) -> None:
+        simulation = self.server.history_simulation
+        if simulation is None:
+            self._error("conflict", str(self.server.settings.history_simulation))
+            return
+        try:
+            self._json(code, answer(simulation))
+        except BadQuery as exc:
+            self._error("bad_request", safe_cause(exc))
+        except SimulationUnavailable as exc:
+            self._error("conflict", safe_cause(exc))
+        except SimulationRefused as exc:
+            self._error("bad_request" if exc.cause in ("rules_invalid", "set_invalid") else
+                        "not_found" if exc.cause.endswith("_missing") else "conflict",
+                        safe_cause(exc))
+
+    def _simulation(self, path: str) -> None:
+        """The GET /simulation routes: what can be simulated, a run, its trades, one past day and
+        one stock of it."""
+        raw = urlsplit(self.path).query
+
+        def read(simulation: Simulation) -> Any:
+            if path == SIMULATION:
+                _query(raw, frozenset())
+                return simulation.state()
+            if path == "/simulation/day":
+                q = _query(raw, frozenset({"day", "key"}), frozenset({"key"}))
+                return simulation.day(_day(q["day"]), q.get("key"))
+            if path == "/simulation/stock":
+                q = _query(raw, frozenset({"day", "symbol", "key"}), frozenset({"key"}))
+                if not TICKER_PATTERN.match(q["symbol"]):
+                    raise BadQuery(f"symbol {q['symbol']!r} is not a ticker")
+                return simulation.stock(_day(q["day"]), q["symbol"], q.get("key"))
+            if path == SIMULATION_RUN:
+                q = _query(raw, frozenset({"key", "from", "to"}))
+                return simulation.run(q["key"], *_days_between(q["from"], q["to"]))
+            q = _query(raw, frozenset({"key", "from", "to", "order", "limit"}),
+                       frozenset({"order", "limit"}))
+            order, limit = q.get("order", contract.SimulationOrder.TIME), q.get("limit")
+            if order not in set(contract.SimulationOrder):
+                raise BadQuery(f"order {order!r} is not one of "
+                               f"{', '.join(contract.SimulationOrder)}")
+            if limit is not None and not COUNT_PATTERN.fullmatch(limit):
+                raise BadQuery(f"limit {limit!r} is not a whole number above 0")
+            return simulation.trades(q["key"], *_days_between(q["from"], q["to"]),
+                                     contract.SimulationOrder(order), limit and int(limit))
+
+        self._simulation_answer(200, read)
+
+    def _simulation_change(self, path: str) -> None:
+        """POST /simulation/run {"rules", "from", "to"}: calculate what is missing, 202
+        simulation-run-v1. POST /simulation/sets {"title", "about", "from_ai", "rules"}: save a
+        set, or with "id" and "saved_at" replace the one last saved then, 200 simulation-v1."""
+        settings = self.server.settings.history_simulation
+        body = self._read_json_body(
+            max_bytes=None if isinstance(settings, str) else settings.runs.simulation_request_bytes)
+        if body is None:
+            return
+        rules = body.get("rules")
+        named = isinstance(rules, list) and all(
+            isinstance(r, dict) and set(r) == {"group", "rule", "value"}
+            and all(isinstance(v, str) for v in r.values()) for r in rules)
+        if path == SIMULATION_RUN:
+            fits = set(body) == {"rules", "from", "to"} \
+                and isinstance(body["from"], str) and isinstance(body["to"], str)
+        else:
+            fits = set(body) - {"title", "about", "from_ai", "rules"} in (
+                set(), {"id", "saved_at"}) and {"title", "about", "from_ai", "rules"} <= set(body) \
+                and all(isinstance(body[k], str) for k in set(body) - {"from_ai", "rules"}) \
+                and isinstance(body["from_ai"], bool)
+        if not named or not fits:
+            self._error("bad_request", "the body has a missing, unknown or wrong field")
+            return
+        words = [(r["group"], r["rule"], r["value"]) for r in rules]
+        if path == SIMULATION_RUN:
+            self._simulation_answer(202, lambda simulation: simulation.start(
+                words, *_days_between(body["from"], body["to"])))
+        else:
+            self._simulation_answer(200, lambda simulation: simulation.save(
+                body["title"], body["about"], body["from_ai"], body.get("id"),
+                _time(body["saved_at"]) if "saved_at" in body else None, words))
+
+    def _cancel_simulation(self, simulation: Simulation) -> Any:
+        """DELETE /simulation/run?key=&from=&to=: 200 simulation-run-v1, no longer running."""
+        q = _query(urlsplit(self.path).query, frozenset({"key", "from", "to"}))
+        return simulation.cancel(q["key"], *_days_between(q["from"], q["to"]))
+
+    def _delete_simulation_set(self, simulation: Simulation) -> Any:
+        """DELETE /simulation/sets?id=: 200 simulation-v1 without it."""
+        return simulation.delete(_query(urlsplit(self.path).query, frozenset({"id"}))["id"])
+
     def _history(self, path: str) -> None:
         """GET /days, /days/<YYYY-MM-DD>, /bars?symbol=&date=, /performance?from=&to=:
         read-only history."""
@@ -4423,6 +4561,13 @@ def _key_relay(cfg: Config) -> keyrelay.RelaySettings | None:
     return keyrelay.RelaySettings(
         folder, entered, authsocket.Source(folder, keys.worker_uid, keys.relay_timeout_seconds,
                                            keys.max_request_bytes), keys.max_request_bytes)
+
+
+def _history_simulation(cfg: Config, config_path: Path | None) -> SimulationSettings | str:
+    try:
+        return SimulationSettings.from_config(cfg, config_path)
+    except SimulationUnavailable as exc:
+        return safe_cause(exc)
 
 
 def _live_trading(cfg: Config, config_path: Path | None) -> Callable[[], LiveTrading] | None:

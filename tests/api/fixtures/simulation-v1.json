@@ -1,0 +1,811 @@
+{
+  "days": [
+    {
+      "day": "2024-01-04",
+      "rose": 4210,
+      "fell": 3980,
+      "stocks": 3
+    },
+    {
+      "day": "2024-01-05",
+      "rose": 4210,
+      "fell": 3980,
+      "stocks": 3
+    }
+  ],
+  "limits": [
+    {
+      "group": "entry",
+      "rule": "rise_percent",
+      "unit": "percent",
+      "optional": false,
+      "low": "5",
+      "high": "200",
+      "step": "5",
+      "start": "10"
+    },
+    {
+      "group": "entry",
+      "rule": "price_usd",
+      "unit": "usd",
+      "optional": false,
+      "low": "1",
+      "high": "50",
+      "step": "1",
+      "start": "1"
+    },
+    {
+      "group": "entry",
+      "rule": "traded_usd",
+      "unit": "usd",
+      "optional": false,
+      "low": "1000000",
+      "high": "100000000",
+      "step": "1000000",
+      "start": "5000000"
+    },
+    {
+      "group": "entry",
+      "rule": "new_high_minutes",
+      "unit": "minutes",
+      "optional": true,
+      "low": "3",
+      "high": "120",
+      "step": "1",
+      "start": "10"
+    },
+    {
+      "group": "entry",
+      "rule": "above_opening_range",
+      "unit": "flag",
+      "optional": true,
+      "low": null,
+      "high": null,
+      "step": null,
+      "start": null
+    },
+    {
+      "group": "entry",
+      "rule": "above_vwap",
+      "unit": "flag",
+      "optional": true,
+      "low": null,
+      "high": null,
+      "step": null,
+      "start": null
+    },
+    {
+      "group": "entry",
+      "rule": "trend_up",
+      "unit": "flag",
+      "optional": true,
+      "low": null,
+      "high": null,
+      "step": null,
+      "start": null
+    },
+    {
+      "group": "entry",
+      "rule": "volume_times",
+      "unit": "times",
+      "optional": true,
+      "low": "1.5",
+      "high": "20",
+      "step": "0.5",
+      "start": "2"
+    },
+    {
+      "group": "entry",
+      "rule": "max_above_vwap_percent",
+      "unit": "percent",
+      "optional": true,
+      "low": "0.5",
+      "high": "50",
+      "step": "0.5",
+      "start": "5"
+    },
+    {
+      "group": "entry",
+      "rule": "max_rsi",
+      "unit": "count",
+      "optional": true,
+      "low": "40",
+      "high": "95",
+      "step": "5",
+      "start": "75"
+    },
+    {
+      "group": "entry",
+      "rule": "macd_up",
+      "unit": "flag",
+      "optional": true,
+      "low": null,
+      "high": null,
+      "step": null,
+      "start": null
+    },
+    {
+      "group": "entry",
+      "rule": "min_adx",
+      "unit": "count",
+      "optional": true,
+      "low": "10",
+      "high": "60",
+      "step": "5",
+      "start": "25"
+    },
+    {
+      "group": "entry",
+      "rule": "above_band",
+      "unit": "flag",
+      "optional": true,
+      "low": null,
+      "high": null,
+      "step": null,
+      "start": null
+    },
+    {
+      "group": "entry",
+      "rule": "from_time",
+      "unit": "time",
+      "optional": false,
+      "low": "04:00",
+      "high": "19:45",
+      "step": "5",
+      "start": "09:35"
+    },
+    {
+      "group": "entry",
+      "rule": "to_time",
+      "unit": "time",
+      "optional": false,
+      "low": "04:00",
+      "high": "19:45",
+      "step": "5",
+      "start": "15:30"
+    },
+    {
+      "group": "entry",
+      "rule": "buys_per_stock",
+      "unit": "count",
+      "optional": false,
+      "low": "1",
+      "high": "10",
+      "step": "1",
+      "start": "1"
+    },
+    {
+      "group": "exit",
+      "rule": "stop_percent",
+      "unit": "percent",
+      "optional": true,
+      "low": "0.5",
+      "high": "30",
+      "step": "0.5",
+      "start": "5"
+    },
+    {
+      "group": "exit",
+      "rule": "trail_percent",
+      "unit": "percent",
+      "optional": true,
+      "low": "0.5",
+      "high": "40",
+      "step": "0.5",
+      "start": "6"
+    },
+    {
+      "group": "exit",
+      "rule": "target_percent",
+      "unit": "percent",
+      "optional": true,
+      "low": "1",
+      "high": "200",
+      "step": "1",
+      "start": "10"
+    },
+    {
+      "group": "exit",
+      "rule": "below_vwap_minutes",
+      "unit": "minutes",
+      "optional": true,
+      "low": "1",
+      "high": "15",
+      "step": "1",
+      "start": "2"
+    },
+    {
+      "group": "exit",
+      "rule": "trend_down",
+      "unit": "flag",
+      "optional": true,
+      "low": null,
+      "high": null,
+      "step": null,
+      "start": null
+    },
+    {
+      "group": "exit",
+      "rule": "after_minutes",
+      "unit": "minutes",
+      "optional": true,
+      "low": "5",
+      "high": "390",
+      "step": "5",
+      "start": "60"
+    },
+    {
+      "group": "exit",
+      "rule": "flat_time",
+      "unit": "time",
+      "optional": false,
+      "low": "10:00",
+      "high": "19:55",
+      "step": "5",
+      "start": "15:55"
+    },
+    {
+      "group": "money",
+      "rule": "cash_usd",
+      "unit": "usd",
+      "optional": false,
+      "low": "1000",
+      "high": "1000000",
+      "step": "1000",
+      "start": "20000"
+    },
+    {
+      "group": "money",
+      "rule": "position_usd",
+      "unit": "usd",
+      "optional": false,
+      "low": "50",
+      "high": "100000",
+      "step": "50",
+      "start": "1000"
+    },
+    {
+      "group": "money",
+      "rule": "positions",
+      "unit": "count",
+      "optional": false,
+      "low": "1",
+      "high": "100",
+      "step": "1",
+      "start": "20"
+    },
+    {
+      "group": "money",
+      "rule": "day_loss_usd",
+      "unit": "usd",
+      "optional": true,
+      "low": "50",
+      "high": "100000",
+      "step": "50",
+      "start": "5000"
+    },
+    {
+      "group": "money",
+      "rule": "slippage_percent",
+      "unit": "percent",
+      "optional": false,
+      "low": "0",
+      "high": "3",
+      "step": "0.05",
+      "start": "0.1"
+    },
+    {
+      "group": "money",
+      "rule": "volume_share_percent",
+      "unit": "percent",
+      "optional": false,
+      "low": "1",
+      "high": "100",
+      "step": "1",
+      "start": "10"
+    }
+  ],
+  "sets": [
+    {
+      "id": "bot",
+      "title": "Bot now",
+      "about": "Close to price-action-v3, simplified",
+      "built_in": true,
+      "from_ai": false,
+      "saved_at": null,
+      "rules": [
+        {
+          "group": "entry",
+          "rule": "rise_percent",
+          "value": "10"
+        },
+        {
+          "group": "entry",
+          "rule": "price_usd",
+          "value": "1"
+        },
+        {
+          "group": "entry",
+          "rule": "traded_usd",
+          "value": "5000000"
+        },
+        {
+          "group": "entry",
+          "rule": "new_high_minutes",
+          "value": "5"
+        },
+        {
+          "group": "entry",
+          "rule": "volume_times",
+          "value": "2"
+        },
+        {
+          "group": "entry",
+          "rule": "from_time",
+          "value": "04:00"
+        },
+        {
+          "group": "entry",
+          "rule": "to_time",
+          "value": "19:43"
+        },
+        {
+          "group": "entry",
+          "rule": "buys_per_stock",
+          "value": "3"
+        },
+        {
+          "group": "exit",
+          "rule": "stop_percent",
+          "value": "5"
+        },
+        {
+          "group": "exit",
+          "rule": "trail_percent",
+          "value": "5"
+        },
+        {
+          "group": "exit",
+          "rule": "flat_time",
+          "value": "19:49"
+        },
+        {
+          "group": "money",
+          "rule": "cash_usd",
+          "value": "20000"
+        },
+        {
+          "group": "money",
+          "rule": "position_usd",
+          "value": "1000"
+        },
+        {
+          "group": "money",
+          "rule": "positions",
+          "value": "20"
+        },
+        {
+          "group": "money",
+          "rule": "day_loss_usd",
+          "value": "5000"
+        },
+        {
+          "group": "money",
+          "rule": "slippage_percent",
+          "value": "0.1"
+        },
+        {
+          "group": "money",
+          "rule": "volume_share_percent",
+          "value": "10"
+        }
+      ]
+    },
+    {
+      "id": "opening_range",
+      "title": "Opening range",
+      "about": "Buys above the high of the first 15 minutes",
+      "built_in": true,
+      "from_ai": false,
+      "saved_at": null,
+      "rules": [
+        {
+          "group": "entry",
+          "rule": "rise_percent",
+          "value": "10"
+        },
+        {
+          "group": "entry",
+          "rule": "price_usd",
+          "value": "1"
+        },
+        {
+          "group": "entry",
+          "rule": "traded_usd",
+          "value": "1000000"
+        },
+        {
+          "group": "entry",
+          "rule": "above_opening_range",
+          "value": "true"
+        },
+        {
+          "group": "entry",
+          "rule": "above_vwap",
+          "value": "true"
+        },
+        {
+          "group": "entry",
+          "rule": "from_time",
+          "value": "09:46"
+        },
+        {
+          "group": "entry",
+          "rule": "to_time",
+          "value": "12:00"
+        },
+        {
+          "group": "entry",
+          "rule": "buys_per_stock",
+          "value": "1"
+        },
+        {
+          "group": "exit",
+          "rule": "stop_percent",
+          "value": "5"
+        },
+        {
+          "group": "exit",
+          "rule": "trail_percent",
+          "value": "8"
+        },
+        {
+          "group": "exit",
+          "rule": "below_vwap_minutes",
+          "value": "2"
+        },
+        {
+          "group": "exit",
+          "rule": "flat_time",
+          "value": "15:55"
+        },
+        {
+          "group": "money",
+          "rule": "cash_usd",
+          "value": "20000"
+        },
+        {
+          "group": "money",
+          "rule": "position_usd",
+          "value": "1000"
+        },
+        {
+          "group": "money",
+          "rule": "positions",
+          "value": "20"
+        },
+        {
+          "group": "money",
+          "rule": "day_loss_usd",
+          "value": "5000"
+        },
+        {
+          "group": "money",
+          "rule": "slippage_percent",
+          "value": "0.1"
+        },
+        {
+          "group": "money",
+          "rule": "volume_share_percent",
+          "value": "10"
+        }
+      ]
+    },
+    {
+      "id": "calm_trend",
+      "title": "Calm trend",
+      "about": "Buys a steady rise, close to VWAP",
+      "built_in": true,
+      "from_ai": false,
+      "saved_at": null,
+      "rules": [
+        {
+          "group": "entry",
+          "rule": "rise_percent",
+          "value": "10"
+        },
+        {
+          "group": "entry",
+          "rule": "price_usd",
+          "value": "1"
+        },
+        {
+          "group": "entry",
+          "rule": "traded_usd",
+          "value": "2000000"
+        },
+        {
+          "group": "entry",
+          "rule": "new_high_minutes",
+          "value": "10"
+        },
+        {
+          "group": "entry",
+          "rule": "above_vwap",
+          "value": "true"
+        },
+        {
+          "group": "entry",
+          "rule": "trend_up",
+          "value": "true"
+        },
+        {
+          "group": "entry",
+          "rule": "max_above_vwap_percent",
+          "value": "3"
+        },
+        {
+          "group": "entry",
+          "rule": "from_time",
+          "value": "10:00"
+        },
+        {
+          "group": "entry",
+          "rule": "to_time",
+          "value": "15:00"
+        },
+        {
+          "group": "entry",
+          "rule": "buys_per_stock",
+          "value": "1"
+        },
+        {
+          "group": "exit",
+          "rule": "stop_percent",
+          "value": "4"
+        },
+        {
+          "group": "exit",
+          "rule": "target_percent",
+          "value": "10"
+        },
+        {
+          "group": "exit",
+          "rule": "flat_time",
+          "value": "15:55"
+        },
+        {
+          "group": "money",
+          "rule": "cash_usd",
+          "value": "20000"
+        },
+        {
+          "group": "money",
+          "rule": "position_usd",
+          "value": "1000"
+        },
+        {
+          "group": "money",
+          "rule": "positions",
+          "value": "20"
+        },
+        {
+          "group": "money",
+          "rule": "day_loss_usd",
+          "value": "5000"
+        },
+        {
+          "group": "money",
+          "rule": "slippage_percent",
+          "value": "0.1"
+        },
+        {
+          "group": "money",
+          "rule": "volume_share_percent",
+          "value": "10"
+        }
+      ]
+    },
+    {
+      "id": "volume_burst",
+      "title": "Volume burst",
+      "about": "Buys a new high on triple volume",
+      "built_in": true,
+      "from_ai": false,
+      "saved_at": null,
+      "rules": [
+        {
+          "group": "entry",
+          "rule": "rise_percent",
+          "value": "10"
+        },
+        {
+          "group": "entry",
+          "rule": "price_usd",
+          "value": "1"
+        },
+        {
+          "group": "entry",
+          "rule": "traded_usd",
+          "value": "1000000"
+        },
+        {
+          "group": "entry",
+          "rule": "new_high_minutes",
+          "value": "20"
+        },
+        {
+          "group": "entry",
+          "rule": "above_vwap",
+          "value": "true"
+        },
+        {
+          "group": "entry",
+          "rule": "volume_times",
+          "value": "3"
+        },
+        {
+          "group": "entry",
+          "rule": "from_time",
+          "value": "09:35"
+        },
+        {
+          "group": "entry",
+          "rule": "to_time",
+          "value": "15:30"
+        },
+        {
+          "group": "entry",
+          "rule": "buys_per_stock",
+          "value": "2"
+        },
+        {
+          "group": "exit",
+          "rule": "stop_percent",
+          "value": "4"
+        },
+        {
+          "group": "exit",
+          "rule": "trail_percent",
+          "value": "6"
+        },
+        {
+          "group": "exit",
+          "rule": "after_minutes",
+          "value": "60"
+        },
+        {
+          "group": "exit",
+          "rule": "flat_time",
+          "value": "15:55"
+        },
+        {
+          "group": "money",
+          "rule": "cash_usd",
+          "value": "20000"
+        },
+        {
+          "group": "money",
+          "rule": "position_usd",
+          "value": "1000"
+        },
+        {
+          "group": "money",
+          "rule": "positions",
+          "value": "20"
+        },
+        {
+          "group": "money",
+          "rule": "day_loss_usd",
+          "value": "5000"
+        },
+        {
+          "group": "money",
+          "rule": "slippage_percent",
+          "value": "0.1"
+        },
+        {
+          "group": "money",
+          "rule": "volume_share_percent",
+          "value": "10"
+        }
+      ]
+    },
+    {
+      "id": "3f0c9a1e5b7d4c2a8e6f1b0d9c7a5e3f",
+      "title": "My rules",
+      "about": "Volume with a close stop",
+      "built_in": false,
+      "from_ai": false,
+      "saved_at": "2026-11-21T15:00:00.123Z",
+      "rules": [
+        {
+          "group": "entry",
+          "rule": "rise_percent",
+          "value": "10"
+        },
+        {
+          "group": "entry",
+          "rule": "price_usd",
+          "value": "1"
+        },
+        {
+          "group": "entry",
+          "rule": "traded_usd",
+          "value": "5000000"
+        },
+        {
+          "group": "entry",
+          "rule": "volume_times",
+          "value": "2"
+        },
+        {
+          "group": "entry",
+          "rule": "from_time",
+          "value": "09:35"
+        },
+        {
+          "group": "entry",
+          "rule": "to_time",
+          "value": "15:30"
+        },
+        {
+          "group": "entry",
+          "rule": "buys_per_stock",
+          "value": "1"
+        },
+        {
+          "group": "exit",
+          "rule": "stop_percent",
+          "value": "3"
+        },
+        {
+          "group": "exit",
+          "rule": "flat_time",
+          "value": "15:55"
+        },
+        {
+          "group": "money",
+          "rule": "cash_usd",
+          "value": "20000"
+        },
+        {
+          "group": "money",
+          "rule": "position_usd",
+          "value": "1000"
+        },
+        {
+          "group": "money",
+          "rule": "positions",
+          "value": "20"
+        },
+        {
+          "group": "money",
+          "rule": "day_loss_usd",
+          "value": "5000"
+        },
+        {
+          "group": "money",
+          "rule": "slippage_percent",
+          "value": "0.1"
+        },
+        {
+          "group": "money",
+          "rule": "volume_share_percent",
+          "value": "10"
+        }
+      ]
+    },
+    {
+      "id": "8a6f1b0d9c7a5e3f3f0c9a1e5b7d4c2a",
+      "title": "Older rules",
+      "about": "Volume with a close stop",
+      "built_in": false,
+      "from_ai": true,
+      "saved_at": "2026-11-21T15:00:00.123Z",
+      "rules": null
+    }
+  ],
+  "available_at": null,
+  "api_version": 1
+}
