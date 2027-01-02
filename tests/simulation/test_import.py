@@ -238,3 +238,20 @@ def _table() -> dict:
 def test_wrong_settings_are_refused(change):
     with pytest.raises(SimulationRefused, match="settings_invalid"):
         settings_from_mapping({**_file(), "days": {**_table(), **change}})
+
+
+@pytest.mark.parametrize("change", [
+    {"results_mb": 0}, {"results_mb": -1}, {"results_mb": 1.5}, {"results_mb": True},
+    {"results_mb": "1"}, {"surprise": 1}])
+def test_wrong_settings_of_runs_are_refused(change):
+    with pytest.raises(SimulationRefused, match="settings_invalid"):
+        settings_from_mapping({**_file(), "runs": {**_file()["runs"], **change}})
+
+
+def test_a_missing_key_and_a_missing_or_extra_table_are_refused():
+    file = _file()
+    short = {k: v for k, v in file["runs"].items() if k != "results_mb"}
+    for data in ({**file, "runs": short}, {**file, "more": {}},
+                 {k: v for k, v in file.items() if k != "runs"}):
+        with pytest.raises(SimulationRefused, match="settings_invalid"):
+            settings_from_mapping(data)

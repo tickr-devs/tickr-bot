@@ -139,7 +139,7 @@ def day_path(folder: Path, day: date) -> Path:
     return folder / f"{day.isoformat()}{SUFFIX}"
 
 
-def _refuse_sealed(day: date) -> None:
+def refuse_sealed_day(day: date) -> None:
     try:
         refuse_sealed("simulation day", days=[day])
     except SealedWindowRefused as exc:
@@ -149,7 +149,7 @@ def _refuse_sealed(day: date) -> None:
 def write_day(folder: Path, header: DayHeader, stocks: list[Stock]) -> Path:
     """Writes the file whole or not at all: readers never see a partial day."""
     day = date.fromisoformat(header.day)
-    _refuse_sealed(day)
+    refuse_sealed_day(day)
     text = "\n".join([json.dumps(asdict(header)), *map(_packed, stocks)]) + "\n"
     # No time stamp in the archive: the same day gives the same bytes.
     return write_whole(day_path(folder, day), gzip.compress(text.encode("utf-8"), mtime=0))
@@ -183,13 +183,13 @@ def _header(line: str, day: date) -> DayHeader:
 
 
 def read_header(folder: Path, day: date) -> DayHeader:
-    _refuse_sealed(day)
+    refuse_sealed_day(day)
     return _header(next(_lines(folder, day), ""), day)
 
 
 def read_day(folder: Path, day: date) -> tuple[DayHeader, list[Stock]]:
     """The whole day, or a refusal: a file cut short is never read as a quieter day."""
-    _refuse_sealed(day)
+    refuse_sealed_day(day)
     lines = _lines(folder, day)
     header = _header(next(lines, ""), day)
     try:

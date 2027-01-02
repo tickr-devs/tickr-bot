@@ -24,7 +24,8 @@ from tickr.simulation.rules import RuleBook, Rules, parse_rules, rules_as_mappin
 from tickr.simulation.settings import RunSettings
 
 FORMAT = "tickr-simulation-sets-v1"
-KEYS = frozenset({"id", "title", "about", "from_ai", "saved_at", "rules"})
+KINDS = {"id": str, "title": str, "about": str, "from_ai": bool, "saved_at": str, "rules": dict}
+JOINER = "\u200d"  # inside an emoji made of several; `isprintable` is false for it
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,11 @@ class SavedSet:
     saved_at: datetime
     rules: Rules | None
     """None when the stored rules are outside today's limits."""
+
+
+def _whole(raw: Any) -> bool:
+    return isinstance(raw, dict) and set(raw) == set(KINDS) \
+        and all(type(raw[name]) is kind for name, kind in KINDS.items())
 
 
 class SavedSets:
@@ -54,7 +60,7 @@ class SavedSets:
             raise SimulationRefused("sets_unreadable", type(exc).__name__) from exc
         sets = data.get("sets") if isinstance(data, dict) else None
         if not isinstance(sets, list) or data.get("format") != FORMAT \
-                or not all(isinstance(s, dict) and set(s) == KEYS for s in sets):
+                or not all(map(_whole, sets)):
             raise SimulationRefused("sets_unreadable", "format")
         return sets
 
@@ -66,16 +72,20 @@ class SavedSets:
         try:
             return SavedSet(raw["id"], raw["title"], raw["about"], raw["from_ai"],
                             datetime.fromisoformat(raw["saved_at"]), rules)
-        except (TypeError, ValueError) as exc:
-            raise SimulationRefused("sets_unreadable", "set") from exc
+        except ValueError as exc:
+            raise SimulationRefused("sets_unreadable", "saved_at") from exc
 
     def all(self) -> list[SavedSet]:
         return [self._set(raw) for raw in self._raw()]
 
     def _text(self, name: str, text: str, most: int, empty: bool) -> str:
         clean = " ".join(text.split())
-        if len(clean) > most or not clean and not empty or not clean.isprintable():
+        if not clean and not empty:
+            raise SimulationRefused("set_invalid", f"{name}: empty")
+        if len(clean) > most:
             raise SimulationRefused("set_invalid", f"{name}: up to {most} characters")
+        if not clean.replace(JOINER, "").isprintable():
+            raise SimulationRefused("set_invalid", f"{name}: a character that cannot be shown")
         return clean
 
     def save(self, title: str, about: str, rules: Rules, now: datetime,

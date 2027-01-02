@@ -18,11 +18,12 @@ import re
 import shutil
 import zlib
 from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
-from tickr.simulation.days import day_path, read_day
+from tickr.simulation.days import day_path, read_day, refuse_sealed_day
 from tickr.simulation.engine import ENGINE, DayResult, NotBought, Trade, run_day
 from tickr.simulation.errors import SimulationRefused
 from tickr.simulation.files import write_whole
@@ -47,6 +48,14 @@ def _source(days: Path, day: date) -> list[int]:
     return [stat.st_size, stat.st_mtime_ns]
 
 
+def _size(folder: Path) -> int:
+    size = 0
+    for file in folder.iterdir():
+        with suppress(FileNotFoundError):
+            size += file.stat().st_size
+    return size
+
+
 class ResultStore:
     def __init__(self, folder: Path, limit_mb: int) -> None:
         self.folder = folder
@@ -56,7 +65,8 @@ class ResultStore:
         return self.folder / key / f"{day.isoformat()}.json.gz"
 
     def read(self, days: Path, key: str, day: date) -> DayResult | None:
-        """None when it has to be calculated."""
+        """None when it has to be calculated. A sealed day is refused, kept or not."""
+        refuse_sealed_day(day)
         try:
             raw = json.loads(gzip.decompress(self._path(key, day).read_bytes()))
             if raw["source"] != _source(days, day):
@@ -73,6 +83,7 @@ class ResultStore:
             return None
 
     def write(self, key: str, day: date, source: list[int], result: DayResult) -> None:
+        refuse_sealed_day(day)
         text = json.dumps({"source": source, "result": asdict(result)}, separators=(",", ":"))
         write_whole(self._path(key, day), gzip.compress(text.encode(), mtime=0))
 
@@ -83,32 +94,36 @@ class ResultStore:
         os.utime(folder)
 
     def trim(self, keep: str) -> None:
-        """Deletes the keys used longest ago until the rest fits; `keep` stays."""
+        """Deletes the keys used longest ago until the rest fits; `keep` stays. Another process may
+        write and trim the same folder meanwhile: what disappears under this one is gone."""
         found = []
         for folder in self.folder.iterdir():
             if folder.is_dir() and not folder.is_symlink() and KEY.fullmatch(folder.name):
-                size = sum(f.stat().st_size for f in folder.iterdir())
-                found.append((folder.stat().st_mtime_ns, size, folder))
+                with suppress(FileNotFoundError):
+                    found.append((folder.stat().st_mtime_ns, _size(folder), folder))
         total = sum(size for _, size, _ in found)
         for _, size, folder in sorted(found, key=lambda x: x[0]):
             if total <= self.limit:
                 return
             if folder.name != keep:
-                shutil.rmtree(folder)
+                shutil.rmtree(folder, ignore_errors=True)
                 total -= size
 
 
 def simulate(days: Path, store: ResultStore, rules: Rules, book: RuleBook,
              wanted: Iterable[date]) -> int:
-    """Calculates the days that have no result yet; returns how many it did."""
+    """Calculates the days that have no result yet; returns how many it did. The folder is trimmed
+    after a refused day too: the days before it have left their results."""
     key, done = rules_key(rules, book), 0
-    for day in wanted:
-        if store.read(days, key, day) is None:
-            # Before the read: a file replaced meanwhile makes this result stale, not wrong.
-            source = _source(days, day)
-            header, stocks = read_day(days, day)
-            store.write(key, day, source, run_day(header, stocks, rules, book.lines))
-            done += 1
-    store.touch(key)
-    store.trim(key)
+    try:
+        for day in wanted:
+            if store.read(days, key, day) is None:
+                # Before the read: a file replaced meanwhile makes this result stale, not wrong.
+                source = _source(days, day)
+                header, stocks = read_day(days, day)
+                store.write(key, day, source, run_day(header, stocks, rules, book.lines))
+                done += 1
+    finally:
+        store.touch(key)
+        store.trim(key)
     return done

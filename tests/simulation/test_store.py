@@ -6,11 +6,14 @@ import copy
 import dataclasses
 import json
 import os
+import shutil
 import tomllib
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import pytest
 
+from tickr.research.sealed import SealedWindowRefused
 from tickr.simulation.__main__ import main
 from tickr.simulation.days import day_path, write_day
 from tickr.simulation.errors import SimulationRefused
@@ -64,6 +67,73 @@ def test_the_key_follows_the_rules_and_the_indicator_lengths():
     assert rules_key(PARSED, book_from_mapping(data)) != rules_key(PARSED, BOOK)
 
 
+def test_the_key_follows_the_engine(monkeypatch):
+    before = rules_key(PARSED, BOOK)
+    monkeypatch.setattr("tickr.simulation.store.ENGINE", "another")
+    assert rules_key(PARSED, BOOK) != before
+
+
+def test_a_kept_result_of_a_sealed_day_is_refused(days, tmp_path, monkeypatch):
+    store, key = ResultStore(tmp_path / "results", 1), rules_key(PARSED, BOOK)
+    simulate(days, store, PARSED, BOOK, [DAY])
+    result = store.read(days, key, DAY)
+
+    def sealed(*_args, **_kwargs):
+        raise SealedWindowRefused("simulation day", DAY)
+    monkeypatch.setattr("tickr.simulation.days.refuse_sealed", sealed)
+    assert cause(lambda: store.read(days, key, DAY)) == "sealed_window"
+    assert cause(lambda: store.write(key, DAY, [1, 1], result)) == "sealed_window"
+
+
+def _old(folder, name, age):
+    (folder / name).mkdir(parents=True)
+    (folder / name / "x").write_bytes(b"x" * (600 * 1024))
+    os.utime(folder / name, ns=(age, age))
+
+
+def test_reading_kept_results_counts_as_use(days, tmp_path):
+    folder = tmp_path / "results"
+    store, key = ResultStore(folder, 1), rules_key(PARSED, BOOK)
+    simulate(days, store, PARSED, BOOK, [DAY])
+    os.utime(folder / key, ns=(1, 1))
+    _old(folder, "a" * 32, 2)
+    assert simulate(days, store, PARSED, BOOK, [DAY]) == 0
+    _old(folder, "b" * 32, 3)
+    store.trim("b" * 32)
+    assert {p.name for p in folder.iterdir()} == {key, "b" * 32}
+
+
+def test_a_refused_day_still_leaves_the_folder_within_its_limit(days, tmp_path):
+    folder = tmp_path / "results"
+    for age, name in enumerate("ab"):
+        _old(folder, name * 32, age)
+    day_path(days, NEXT).write_bytes(b"cut")
+    store = ResultStore(folder, 1)
+    assert cause(lambda: simulate(days, store, PARSED, BOOK, [DAY, NEXT])) == "day_unreadable"
+    assert {p.name for p in folder.iterdir()} == {"b" * 32, rules_key(PARSED, BOOK)}
+
+
+def test_a_file_that_disappears_while_the_folder_is_trimmed_counts_as_gone(tmp_path, monkeypatch):
+    for age, name in enumerate("abc"):
+        _old(tmp_path, name * 32, age)
+    real = Path.iterdir
+
+    def listed(self):
+        # What another process renamed or deleted after the listing.
+        yield from real(self)
+        if self.name == "b" * 32:
+            yield self / ".half-written.tmp"
+        if self == tmp_path:
+            yield tmp_path / "gone"
+        if self.name == "a" * 32:
+            shutil.rmtree(self)
+            raise FileNotFoundError(self)
+    monkeypatch.setattr(Path, "iterdir", listed)
+    ResultStore(tmp_path, 1).trim("c" * 32)
+    monkeypatch.undo()
+    assert {p.name for p in tmp_path.iterdir()} == {"c" * 32}
+
+
 def test_the_rules_used_longest_ago_go_first(tmp_path):
     store = ResultStore(tmp_path, 1)
     half = b"x" * (600 * 1024)
@@ -89,7 +159,9 @@ def test_the_command_runs_a_range_and_refuses_bad_input(days, tmp_path, capsys):
     assert command(date(2024, 2, 1), date(2024, 2, 2)) == 2
     assert "day_missing" in capsys.readouterr().err
     assert command(last=date(2027, 1, 1)) == 2
-    assert "refused" in capsys.readouterr().err
+    assert "sealed_window" in capsys.readouterr().err
+    assert command(NEXT, DAY) == 2
+    assert "range_invalid" in capsys.readouterr().err
     rules.write_text("{}")
     assert command() == 2 and "rules_invalid" in capsys.readouterr().err
 
@@ -103,6 +175,30 @@ def cause(call) -> str:
     with pytest.raises(SimulationRefused) as caught:
         call()
     return caught.value.cause
+
+
+@pytest.mark.parametrize(("title", "says"), [
+    (" ", "title: empty"), ("x" * 41, "title: up to 40 characters"),
+    ("Wide\x00stop", "title: a character that cannot be shown")])
+def test_a_title_is_refused_with_its_own_reason(sets, title, says):
+    with pytest.raises(SimulationRefused, match=says):
+        sets.save(title, "", PARSED, NOW)
+
+
+def test_an_emoji_made_of_several_is_taken(sets):
+    title = "\N{MAN}\u200d\N{WOMAN}\u200d\N{GIRL} set"
+    assert sets.save(title, "", PARSED, NOW).title == title
+
+
+@pytest.mark.parametrize("change", [
+    {"title": 5}, {"title": ["a"]}, {"about": None}, {"from_ai": "no"}, {"id": 1},
+    {"saved_at": 1}, {"saved_at": "yesterday"}, {"rules": []}])
+def test_a_damaged_set_is_refused(sets, tmp_path, change):
+    sets.save("Mine", "", PARSED, NOW)
+    data = json.loads((tmp_path / "sets.json").read_text())
+    data["sets"][0] |= change
+    (tmp_path / "sets.json").write_text(json.dumps(data))
+    assert cause(sets.all) == "sets_unreadable"
 
 
 def test_a_set_is_saved_changed_and_deleted(sets, tmp_path):
@@ -134,9 +230,10 @@ def test_what_a_set_may_not_be(sets):
 
 
 def test_an_unreadable_file_is_never_replaced(sets, tmp_path):
-    (tmp_path / "sets.json").write_text('{"format": "other"}')
-    assert cause(lambda: sets.save("Mine", "", PARSED, NOW)) == "sets_unreadable"
-    assert (tmp_path / "sets.json").read_text() == '{"format": "other"}'
+    for text in ('{"format": "other"}', "not JSON"):
+        (tmp_path / "sets.json").write_text(text)
+        assert cause(lambda: sets.save("Mine", "", PARSED, NOW)) == "sets_unreadable"
+        assert (tmp_path / "sets.json").read_text() == text
 
 
 def test_a_set_outside_new_limits_is_kept_and_told_apart(sets, tmp_path):

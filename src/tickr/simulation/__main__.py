@@ -54,6 +54,8 @@ def _run(args: argparse.Namespace, settings: Settings, book: RuleBook) -> int:
     except (OSError, ValueError) as exc:
         raise SimulationRefused("rules_invalid", type(exc).__name__) from exc
     rules = parse_rules(raw, book)
+    if args.first > args.last:
+        raise SimulationRefused("range_invalid", f"{args.first}..{args.last}")
     refuse_sealed("--from..--to", first=args.first, last=args.last)
     wanted = [d for d in list_days(args.days) if args.first <= d <= args.last]
     if not wanted:
