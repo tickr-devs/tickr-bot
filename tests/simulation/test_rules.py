@@ -8,9 +8,10 @@ import tomllib
 
 import pytest
 
-from tests.simulation.helpers import BOOK, BOOK_FILE, RULES
 from tickr.simulation.errors import SimulationRefused
 from tickr.simulation.rules import book_from_mapping, parse_rules, rules_as_mapping
+
+from .helpers import BOOK, BOOK_FILE, RULES
 
 
 def changed(group: str, **values) -> dict:
@@ -44,6 +45,8 @@ def test_a_rule_that_is_off_is_absent():
     ("entry", {"rise_percent": True}, "must be a number"),
     ("entry", {"rise_percent": math.nan}, "must be a number"),
     ("entry", {"rise_percent": math.inf}, "must be a number"),
+    ("entry", {"rise_percent": 10**400}, "must be a number"),
+    ("entry", {"new_high_minutes": 10**400}, "must be a number"),
     ("entry", {"new_high_minutes": 5.5}, "whole number"),
     ("entry", {"above_vwap": 1}, "true or false"),
     ("entry", {"from_time": "9:35"}, "HH:MM"),
@@ -67,11 +70,23 @@ def test_another_shape_is_refused(raw):
 @pytest.mark.parametrize("damage", [
     lambda d: d.pop("sets"),
     lambda d: d["sets"].clear(),
+    lambda d: d.update(sets=1),
+    lambda d: d["sets"].update(bot=1),
+    lambda d: d["sets"]["bot"].update(entry=1),
+    lambda d: d["sets"]["bot"]["entry"].update(rise_percent=1),
+    lambda d: d["sets"]["bot"].update(title=5),
+    lambda d: d["sets"]["bot"].update(about=" "),
+    lambda d: d.update(limits=1),
+    lambda d: d["limits"].update(entry=1),
+    lambda d: d.update(lines=3),
+    lambda d: d.update(results=3),
+    lambda d: d["results"].update(best_left_out=0),
     lambda d: d["lines"].update(fast_minutes=0),
     lambda d: d["limits"]["entry"].pop("max_rsi"),
     lambda d: d["limits"]["entry"]["max_rsi"].pop("optional"),
     lambda d: d["limits"]["entry"]["max_rsi"].update(start=99),
     lambda d: d["limits"]["entry"]["max_rsi"].update(unit="points"),
+    lambda d: d["limits"]["entry"]["max_rsi"].update(unit=["count"]),
     lambda d: d["limits"]["exit"]["flat_time"].update(low="25:00"),
 ])
 def test_a_damaged_rule_file_is_refused(damage):

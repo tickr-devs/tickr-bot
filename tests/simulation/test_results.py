@@ -15,7 +15,8 @@ def day(name: str, *nets: float) -> DayResult:
 
 
 def test_the_totals_of_several_days():
-    found = summarise([day("2024-01-04", -30, 5), day("2024-01-03", 10, 20, -5), day("2024-01-05")])
+    found = summarise([day("2024-01-04", -30, 5), day("2024-01-03", 10, 20, -5), day("2024-01-05")],
+                      best_left_out=3)
     assert (found.days, found.days_in_plus, found.buys, found.won) == (3, 1, 5, 3)
     assert (found.net_usd, found.gained_usd, found.lost_usd) == (0, 35, 35)
     assert found.slippage_usd == 2.5
@@ -27,6 +28,6 @@ def test_the_totals_of_several_days():
 
 
 def test_no_trades_is_zero_everywhere():
-    found = summarise([day("2024-01-03")])
+    found = summarise([day("2024-01-03")], best_left_out=3)
     assert found.net_usd == found.deepest_fall_usd == found.without_best_usd == pytest.approx(0)
     assert found.curve == ()

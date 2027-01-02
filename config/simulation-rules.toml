@@ -1,6 +1,6 @@
 # The rules a person can set in the history simulation (docs/simulation.md). [limits.*] says what
 # each rule accepts, in the words the apps and the API use; [lines] the fixed lengths of the
-# indicators; [sets.*] the sets everyone starts with. Nothing here is read by the trading bot.
+# indicators; [results] how totals are made; [sets.*] the sets everyone starts with. Nothing here is read by the trading bot.
 #
 # A limit: low and high (both allowed), step (what one press of plus or minus changes), start (the
 # value a rule gets when it is switched on), unit, and optional = true when it can be off.
@@ -98,6 +98,10 @@ opening_minutes = 15
 volume_minutes = 5
 # A signal is dropped when the stock's next trade comes more than this many minutes after it; clock minutes; read by simulation/engine.py.
 late_minutes = 3
+
+[results]
+# The best trades left out of the total that shows what remains without luck; count; read by simulation/rules.py for simulation/results.py.
+best_left_out = 3
 
 [sets.bot]
 # Title in the apps; English; read by simulation/rules.py.

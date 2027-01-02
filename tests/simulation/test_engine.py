@@ -6,12 +6,13 @@ import copy
 
 import pytest
 
-from tests.simulation.helpers import BOOK, RULES, Row, flat
 from tickr.simulation.days import FORMAT, Bar, DayHeader, Stock
 from tickr.simulation.engine import run_day
 from tickr.simulation.errors import SimulationRefused
 from tickr.simulation.lines import Lines, conditions
 from tickr.simulation.rules import parse_rules
+
+from .helpers import BOOK, RULES, Row, flat
 
 HEADER = DayHeader(FORMAT, "2024-01-04", "2024-01-03", 570, 960, 1, 0, 0, 0, 5.0, 1.0, 1e6, 1)
 # 570-574 flat at 10 (+0%), 575 closes at 11.5 (+15%): the signal. The buy is at the next open.
@@ -70,6 +71,9 @@ def test_slippage_is_paid_on_both_sides_and_told_apart():
      (576, 11.4, "stop")),
     ([(576, 12, 14, 12, 13, 100)], {"stop_percent": 5, "target_percent": 10},
      (576, 13.2, "target")),
+    # Jumped over the target at the open and fell to the stop: the open came first.
+    ([(576, 12, 12, 12, 12, 100), (577, 14, 14, 11, 11, 100)],
+     {"stop_percent": 5, "target_percent": 10}, (577, 14, "target")),
     # The trailing stop follows the highest price of finished minutes only.
     ([(576, 12, 15, 12, 15, 100), (577, 15, 15, 13, 14, 100)], {"trail_percent": 10},
      (577, 13.5, "trail")),
@@ -82,6 +86,9 @@ def test_slippage_is_paid_on_both_sides_and_told_apart():
      {"trend_down": True}, (578, 6, "trend_down")),
     ([(576, 12, 12, 12, 12, 100), (580, 12, 12, 12, 12, 100), (581, 13, 13, 13, 13, 100)],
      {"after_minutes": 5}, (581, 13, "after_minutes")),
+    # No trade when the time was up: sold at the stock's next one.
+    ([(576, 12, 12, 12, 12, 100), (590, 13, 14, 13, 14, 100), (620, 15, 15, 15, 15, 100)],
+     {"after_minutes": 5}, (590, 13, "after_minutes")),
     ([(576, 12, 12, 12, 12, 100), (956, 14, 15, 14, 15, 100)], {}, (956, 14, "flat_time")),
 ])
 def test_what_sells_and_at_which_price(rows, exits, sold):
@@ -102,6 +109,7 @@ NEXT: list[Row] = [(576, 12, 12, 12, 12, 100), (577, 12, 12, 12, 12, 100)]
     ([(580, 12, 12, 12, 12, 100)], {}, "late"),
     ([], {}, "late"),
     (NEXT, {"money": {"position_usd": 50, "volume_share_percent": 1}, "scale": 1e-5}, "thin"),
+    ([(576, 60, 60, 60, 60, 100)], {"money": {"position_usd": 50}}, "size"),
 ])
 def test_a_buy_that_was_signalled_and_refused_says_why(rows, groups, cause):
     scale = groups.pop("scale", 1)

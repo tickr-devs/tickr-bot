@@ -2,13 +2,13 @@
 
 How a minute goes, in this order, so that nothing is decided with a price not yet seen:
 
-1. At its open: sales decided on the minute before, the sale of everything at `flat_time`, and
-   stops the price has jumped over.
+1. At its open: sales decided on the minute before, the sale of everything at `flat_time`, the
+   sale of a position held for `after_minutes`, and a stop or target the price has jumped over.
 2. At its open: buys signalled by the stock's last finished minute. Several at once share the money
    by size, the stock with more money traded so far first. Slots and money freed by step 1 count,
    those freed later in the minute do not.
-3. Inside it: the stop, then the profit target. When both are in the bar's range the stop is
-   taken: the bar does not say which came first.
+3. Inside it: the stop, then the profit target. When the price reached both after the open the
+   stop is taken: the bar does not say which came first.
 4. At its close: the exits that need a finished minute, and the entry conditions.
 
 Every price is a trade's, moved against the buyer by `slippage_percent`. Spread, fees, halts and
@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from math import inf
 
 from tickr.simulation.days import DayHeader, Stock
 from tickr.simulation.errors import SimulationRefused
@@ -53,8 +54,9 @@ class Trade:
 @dataclass(frozen=True)
 class NotBought:
     """Why a stock of the day was never bought. With a `cause` all conditions held at `minute` but
-    the buy was refused: positions, day_loss, cash, thin (too little volume for one share) or late
-    (no trade soon after). Without one, `minute` is the minute closest to a buy and `failed` the
+    the buy was refused: positions, day_loss, size (one share costs more than `position_usd`), thin
+    (too little volume for one share), cash (the money left does not buy one) or late (no trade
+    soon after). Without one, `minute` is the minute closest to a buy and `failed` the
     conditions missing on it; None when nothing traded inside the buying hours."""
 
     symbol: str
@@ -149,15 +151,25 @@ class _Day:
         trail = book.top * (1 - x.trail_percent / 100) if x.trail_percent else 0.0
         return (trail, "trail") if trail > fixed else (fixed, "stop")
 
+    def target(self, book: _Book) -> float:
+        """The price of the limit sale; out of reach without one."""
+        percent = self.rules.exit.target_percent
+        return book.trade.buy_price * (1 + percent / 100) if percent else inf
+
     def at_open(self, book: _Book, i: int, minute: int) -> None:
         price, (stop, cause) = book.lines.open[i], self.stop(book)
+        rules = self.rules.exit
         book.done = i
         if book.sell:
             self.shut(book, minute, price, book.sell)
-        elif minute >= self.rules.exit.flat_time:
+        elif minute >= rules.flat_time:
             self.shut(book, minute, price, "flat_time")
+        elif rules.after_minutes and minute - book.trade.buy_minute >= rules.after_minutes:
+            self.shut(book, minute, price, "after_minutes")
         elif price <= stop:
             self.shut(book, minute, price, cause)
+        elif price >= self.target(book):
+            self.shut(book, minute, price, "target", limit=True)
 
     def buy(self, minute: int, wanted: list[tuple[_Book, int]]) -> None:
         money, ready = self.rules.money, []
@@ -184,7 +196,7 @@ class _Day:
             elif money.day_loss_usd is not None and self.lost(minute) >= money.day_loss_usd:
                 cause = "day_loss"
             elif shares < 1:
-                cause = "cash" if room else "thin"
+                cause = "size" if price > money.position_usd else "cash" if room else "thin"
             if cause:
                 book.refused = book.refused or (cause, x.minute[i])
                 continue
@@ -214,11 +226,9 @@ class _Day:
         if stop and x.low[i] <= stop:
             self.shut(book, minute, min(stop, x.open[i]), cause)
             return
-        if rules.target_percent:
-            target = trade.buy_price * (1 + rules.target_percent / 100)
-            if x.high[i] >= target:
-                self.shut(book, minute, max(target, x.open[i]), "target", limit=True)
-                return
+        if x.high[i] >= (target := self.target(book)):
+            self.shut(book, minute, target, "target", limit=True)
+            return
         book.top = max(book.top, x.high[i])
         if rules.below_vwap_minutes:
             book.below = book.below + 1 if x.close[i] < x.vwap[i] else 0
@@ -226,9 +236,6 @@ class _Day:
                 book.sell = "below_vwap"
         if not book.sell and rules.trend_down and x.fast[i] < x.slow[i]:
             book.sell = "trend_down"
-        if not book.sell and rules.after_minutes and \
-                minute + 1 - trade.buy_minute >= rules.after_minutes:
-            book.sell = "after_minutes"
 
     def run(self) -> None:
         wanted = self.signals()

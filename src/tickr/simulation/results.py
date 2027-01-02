@@ -7,8 +7,6 @@ from dataclasses import dataclass
 
 from tickr.simulation.engine import DayResult
 
-BEST_LEFT_OUT = 3
-
 
 @dataclass(frozen=True)
 class Summary:
@@ -26,12 +24,14 @@ class Summary:
     deepest_fall_usd: float
     """Largest fall of the running total from its highest point, counted at each sale."""
     without_best_usd: float
-    """Net without the three trades that made most: what is left when the luckiest did not come."""
+    """Net without the `best_left_out` trades that made most: what is left
+    when the luckiest did not come."""
     curve: tuple[tuple[str, int, float], ...]
     """(day, minute of the sale, running total), one per trade."""
 
 
-def summarise(results: Sequence[DayResult]) -> Summary:
+def summarise(results: Sequence[DayResult], best_left_out: int) -> Summary:
+    """`best_left_out` is [results] best_left_out."""
     total = top = fall = 0.0
     curve = []
     for result in sorted(results, key=lambda r: r.day):
@@ -47,5 +47,5 @@ def summarise(results: Sequence[DayResult]) -> Summary:
         gained_usd=sum(n for n in nets if n > 0), lost_usd=-sum(n for n in nets if n < 0),
         slippage_usd=sum(t.slippage_usd for r in results for t in r.trades),
         deepest_fall_usd=fall,
-        without_best_usd=total - sum(max(n, 0) for n in nets[:BEST_LEFT_OUT]),
+        without_best_usd=total - sum(max(n, 0) for n in nets[:best_left_out]),
         curve=tuple(curve))

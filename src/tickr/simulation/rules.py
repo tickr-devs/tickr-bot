@@ -9,8 +9,8 @@ rule that is off is absent (or null).
 from __future__ import annotations
 
 import tomllib
-from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, fields, replace
 from math import isfinite
 from pathlib import Path
 from typing import Any
@@ -122,6 +122,8 @@ class RuleSet:
 class RuleBook:
     limits: Mapping[str, Mapping[str, Limit]]
     lines: LineSettings
+    best_left_out: int
+    """[results] best_left_out."""
     sets: tuple[RuleSet, ...] = field(default=())
 
 
@@ -134,11 +136,17 @@ def _invalid(name: str, why: str) -> SimulationRefused:
 
 
 def _number(name: str, raw: Any, whole: bool) -> float:
-    if isinstance(raw, bool) or not isinstance(raw, int | float) or not isfinite(raw):
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
         raise _invalid(name, "must be a number")
-    if whole and raw != int(raw):
+    try:
+        value = float(raw)
+    except OverflowError as exc:  # JSON holds whole numbers of any length
+        raise _invalid(name, "must be a number") from exc
+    if not isfinite(value):
+        raise _invalid(name, "must be a number")
+    if whole and not value.is_integer():
         raise _invalid(name, "must be a whole number")
-    return int(raw) if whole else float(raw)
+    return int(raw) if whole else value
 
 
 def _time(name: str, raw: Any) -> int:
@@ -198,7 +206,8 @@ def _limit(name: str, raw: Any) -> Limit:
         if set(raw) != {"unit", "optional"} or not optional:
             raise bad
         return Limit("flag", True)
-    if unit not in NUMBER_UNITS | {"time"} or set(raw) - {"optional"} != {"unit", *NUMBERS}:
+    if not isinstance(unit, str) or unit not in NUMBER_UNITS | {"time"} \
+            or set(raw) - {"optional"} != {"unit", *NUMBERS}:
         raise bad
     try:
         low, high, start = (_time(name, raw[k]) if unit == "time"
@@ -212,31 +221,50 @@ def _limit(name: str, raw: Any) -> Limit:
     return Limit(unit, optional, low, high, step, start)
 
 
-def book_from_mapping(data: dict[str, Any]) -> RuleBook:
-    bad = SimulationRefused("settings_invalid", "[limits], [lines] and [sets] with their keys")
-    if set(data) != {"limits", "lines", "sets"} or set(data["limits"]) != set(GROUPS):
-        raise bad
-    limits = {g: {k: _limit(k, v) for k, v in data["limits"][g].items()} for g in GROUPS}
+def _table(name: str, raw: Any, keys: Iterable[str] | None = None) -> dict[str, Any]:
+    """`raw` if it is a table with exactly `keys` (None: any keys)."""
+    if not isinstance(raw, dict) or keys is not None and set(raw) != set(keys):
+        raise SimulationRefused("settings_invalid", f"[{name}] must be a table with its keys")
+    return raw
+
+
+def _counts(name: str, raw: Any, keys: Iterable[str]) -> dict[str, int]:
+    table = _table(name, raw, keys)
+    if not all(type(v) is int and v > 0 for v in table.values()):
+        raise SimulationRefused("settings_invalid", f"[{name}] must hold whole numbers above 0")
+    return table
+
+
+def _set(key: str, raw: Any, money: dict[str, Any], book: RuleBook) -> RuleSet:
+    name = f"sets.{key}"
+    table = _table(name, raw, ("title", "about", "entry", "exit"))
+    if not all(isinstance(table[k], str) and table[k].strip() for k in ("title", "about")):
+        raise SimulationRefused("settings_invalid", f"[{name}] needs a title and an about")
+    try:
+        rules = parse_rules({"entry": table["entry"], "exit": table["exit"], "money": money}, book)
+    except SimulationRefused as exc:
+        raise SimulationRefused("settings_invalid", f"[{name}] {exc.detail}") from exc
+    return RuleSet(key, table["title"], table["about"], rules)
+
+
+def book_from_mapping(data: Any) -> RuleBook:
+    data = _table("file", data, ("limits", "lines", "results", "sets"))
+    given = _table("limits", data["limits"], GROUPS)
+    limits = {g: {k: _limit(k, v) for k, v in _table(f"limits.{g}", given[g]).items()}
+              for g in GROUPS}
     for group, kind in TYPES.items():
         # A rule is optional in the limits exactly when the engine knows it can be off.
         if {f.name: f.default is None for f in fields(kind)} != {
                 k: limit.optional for k, limit in limits[group].items()}:
-            raise bad
-    lines = data["lines"]
-    if set(lines) != {f.name for f in fields(LineSettings)} or not all(
-            type(v) is int and v > 0 for v in lines.values()):
-        raise bad
-    book = RuleBook(limits, LineSettings(**lines))
+            raise SimulationRefused("settings_invalid", f"[limits.{group}] its rules")
+    lines = _counts("lines", data["lines"], [f.name for f in fields(LineSettings)])
+    results = _counts("results", data["results"], ["best_left_out"])
+    book = RuleBook(limits, LineSettings(**lines), **results)
     money = {k: limit.start for k, limit in limits["money"].items()}
-    sets = []
-    for key, raw in data["sets"].items():
-        if set(raw) != {"title", "about", "entry", "exit"}:
-            raise bad
-        rules = parse_rules({"entry": raw["entry"], "exit": raw["exit"], "money": money}, book)
-        sets.append(RuleSet(key, raw["title"], raw["about"], rules))
+    sets = tuple(_set(k, v, money, book) for k, v in _table("sets", data["sets"]).items())
     if not sets:
-        raise bad
-    return RuleBook(limits, book.lines, tuple(sets))
+        raise SimulationRefused("settings_invalid", "[sets] holds no set")
+    return replace(book, sets=sets)
 
 
 def load_book(path: Path) -> RuleBook:

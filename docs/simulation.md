@@ -66,7 +66,7 @@ What the strategy itself would do is a question for `docs/replay.md`.
 Each day starts with `cash_usd`, and all stocks share it. `engine.py` says in which order things
 happen inside a minute. In short: a decision is made on a finished minute and filled at the open of
 the stock's next traded minute, `slippage_percent` worse; a stop acts inside a minute, from the
-minute of the buy on, and wins over the profit target when a bar reaches both.
+minute of the buy on, and wins over the profit target when a bar reaches both after its open.
 
 Results are better than real ones would be: spread, fees, trading halts and orders filled in part
 are not modelled, and nobody else's order reacts to ours.
