@@ -49,6 +49,9 @@ ALLOWED_SITES = [
     ("src/tickr/backtest/rules/book.py",
      'raise BacktestRefused("settings_invalid", f"[{name}] {exc.detail}") from exc',
      "the detail of parse_rules' own refusal: the rule's name and its limits, never a path"),
+    ("src/tickr/backtest/rules/ai_client.py",
+     'raise BacktestRefused("ai_error", str(exc.status_code)) from exc',
+     "the HTTP status number of Anthropic's answer, never its text"),
 ]
 
 

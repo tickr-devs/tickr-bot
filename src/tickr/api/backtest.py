@@ -53,19 +53,19 @@ from tickr.backtest.rules.book import (
     rules_as_mapping,
 )
 from tickr.backtest.rules.engine import DayResult, Trade
+from tickr.backtest.rules.hours import trading_until
 from tickr.backtest.rules.lines import Condition, Lines, conditions
 from tickr.backtest.rules.results import Summary, summarise
 from tickr.backtest.rules.sets import SavedSets
 from tickr.backtest.rules.settings import MINUTES_PER_HOUR, RunSettings, load_settings
 from tickr.backtest.rules.store import KEY, ResultStore, rules_key
-from tickr.calendar import NEW_YORK, CalendarCause, CalendarRefused, SessionCalendar
+from tickr.calendar import NEW_YORK, CalendarRefused
 from tickr.config import Config, beside, credential_variables, environ_without
 
 RULES = "rules.json"
 LOG = "run.log"
 REFUSED_PREFIX = "refused: "
 NO_CONFIG = "the API was started without its config file path"
-NO_SESSION = (CalendarCause.WEEKEND, CalendarCause.HOLIDAY)
 CENT = Decimal("0.01")
 PRICE_STEP = Decimal("0.0001")
 
@@ -215,12 +215,10 @@ class Backtest:
         calendar cannot say (a start then refuses with the calendar's own cause)."""
         if not self.settings.runs.backtest_outside_session_only:
             return None
-        now = self.clock()
         try:
-            day = SessionCalendar.load(self.settings.calendar).day_at(now)
+            return trading_until(self.settings.calendar, self.clock())
         except (CalendarRefused, OSError):
             return None
-        return day.extended_close if day.in_trading_day(now) else None
 
     def state(self) -> api.BacktestV1:
         book = self.settings.book
@@ -370,16 +368,13 @@ class Backtest:
     def _refuse_in_session(self) -> None:
         if not self.settings.runs.backtest_outside_session_only:
             return
-        now = self.clock()
         try:
-            day = SessionCalendar.load(self.settings.calendar).day_at(now)
+            until = trading_until(self.settings.calendar, self.clock())
         except CalendarRefused as exc:
-            if exc.cause in NO_SESSION:
-                return
             raise BacktestUnavailable(f"calendar: {safe_cause(exc)}") from exc
-        if day.in_trading_day(now):
+        if until is not None:
             raise BacktestUnavailable(f"refused during the bot's trading day until "
-                                      f"{api.format_time(day.extended_close)} "
+                                      f"{api.format_time(until)} "
                                       f"([runs] backtest_outside_session_only)")
 
     def run(self, key: str, first: date, last: date) -> api.BacktestRunV1:

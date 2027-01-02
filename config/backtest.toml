@@ -82,7 +82,7 @@ min_price_usd = 1
 min_volume_usd = 1000000
 
 [runs]
-# `nice` increment of a running backtest (1-19, higher = lower CPU priority), so it never starves the bot; read by api/backtest.py.
+# `nice` increment of a running backtest (1-19, higher = lower CPU priority), so it never starves the bot; read by api/backtest.py and backtest/rules/steps.py (assistant).
 run_niceness = 19
 # true = a backtest that has to calculate is refused during the bot's trading day (calendar: pre-market open to extended close), to keep the CPU for the bot; kept results are shown at any time; read by api/backtest.py.
 backtest_outside_session_only = true
@@ -102,3 +102,53 @@ saved_sets = 50
 title_characters = 40
 # Length of a saved set's description, at most; characters; read by backtest/rules/sets.py.
 about_characters = 400
+
+[ai]
+# Claude model that answers (Anthropic model id); the four prices below are this model's; read by backtest/rules/ai_client.py.
+ai_model = "claude-opus-5-6"
+# Effort of one request: low, medium, high, xhigh or max; read by backtest/rules/ai_client.py.
+ai_effort = "medium"
+# Tokens one request may write, its thinking included; read by backtest/rules/assistant.py.
+ai_output_tokens = 12000
+# One request fails after this long without a word from Anthropic; seconds; read by backtest/rules/ai_client.py.
+ai_request_seconds = 120
+# Price of a million tokens read as they come; USD; read by backtest/rules/assistant.py.
+ai_input_usd = 4.0
+# Price of a million tokens written by the model; USD; read by backtest/rules/assistant.py.
+ai_output_usd = 20.0
+# Price of a million tokens put into the prompt cache; USD; read by backtest/rules/assistant.py.
+ai_cache_write_usd = 5.0
+# Price of a million tokens read from the prompt cache; USD; read by backtest/rules/assistant.py.
+ai_cache_read_usd = 0.2
+# Fewest characters of a request one token stands for, to set its cost aside before it is sent; count; read by backtest/rules/assistant.py.
+ai_token_characters = 2
+# Money one question may cost; near it the model gets no more tools and answers with what it has; USD; read by backtest/rules/assistant.py.
+question_usd = 1.0
+# Money all questions of one day (UTC) may cost; a question that could pass it is refused; USD; read by backtest/rules/assistant.py.
+ai_day_usd = 5.0
+# After this long a question gets no more tools; seconds; read by backtest/rules/assistant.py.
+question_seconds = 900
+# Share of the period, its first days, the model works with; it never sees the results of the rest; percent; read by backtest/rules/assistant.py.
+worked_percent = 70
+# Days of that share a variant is calculated on, spread evenly over it; count; read by backtest/rules/assistant.py.
+trial_days = 60
+# Fewest days a question's period must hold; count; read by backtest/rules/assistant.py.
+ai_min_days = 10
+# Variants of the rules in one call of the tool, at most; count; read by backtest/rules/assistant.py.
+variants_at_once = 12
+# Variants of the rules in one question, at most; count; read by backtest/rules/assistant.py.
+variants_per_question = 36
+# Proposals of rules in one question, at most; count; read by backtest/rules/assistant.py.
+proposals_per_question = 3
+# Best, and as many worst, trades in one look at the trades; count; read by backtest/rules/assistant.py.
+ai_trades_shown = 12
+# Length of a question, at most; characters; read by backtest/rules/chat.py.
+question_characters = 2000
+# Questions kept in the chat; the oldest go first; count; read by backtest/rules/chat.py.
+chat_questions = 30
+# Earlier questions of the chat the model reads with a new one; count; read by backtest/rules/assistant.py.
+chat_questions_read = 5
+# How often the process looks for a new question or a stop; seconds; read by backtest/rules/assistant.py.
+ai_poll_seconds = 0.5
+# The process counts as stopped when it has not touched its state for this long; seconds; read by backtest/rules/chat.py for the API.
+ai_silent_seconds = 15

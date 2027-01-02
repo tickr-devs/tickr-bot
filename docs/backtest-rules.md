@@ -81,3 +81,26 @@ calculates the days of the range that have no result yet for these rules. Result
 (`store.py`): one file per day and set of rules, deleted from the one used longest ago when they
 take more than `[runs] results_mb`. The sets a person saves are in one file (`sets.py`), which is
 never replaced when it cannot be read.
+
+## The AI
+
+```
+python -m tickr.backtest rules-assistant --config config/bot.toml
+```
+
+answers the questions asked in the apps (`assistant.py`), one at a time, with Claude. It is a
+process of its own, because it holds the Anthropic key and the API faces the internet; the two meet
+in files (`chat.py`). Claude gets the question, the rules on the screen and four tools: calculate
+variants of the rules, look at the best and worst trades, look at the stock open on the screen, and
+propose rules. The process runs them with the engine and the limits everything else uses, so a
+proposal is never outside the limits, and it becomes a saved set only when a person saves it.
+
+The days of the chosen period are split. Claude works with the first `worked_percent` of them; the
+rest are kept from it, and each proposal is calculated on them too. Only that second number says
+something about rules picked for the first. It wears out: after many proposals on the same period
+the best of them is again partly luck.
+
+Limits: money per question and per day, time and variants per question (`config/backtest.toml`,
+`[ai]`). The most a request can cost is set aside before it is sent. No question is answered during
+the bot's trading day. Without the key, or while the process is down, the rest of the backtest
+works and the apps name the cause.

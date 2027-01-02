@@ -223,6 +223,8 @@ NETWORK_IMPORTERS = {
                             "allowlist (rule 9)",
     "broker/webull/events.py": "the Webull adapter's gRPC trade events: host from the "
                                "allowlist (rule 9)",
+    "backtest/rules/ai_client.py": "the backtest's assistant calls Anthropic from a process "
+                               "of its own; never imported by the bot or the API (checked below)",
     "model/massive.py": "the model's market data (Massive REST, flat files, stream): every host "
                         "comes from [massive] in config, credentials by variable name only",
     "model/ticks.py": "the model's trades and quotes (Massive stream T/Q and REST backfill): "
@@ -308,6 +310,14 @@ def test_only_the_webull_adapter_imports_its_sdk_and_listed_modules_import_netwo
     sdk = {path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")
            if any(n == "webull" or n.startswith("webull.") for n in imports(path))}
     assert sdk == {"broker/webull/sdk.py", "broker/webull/events.py"}  # hard rule 9
+
+
+def test_only_the_assistant_process_imports_its_anthropic_client():
+    importers = {path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")
+                 if "tickr.backtest.rules.ai_client" in imports(path)}
+    assert importers == {"backtest/rules/steps.py", "backtest/rules/assistant.py"}
+    assert not any("tickr.backtest.rules.assistant" in imports(path) for path in SRC.rglob("*.py")
+                   if path.relative_to(SRC).as_posix() != "backtest/rules/steps.py")
 
 
 def test_the_bot_never_imports_tickr_auth():
