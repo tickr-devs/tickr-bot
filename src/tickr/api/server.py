@@ -80,6 +80,11 @@ from tickr.api import (
 from tickr.api.advisor import DecisionRefused, advisor_document, record_decision
 from tickr.api.after import AfterSettings, SkippedAfter
 from tickr.api.alerts import AlertsSettings, alerts_document, push_token_document
+from tickr.api.backtest import (
+    Backtest,
+    BacktestSettings,
+    BacktestUnavailable,
+)
 from tickr.api.botstart import StartRefused, StartSettings, run_command, start_bot
 from tickr.api.brokergrant import Action
 from tickr.api.causes import safe_cause
@@ -136,13 +141,9 @@ from tickr.api.settingsview import (
     schema_document,
     values_document,
 )
-from tickr.api.simulation import (
-    Simulation,
-    SimulationSettings,
-    SimulationUnavailable,
-)
 from tickr.api.system import SystemSettings, system_document
 from tickr.api.warm import PastDayWarmer
+from tickr.backtest.errors import BacktestRefused
 from tickr.broker.keystate import KeyStateRefused
 from tickr.calendar import ny_date_of
 from tickr.config import Config, ConfigError, SchemaUnreadable
@@ -166,7 +167,6 @@ from tickr.runtime.push_tokens import (
     parse_kind,
     parse_registration,
 )
-from tickr.simulation.errors import SimulationRefused
 from tickr.strategy.base import MODEL_STRATEGY, Role
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -378,7 +378,7 @@ class ApiSettings:
     system: SystemSettings  # GET /system: links, preflight record, training, model
     readiness: ReadinessSettings  # GET /readiness: the readiness view
     alerts: AlertsSettings  # GET /alerts and PUT /alerts/routing: the notification settings
-    history_simulation: SimulationSettings | str  # the /simulation routes, or why they refuse
+    backtest: BacktestSettings | str  # the /backtest routes, or why they refuse
     lab: LabReplaySettings  # GET and POST /lab/replay: the Lab's simulated replay
     start: StartSettings  # POST /commands/start-bot: the start of the bot job
     trade_whatif: trade_whatif.TradeWhatIfSettings  # GET /trades/whatif
@@ -638,7 +638,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         system=SystemSettings.from_config(cfg),
         readiness=ReadinessSettings.from_config(cfg),
         alerts=AlertsSettings.from_config(cfg),
-        history_simulation=_history_simulation(cfg, config_path),
+        backtest=_backtest(cfg, config_path),
         lab=LabReplaySettings.from_config(cfg, config_path),
         start=StartSettings.from_config(cfg),
         trade_whatif=trade_whatif.TradeWhatIfSettings.from_config(cfg),
@@ -805,11 +805,11 @@ class ApiServer(ThreadingHTTPServer):
         self._table_full_logged = {kind: False for kind in self.auth_limits}
         # Shared too, so one replay at a time whichever listener started it.
         self.lab = lab or LabReplay(settings.lab, clock)
-        self.history_simulation: Simulation | None = None
+        self.backtest: Backtest | None = None
         if shared is not None:
-            self.history_simulation = shared.history_simulation
-        elif not isinstance(settings.history_simulation, str):
-            self.history_simulation = Simulation(settings.history_simulation, clock)
+            self.backtest = shared.backtest
+        elif not isinstance(settings.backtest, str):
+            self.backtest = Backtest(settings.backtest, clock)
         self.page = (STATIC_DIR / "status.html").read_bytes()
         # True in the serving API (make_server(warm=True)): past days are built by a child
         # process only; the phone's listener follows the local one.
@@ -1505,13 +1505,13 @@ GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/d
               "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
               LIVE_ACTIVITY, LAB_REPLAY, DEVICES_ROUTE, ONBOARDING_ROUTE, RECOVERY_ROUTE,
               "/settings/schema", "/settings/values", "/settings/history", "/alerts")
-# The history simulation (api/simulation.py): GET reads, POST starts a run or saves a set, DELETE
+# The backtest of rules (api/backtest.py): GET reads, POST starts a run or saves a set, DELETE
 # removes a saved set. Outside the command inbox: nothing here reaches the bot.
-SIMULATION = "/simulation"
-SIMULATION_RUN = "/simulation/run"
-SIMULATION_SETS = "/simulation/sets"
-SIMULATION_READS = (SIMULATION, SIMULATION_RUN, "/simulation/trades", "/simulation/day",
-                    "/simulation/stock")
+BACKTEST = "/backtest"
+BACKTEST_RUN = "/backtest/run"
+BACKTEST_SETS = "/backtest/sets"
+BACKTEST_READS = (BACKTEST, BACKTEST_RUN, "/backtest/trades", "/backtest/day",
+                  "/backtest/stock")
 MAX_NICENESS = 19  # POSIX nice: 19 is the lowest priority (protocol constant)
 MAX_PORT = 65535  # TCP ports are 16-bit (protocol constant)
 HTML_TYPE = "text/html; charset=utf-8"
@@ -1538,14 +1538,14 @@ ALERT_ROUTING = "/alerts/routing"  # PUT only: one cell of the owner's alert rou
 DAY_PREFIX = "/days/"
 # The GET routes the apps' live socket serves and may watch (api/live.py): every JSON read but the
 # page and the minimum app build, which an app reads before it has a token.
-LIVE_READS = frozenset(GET_ROUTES + SIMULATION_READS) - {"/", APP_SUPPORT}
+LIVE_READS = frozenset(GET_ROUTES + BACKTEST_READS) - {"/", APP_SUPPORT}
 # The writes the live socket serves: every command and change the apps send. Sign-in, refresh,
 # sign-out, pairing and push tokens stay HTTP (they make or give up the credential, or run while
 # the app is in the background).
 LIVE_WRITES = frozenset({("POST", path) for path in COMMAND_ROUTES}
                         | {("POST", START_BOT), ("POST", LAB_REPLAY),
-                           ("POST", SIMULATION_RUN), ("POST", SIMULATION_SETS),
-                           ("DELETE", SIMULATION_SETS), ("DELETE", SIMULATION_RUN),
+                           ("POST", BACKTEST_RUN), ("POST", BACKTEST_SETS),
+                           ("DELETE", BACKTEST_SETS), ("DELETE", BACKTEST_RUN),
                            ("POST", ADVISOR_DECISION),
                            ("POST", SETTINGS_VALIDATE), ("POST", SETTINGS_APPLY),
                            ("POST", SETTINGS_ROLLBACK), ("POST", CHALLENGE_ROUTE),
@@ -2164,8 +2164,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.server.lab.state())
             elif path == TRADE_WHATIF:
                 self._trade_whatif()
-            elif path in SIMULATION_READS:
-                self._simulation(path)
+            elif path in BACKTEST_READS:
+                self._backtest(path)
             elif path == "/explain":
                 self._explain()
             elif path in ("/observers", "/decisions", "/skipped", "/flow", "/watching",
@@ -2202,8 +2202,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == LAB_REPLAY:
                 self._start_lab_replay()
                 return
-            if path in (SIMULATION_RUN, SIMULATION_SETS):
-                self._simulation_change(path)
+            if path in (BACKTEST_RUN, BACKTEST_SETS):
+                self._backtest_change(path)
                 return
             if path == START_BOT:
                 self._start_bot()
@@ -2271,7 +2271,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._error("not_found", f"no resource {path!r}")
                 return
             if path not in COMMAND_ROUTES:
-                if path in GET_ROUTES + SIMULATION_READS or path.startswith(DAY_PREFIX):
+                if path in GET_ROUTES + BACKTEST_READS or path.startswith(DAY_PREFIX):
                     self._error("method_not_allowed", "use GET", {"Allow": "GET"})
                 else:
                     self._error("not_found", f"no resource {path!r}")
@@ -2452,9 +2452,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == DEVICES_ROUTE:
                 self._sign_out_devices()
                 return
-            if path in (SIMULATION_SETS, SIMULATION_RUN):
-                self._simulation_answer(200, self._delete_simulation_set
-                                        if path == SIMULATION_SETS else self._cancel_simulation)
+            if path in (BACKTEST_SETS, BACKTEST_RUN):
+                self._backtest_answer(200, self._delete_backtest_set
+                                      if path == BACKTEST_SETS else self._cancel_backtest)
                 return
             if path != SESSION_ROUTE or not self.server.remote:
                 self._error("method_not_allowed", "only GET and POST are supported",
@@ -3778,69 +3778,69 @@ class Handler(BaseHTTPRequestHandler):
         except LabReplayRefused as exc:
             self._error("conflict", safe_cause(exc))
 
-    def _simulation_answer(self, code: int, answer: Callable[[Simulation], Any]) -> None:
-        simulation = self.server.history_simulation
-        if simulation is None:
-            self._error("conflict", str(self.server.settings.history_simulation))
+    def _backtest_answer(self, code: int, answer: Callable[[Backtest], Any]) -> None:
+        backtest = self.server.backtest
+        if backtest is None:
+            self._error("conflict", str(self.server.settings.backtest))
             return
         try:
-            self._json(code, answer(simulation))
+            self._json(code, answer(backtest))
         except BadQuery as exc:
             self._error("bad_request", safe_cause(exc))
-        except SimulationUnavailable as exc:
+        except BacktestUnavailable as exc:
             self._error("conflict", safe_cause(exc))
-        except SimulationRefused as exc:
+        except BacktestRefused as exc:
             self._error("bad_request" if exc.cause in ("rules_invalid", "set_invalid") else
                         "not_found" if exc.cause.endswith("_missing") else "conflict",
                         safe_cause(exc))
 
-    def _simulation(self, path: str) -> None:
-        """The GET /simulation routes: what can be simulated, a run, its trades, one past day and
+    def _backtest(self, path: str) -> None:
+        """The GET /backtest routes: what can be backtested, a run, its trades, one past day and
         one stock of it."""
         raw = urlsplit(self.path).query
 
-        def read(simulation: Simulation) -> Any:
-            if path == SIMULATION:
+        def read(backtest: Backtest) -> Any:
+            if path == BACKTEST:
                 _query(raw, frozenset())
-                return simulation.state()
-            if path == "/simulation/day":
+                return backtest.state()
+            if path == "/backtest/day":
                 q = _query(raw, frozenset({"day", "key"}), frozenset({"key"}))
-                return simulation.day(_day(q["day"]), q.get("key"))
-            if path == "/simulation/stock":
+                return backtest.day(_day(q["day"]), q.get("key"))
+            if path == "/backtest/stock":
                 q = _query(raw, frozenset({"day", "symbol", "key"}), frozenset({"key"}))
                 if not TICKER_PATTERN.match(q["symbol"]):
                     raise BadQuery(f"symbol {q['symbol']!r} is not a ticker")
-                return simulation.stock(_day(q["day"]), q["symbol"], q.get("key"))
-            if path == SIMULATION_RUN:
+                return backtest.stock(_day(q["day"]), q["symbol"], q.get("key"))
+            if path == BACKTEST_RUN:
                 q = _query(raw, frozenset({"key", "from", "to"}))
-                return simulation.run(q["key"], *_days_between(q["from"], q["to"]))
+                return backtest.run(q["key"], *_days_between(q["from"], q["to"]))
             q = _query(raw, frozenset({"key", "from", "to", "order", "limit"}),
                        frozenset({"order", "limit"}))
-            order, limit = q.get("order", contract.SimulationOrder.TIME), q.get("limit")
-            if order not in set(contract.SimulationOrder):
+            order, limit = q.get("order", contract.BacktestOrder.TIME), q.get("limit")
+            if order not in set(contract.BacktestOrder):
                 raise BadQuery(f"order {order!r} is not one of "
-                               f"{', '.join(contract.SimulationOrder)}")
+                               f"{', '.join(contract.BacktestOrder)}")
             if limit is not None and not COUNT_PATTERN.fullmatch(limit):
                 raise BadQuery(f"limit {limit!r} is not a whole number above 0")
-            return simulation.trades(q["key"], *_days_between(q["from"], q["to"]),
-                                     contract.SimulationOrder(order), limit and int(limit))
+            return backtest.trades(q["key"], *_days_between(q["from"], q["to"]),
+                                   contract.BacktestOrder(order), limit and int(limit))
 
-        self._simulation_answer(200, read)
+        self._backtest_answer(200, read)
 
-    def _simulation_change(self, path: str) -> None:
-        """POST /simulation/run {"rules", "from", "to"}: calculate what is missing, 202
-        simulation-run-v1. POST /simulation/sets {"title", "about", "from_ai", "rules"}: save a
-        set, or with "id" and "saved_at" replace the one last saved then, 200 simulation-v1."""
-        settings = self.server.settings.history_simulation
+    def _backtest_change(self, path: str) -> None:
+        """POST /backtest/run {"rules", "from", "to"}: calculate what is missing, 202
+        backtest-run-v1. POST /backtest/sets {"title", "about", "from_ai", "rules"}: save a
+        set, or with "id" and "saved_at" replace the one last saved then, 200 backtest-v1."""
+        settings = self.server.settings.backtest
         body = self._read_json_body(
-            max_bytes=None if isinstance(settings, str) else settings.runs.simulation_request_bytes)
+            max_bytes=None if isinstance(settings, str) else settings.runs.backtest_request_bytes)
         if body is None:
             return
         rules = body.get("rules")
         named = isinstance(rules, list) and all(
             isinstance(r, dict) and set(r) == {"group", "rule", "value"}
             and all(isinstance(v, str) for v in r.values()) for r in rules)
-        if path == SIMULATION_RUN:
+        if path == BACKTEST_RUN:
             fits = set(body) == {"rules", "from", "to"} \
                 and isinstance(body["from"], str) and isinstance(body["to"], str)
         else:
@@ -3852,22 +3852,22 @@ class Handler(BaseHTTPRequestHandler):
             self._error("bad_request", "the body has a missing, unknown or wrong field")
             return
         words = [(r["group"], r["rule"], r["value"]) for r in rules]
-        if path == SIMULATION_RUN:
-            self._simulation_answer(202, lambda simulation: simulation.start(
+        if path == BACKTEST_RUN:
+            self._backtest_answer(202, lambda backtest: backtest.start(
                 words, *_days_between(body["from"], body["to"])))
         else:
-            self._simulation_answer(200, lambda simulation: simulation.save(
+            self._backtest_answer(200, lambda backtest: backtest.save(
                 body["title"], body["about"], body["from_ai"], body.get("id"),
                 _time(body["saved_at"]) if "saved_at" in body else None, words))
 
-    def _cancel_simulation(self, simulation: Simulation) -> Any:
-        """DELETE /simulation/run?key=&from=&to=: 200 simulation-run-v1, no longer running."""
+    def _cancel_backtest(self, backtest: Backtest) -> Any:
+        """DELETE /backtest/run?key=&from=&to=: 200 backtest-run-v1, no longer running."""
         q = _query(urlsplit(self.path).query, frozenset({"key", "from", "to"}))
-        return simulation.cancel(q["key"], *_days_between(q["from"], q["to"]))
+        return backtest.cancel(q["key"], *_days_between(q["from"], q["to"]))
 
-    def _delete_simulation_set(self, simulation: Simulation) -> Any:
-        """DELETE /simulation/sets?id=: 200 simulation-v1 without it."""
-        return simulation.delete(_query(urlsplit(self.path).query, frozenset({"id"}))["id"])
+    def _delete_backtest_set(self, backtest: Backtest) -> Any:
+        """DELETE /backtest/sets?id=: 200 backtest-v1 without it."""
+        return backtest.delete(_query(urlsplit(self.path).query, frozenset({"id"}))["id"])
 
     def _history(self, path: str) -> None:
         """GET /days, /days/<YYYY-MM-DD>, /bars?symbol=&date=, /performance?from=&to=:
@@ -4563,10 +4563,10 @@ def _key_relay(cfg: Config) -> keyrelay.RelaySettings | None:
                                            keys.max_request_bytes), keys.max_request_bytes)
 
 
-def _history_simulation(cfg: Config, config_path: Path | None) -> SimulationSettings | str:
+def _backtest(cfg: Config, config_path: Path | None) -> BacktestSettings | str:
     try:
-        return SimulationSettings.from_config(cfg, config_path)
-    except SimulationUnavailable as exc:
+        return BacktestSettings.from_config(cfg, config_path)
+    except BacktestUnavailable as exc:
         return safe_cause(exc)
 
 

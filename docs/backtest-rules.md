@@ -1,17 +1,17 @@
-# History simulation (simulated)
+# Backtest of rules (simulated)
 
 The operator apps let the owner open a past day of the whole market, see which stocks rose and
-fell, and check what a set of rules would have bought and sold. `tickr.simulation` holds the parts
-of it that run on the bot's server. It never trades and never changes the bot's own rules.
+fell, and check what a set of rules would have bought and sold. `tickr.backtest.rules` holds the
+parts of it that run on the bot's server. It never trades and never changes the bot's own rules.
 
-It differs from the other two tools: `docs/replay.md` runs one strategy over chosen bars files,
-`docs/backtest.md` runs a frozen strategy over stored days and writes a report. The simulation is
-interactive: it must answer in seconds for a set of rules the person has just changed.
+It is one of the two ways to run the backtest. The other, `docs/backtest.md`, runs a frozen strategy
+over stored days and writes a report. This one is interactive: it must answer in seconds for a set
+of rules the person has just changed.
 
 ## Day files
 
 One file per session, `YYYY-MM-DD.jsonl.gz`, holding every stock a rule could buy that day. The
-format is in `src/tickr/simulation/days.py`, the limits in `config/simulation.toml`:
+format is in `src/tickr/backtest/rules/days.py`, the limits in `config/backtest.toml`:
 
 - every common stock and ADR that was at least `min_high_percent` above its previous close at some
   minute between 04:00 and 20:00 New York, above the floors of price and money traded;
@@ -38,11 +38,11 @@ written into each file's header, so a reader can tell.
 ## Import
 
 ```
-python -m tickr.simulation import --bars DIR --splits FILE --types FILE \
+python -m tickr.backtest rules-import --bars DIR --splits FILE --types FILE \
   --from 2024-01-03 --to 2024-12-31 --out DIR
 ```
 
-The inputs are described at the top of `src/tickr/simulation/importer.py`. Each day needs the
+The inputs are described at the top of `src/tickr/backtest/rules/importer.py`. Each day needs the
 minute file of its previous session too, so the first day needs one file from before it; the first
 session after a sealed range cannot be built, because its previous session is sealed. Days that
 already have a file are skipped, so a stopped import is started again with the same command. Delete
@@ -50,15 +50,15 @@ a day's file to build it again.
 
 ## Rules
 
-`config/simulation-rules.toml` lists every rule with its limits, the lengths of the indicators and
+`config/backtest-rules.toml` lists every rule with its limits, the lengths of the indicators and
 the built-in sets. A set arrives as `{"entry": {...}, "exit": {...}, "money": {...}}` with the same
-names; `rules.py` refuses an unknown name or a value outside its limits and never adjusts one. All
+names; `book.py` refuses an unknown name or a value outside its limits and never adjusts one. All
 entry rules that are on must hold on the same finished minute; the first exit that comes true sells.
 
 Since the list of stocks in a day file is chosen by how far they rose, an entry rule can not ask for
 less than the file holds (`rise_percent`, `price_usd`, `traded_usd`).
 
-"Bot now" is close to price-action-v3, not the same: the simulation has minute bars of trades only.
+"Bot now" is close to price-action-v3, not the same: the backtest has minute bars of trades only.
 What the strategy itself would do is a question for `docs/replay.md`.
 
 ## Money
@@ -74,7 +74,7 @@ are not modelled, and nobody else's order reacts to ours.
 ## Results and saved sets
 
 ```
-python -m tickr.simulation run --days DIR --results DIR --rules FILE --from 2024-01-03 --to 2024-12-31
+python -m tickr.backtest rules-run --days DIR --results DIR --rules FILE --from 2024-01-03 --to 2024-12-31
 ```
 
 calculates the days of the range that have no result yet for these rules. Results are a cache

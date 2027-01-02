@@ -5,7 +5,9 @@ api_key_variable`); `select`, `run` and `lab` are offline.
 
 `run` and `select` refuse the sealed exam window (research/sealed.py). `lab` is `run` as the API
 starts it for the app's Lab, over the recent days of the nightly folder; the fetch steps store any
-day (`fetch-all` seeds the nightly folder), and `run` refuses a folder that holds a sealed one."""
+day (`fetch-all` seeds the nightly folder), and `run` refuses a folder that holds a sealed one.
+
+The `rules-` steps try a set of rules instead of a strategy (rules/steps.py)."""
 
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ from pathlib import Path
 from tickr import config
 from tickr.backtest import fetch, massive
 from tickr.backtest.errors import BacktestError
+from tickr.backtest.rules import steps as rules
 from tickr.backtest.sessions import sessions_before
 from tickr.backtest.settings import BacktestSettings, load_settings
 from tickr.backtest.universe import (
@@ -117,7 +120,8 @@ def runs_from_pool(cfg: Config, out: Path, history_sessions: int) -> dict[str, l
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m tickr.backtest",
-                                     description="SIMULATED backtest over past gainers.")
+                                     description="SIMULATED backtest of a strategy or of a set of "
+                                                 "rules over past days.")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"))
     parser.add_argument("--settings", type=Path, default=None,
                         help="backtest settings (default: backtest.toml beside --config)")
@@ -158,19 +162,22 @@ def build_parser() -> argparse.ArgumentParser:
                          help="with --last-sessions: the window ends at this pool day instead "
                               "of the pool's last day (--last-sessions 1 --end-day D replays "
                               "day D)")
+    rules.add_steps(sub)
     return parser
 
 
 # Every step of the parser; each is named in one [sealed] list of config/research.toml.
 COMMANDS = frozenset(f"{TOOL} {step}" for step in (
     "fetch-universe", "fetch-daily", "select", "fetch-minutes", "fetch-all", "nightly", "run",
-    "lab"))
+    "lab", *rules.STEPS))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         check_command(f"{TOOL} {args.step}", COMMANDS)
+        if args.step in rules.STEPS:
+            return rules.main(args)
         cfg = config.load(args.config)
         settings = load_settings(config.beside(args.config, args.settings, "backtest.toml"))
         replay_settings = load_replay_settings(

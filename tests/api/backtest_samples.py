@@ -1,4 +1,4 @@
-"""Two made-up past days and the real simulation of them, for the /simulation tests and fixtures."""
+"""Two made-up past days and the real backtest of them, for the /backtest tests and fixtures."""
 
 from __future__ import annotations
 
@@ -13,10 +13,10 @@ from typing import Any
 
 from tickr import config
 from tickr.api import contract
-from tickr.api.simulation import Simulation, SimulationSettings
-from tickr.simulation.__main__ import main
-from tickr.simulation.days import FORMAT, Bar, DayHeader, Stock, write_day
-from tickr.simulation.rules import GROUPS, load_book, rules_as_mapping
+from tickr.api.backtest import Backtest, BacktestSettings
+from tickr.backtest.__main__ import main
+from tickr.backtest.rules.book import GROUPS, load_book, rules_as_mapping
+from tickr.backtest.rules.days import FORMAT, Bar, DayHeader, Stock, write_day
 
 from .samples import T0
 
@@ -31,7 +31,7 @@ class Finished:
     """A child that has done all its work by the time it is started."""
 
     def __init__(self, command: list[str], **_: Any) -> None:
-        self.code = main(command[command.index("tickr.simulation") + 1:])
+        self.code = main(command[command.index("tickr.backtest") + 1:])
 
     def wait(self) -> int:
         return self.code
@@ -58,13 +58,13 @@ def write_days(folder: Path) -> None:
                                     1, 5.0, 1.0, 1e6, len(stocks)), stocks)
 
 
-def simulation(root: Path, now: datetime = SATURDAY, spawn: Callable[..., Any] = Finished
-               ) -> Simulation:
+def backtest(root: Path, now: datetime = SATURDAY, spawn: Callable[..., Any] = Finished
+             ) -> Backtest:
     calendar = root / "config" / "calendar"
     if not calendar.exists():
         shutil.copytree(ROOT / "config" / "calendar", calendar)
-    settings = SimulationSettings.from_config(config.load(CONFIG, root=root), CONFIG)
-    made = Simulation(settings, lambda: now, spawn)
+    settings = BacktestSettings.from_config(config.load(CONFIG, root=root), CONFIG)
+    made = Backtest(settings, lambda: now, spawn)
     if not made.days_folder.exists():
         write_days(made.days_folder)
     return made
@@ -72,7 +72,7 @@ def simulation(root: Path, now: datetime = SATURDAY, spawn: Callable[..., Any] =
 
 def words(**changes: dict[str, Any]) -> list[tuple[str, str, str]]:
     """Simple rules every sample stock can be judged by."""
-    book = load_book(CONFIG.parent / "simulation-rules.toml")
+    book = load_book(CONFIG.parent / "backtest-rules.toml")
     raw = rules_as_mapping(book.sets[0].rules, book)
     raw["entry"] = {"rise_percent": 10, "price_usd": 1, "traded_usd": 5_000_000,
                     "from_time": "09:35", "to_time": "15:30", "buys_per_stock": 1,
@@ -87,8 +87,8 @@ def words(**changes: dict[str, Any]) -> list[tuple[str, str, str]]:
 def documents() -> dict[str, object]:
     """What the routes answer for the sample days, as the apps' fixtures."""
     with tempfile.TemporaryDirectory() as folder:
-        made = simulation(Path(folder))
-        empty = simulation(Path(folder), spawn=lambda *_, **__: _Waiting())
+        made = backtest(Path(folder))
+        empty = backtest(Path(folder), spawn=lambda *_, **__: _Waiting())
         running = empty.start(words(), FIRST, LAST)
         empty.cancel(running.key, FIRST, LAST)
         done = made.start(words(), FIRST, LAST)
@@ -99,19 +99,19 @@ def documents() -> dict[str, object]:
             saved, id="8a6f1b0d9c7a5e3f3f0c9a1e5b7d4c2a", title="Older rules", from_ai=True,
             rules=None)
         return {
-            "simulation-v1": dataclasses.replace(
+            "backtest-v1": dataclasses.replace(
                 state, sets=(*state.sets[:-1], saved, out_of_limits)),
-            "simulation-run-v1": done,
-            "simulation-run-v1.running": running,
-            "simulation-run-v1.failed": dataclasses.replace(
-                running, state=contract.SimulationRunState.FAILED,
+            "backtest-run-v1": done,
+            "backtest-run-v1.running": running,
+            "backtest-run-v1.failed": dataclasses.replace(
+                running, state=contract.BacktestRunState.FAILED,
                 cause="day_unreadable: 2024-01-05: stock"),
-            "simulation-trades-v1": made.trades(done.key, FIRST, LAST,
-                                                contract.SimulationOrder.BEST, 2),
-            "simulation-day-v1": made.day(FIRST, done.key),
-            "simulation-day-v1.no-rules": made.day(FIRST, None),
-            "simulation-stock-v1": made.stock(FIRST, "ABCD", done.key),
-            "simulation-stock-v1.not-bought": made.stock(FIRST, "WXYZ", done.key),
+            "backtest-trades-v1": made.trades(done.key, FIRST, LAST,
+                                              contract.BacktestOrder.BEST, 2),
+            "backtest-day-v1": made.day(FIRST, done.key),
+            "backtest-day-v1.no-rules": made.day(FIRST, None),
+            "backtest-stock-v1": made.stock(FIRST, "ABCD", done.key),
+            "backtest-stock-v1.not-bought": made.stock(FIRST, "WXYZ", done.key),
         }
 
 

@@ -2924,16 +2924,16 @@ class LabReplayV1:
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
 
 
-# ---------------------------------------------------------------- history simulation (simulated)
+# ---------------------------------------------------------------- backtest of rules (simulated)
 
 
-class SimulationRuleGroup(StrEnum):
+class BacktestRuleGroup(StrEnum):
     ENTRY = "entry"  # all that are on must hold on one finished minute
     EXIT = "exit"  # the first that comes true sells
     MONEY = "money"
 
 
-class SimulationUnit(StrEnum):
+class BacktestUnit(StrEnum):
     USD = "usd"
     PERCENT = "percent"
     TIMES = "times"
@@ -2944,24 +2944,24 @@ class SimulationUnit(StrEnum):
 
 
 @dataclass(frozen=True)
-class SimulationRuleV1:
+class BacktestRuleV1:
     """One rule that is on. `value` in the unit of its limit: a number in plain digits, a New York
     time "HH:MM", or "true"."""
 
-    group: SimulationRuleGroup
+    group: BacktestRuleGroup
     rule: str
     value: str
 
 
 @dataclass(frozen=True)
-class SimulationLimitV1:
+class BacktestLimitV1:
     """What one rule accepts, in the order the apps list them. `low`, `high` and `start` (the value
-    it gets when switched on) are written like `SimulationRuleV1.value`, `step` is a number
+    it gets when switched on) are written like `BacktestRuleV1.value`, `step` is a number
     (minutes for a time); all four are null for a flag. `optional`: it can be off."""
 
-    group: SimulationRuleGroup
+    group: BacktestRuleGroup
     rule: str
-    unit: SimulationUnit
+    unit: BacktestUnit
     optional: bool
     low: str | None
     high: str | None
@@ -2970,7 +2970,7 @@ class SimulationLimitV1:
 
 
 @dataclass(frozen=True)
-class SimulationSetV1:
+class BacktestSetV1:
     """A set of rules. A built-in one never changes. `rules` is null when a saved set no longer
     fits the limits: it can be deleted, not run."""
 
@@ -2980,12 +2980,12 @@ class SimulationSetV1:
     built_in: bool
     from_ai: bool
     saved_at: datetime | None
-    rules: tuple[SimulationRuleV1, ...] | None
+    rules: tuple[BacktestRuleV1, ...] | None
 
 
 @dataclass(frozen=True)
-class SimulationHistoryDayV1:
-    """A past session of the whole market. `stocks`: how many of it the simulation holds."""
+class BacktestHistoryDayV1:
+    """A past session of the whole market. `stocks`: how many of it the backtest holds."""
 
     day: date
     rose: int
@@ -2994,25 +2994,25 @@ class SimulationHistoryDayV1:
 
 
 @dataclass(frozen=True)
-class SimulationV1:
-    """GET /simulation: what can be simulated. `available_at`: while the bot's trading day refuses
+class BacktestV1:
+    """GET /backtest: what can be backtested. `available_at`: while the bot's trading day refuses
     a new calculation, its extended close; null when one may start now."""
 
-    days: tuple[SimulationHistoryDayV1, ...]  # oldest first; empty: no history on this server
-    limits: tuple[SimulationLimitV1, ...]
-    sets: tuple[SimulationSetV1, ...]  # built-in first, then saved, oldest first
+    days: tuple[BacktestHistoryDayV1, ...]  # oldest first; empty: no history on this server
+    limits: tuple[BacktestLimitV1, ...]
+    sets: tuple[BacktestSetV1, ...]  # built-in first, then saved, oldest first
     available_at: datetime | None
     api_version: int = _const(API_VERSION)
 
 
-class SimulationRunState(StrEnum):
+class BacktestRunState(StrEnum):
     IDLE = "idle"  # days are missing and nothing calculates them
     RUNNING = "running"
     DONE = "done"  # every day of the range has a result
     FAILED = "failed"  # `cause` says why
 
 
-class SimulationExit(StrEnum):
+class BacktestExit(StrEnum):
     STOP = "stop"
     TRAIL = "trail"
     TARGET = "target"
@@ -3024,7 +3024,7 @@ class SimulationExit(StrEnum):
 
 
 @dataclass(frozen=True)
-class SimulationSummaryV1:
+class BacktestSummaryV1:
     """SIMULATED totals. `slippage_usd` is already taken from `net_usd`; spread and fees are not
     counted. `gained_usd` and `lost_usd` are both zero or above."""
 
@@ -3042,59 +3042,59 @@ class SimulationSummaryV1:
 
 
 @dataclass(frozen=True)
-class SimulationRunDayV1:
+class BacktestRunDayV1:
     day: date
     buys: int
     net_usd: Decimal
 
 
 @dataclass(frozen=True)
-class SimulationExitTotalV1:
-    exit: SimulationExit
+class BacktestExitTotalV1:
+    exit: BacktestExit
     trades: int
     net_usd: Decimal
 
 
 @dataclass(frozen=True)
-class SimulationPointV1:
+class BacktestPointV1:
     at: datetime
     total_usd: Decimal
 
 
 @dataclass(frozen=True)
-class SimulationRunV1:
-    """POST and GET /simulation/run: one set of rules over a range of days, SIMULATED. `key` names
+class BacktestRunV1:
+    """POST and GET /backtest/run: one set of rules over a range of days, SIMULATED. `key` names
     the rules in the other routes. While `state` is not done, everything below `cause` covers the
     days counted so far."""
 
     key: str
-    rules: tuple[SimulationRuleV1, ...]
+    rules: tuple[BacktestRuleV1, ...]
     first_day: date
     last_day: date
-    state: SimulationRunState
+    state: BacktestRunState
     days_total: int
     days_done: int
-    available_at: datetime | None  # as in simulation-v1
+    available_at: datetime | None  # as in backtest-v1
     cause: str | None
-    summary: SimulationSummaryV1
-    days: tuple[SimulationRunDayV1, ...]
-    exits: tuple[SimulationExitTotalV1, ...]
+    summary: BacktestSummaryV1
+    days: tuple[BacktestRunDayV1, ...]
+    exits: tuple[BacktestExitTotalV1, ...]
     closed_up_usd: Decimal  # result of the trades in stocks that closed the day higher
     closed_down_usd: Decimal
-    curve: tuple[SimulationPointV1, ...]  # running total, one point a trade or a day
+    curve: tuple[BacktestPointV1, ...]  # running total, one point a trade or a day
     api_version: int = _const(API_VERSION)
 
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
 
 
 @dataclass(frozen=True)
-class SimulationStopV1:
+class BacktestStopV1:
     since: datetime
     price: Decimal
 
 
 @dataclass(frozen=True)
-class SimulationTradeV1:
+class BacktestTradeV1:
     """One SIMULATED trade. `signal_at`: the minute on which all entry rules held; the buy is at
     the stock's next trade. `stops`: the stop price by change, for the chart; empty in lists of
     several days. `highest_price`: from the buy until everything is sold, sold before or not."""
@@ -3107,35 +3107,35 @@ class SimulationTradeV1:
     shares: int
     sold_at: datetime
     sell_price: Decimal
-    exit: SimulationExit
+    exit: BacktestExit
     net_usd: Decimal
     slippage_usd: Decimal
     change_percent: Decimal  # the stock's day
     highest_price: Decimal
-    stops: tuple[SimulationStopV1, ...]
+    stops: tuple[BacktestStopV1, ...]
 
 
-class SimulationOrder(StrEnum):
+class BacktestOrder(StrEnum):
     TIME = "time"
     BEST = "best"
     WORST = "worst"
 
 
 @dataclass(frozen=True)
-class SimulationTradesV1:
-    """GET /simulation/trades. `total`: how many the range has; `trades`: the first of them in
+class BacktestTradesV1:
+    """GET /backtest/trades. `total`: how many the range has; `trades`: the first of them in
     `order`, at most `limit`."""
 
     key: str
     first_day: date
     last_day: date
-    order: SimulationOrder
+    order: BacktestOrder
     total: int
-    trades: tuple[SimulationTradeV1, ...]
+    trades: tuple[BacktestTradeV1, ...]
     api_version: int = _const(API_VERSION)
 
 
-class SimulationRefusal(StrEnum):
+class BacktestRefusal(StrEnum):
     """Why a buy did not happen although every entry rule held."""
 
     POSITIONS = "positions"
@@ -3147,7 +3147,7 @@ class SimulationRefusal(StrEnum):
 
 
 @dataclass(frozen=True)
-class SimulationStockRowV1:
+class BacktestStockRowV1:
     """One stock of a day. `line`: evenly spaced closes of the whole day. With rules: `net_usd` of
     its trades (null without one) and `refusal` when a buy was signalled and did not happen."""
 
@@ -3157,12 +3157,12 @@ class SimulationStockRowV1:
     line: tuple[Decimal, ...]
     buys: int
     net_usd: Decimal | None
-    refusal: SimulationRefusal | None
+    refusal: BacktestRefusal | None
 
 
 @dataclass(frozen=True)
-class SimulationDayV1:
-    """GET /simulation/day: the gainers and losers of a past day, biggest rise first. `counted`:
+class BacktestDayV1:
+    """GET /backtest/day: the gainers and losers of a past day, biggest rise first. `counted`:
     the rules named by `key` have a result for it (false without `key`)."""
 
     day: date
@@ -3170,13 +3170,13 @@ class SimulationDayV1:
     counted: bool
     rose: int
     fell: int
-    stocks: tuple[SimulationStockRowV1, ...]
-    trades: tuple[SimulationTradeV1, ...]
+    stocks: tuple[BacktestStockRowV1, ...]
+    trades: tuple[BacktestTradeV1, ...]
     api_version: int = _const(API_VERSION)
 
 
 @dataclass(frozen=True)
-class SimulationCheckV1:
+class BacktestCheckV1:
     """One entry rule on one minute: what it measured and what it asked for, null when it could
     not be judged yet."""
 
@@ -3187,17 +3187,17 @@ class SimulationCheckV1:
 
 
 @dataclass(frozen=True)
-class SimulationMomentV1:
+class BacktestMomentV1:
     """The entry rules on one minute: a trade's signal, or for a stock never bought the minute a
     buy was refused or came closest."""
 
     at: datetime
-    refusal: SimulationRefusal | None
-    checks: tuple[SimulationCheckV1, ...]
+    refusal: BacktestRefusal | None
+    checks: tuple[BacktestCheckV1, ...]
 
 
 @dataclass(frozen=True)
-class SimulationSpanV1:
+class BacktestSpanV1:
     """Traded minutes in a row: from the start of the first to the end of the last."""
 
     since: datetime
@@ -3205,19 +3205,19 @@ class SimulationSpanV1:
 
 
 @dataclass(frozen=True)
-class SimulationSignalV1:
+class BacktestSignalV1:
     """When one entry rule held on this stock. `used`: it is one of the rules named by `key`;
     otherwise it is judged by `value`, its limit's `start`. `value` is null for a flag."""
 
     rule: str
     used: bool
     value: str | None
-    spans: tuple[SimulationSpanV1, ...]
+    spans: tuple[BacktestSpanV1, ...]
 
 
 @dataclass(frozen=True)
-class SimulationStockV1:
-    """GET /simulation/stock: one stock's past day for the chart. The lines have one value a bar.
+class BacktestStockV1:
+    """GET /backtest/stock: one stock's past day for the chart. The lines have one value a bar.
     `moments`: one per trade in the order of `trades`; for a stock never bought one, or none when
     it did not trade in the buying hours. Both are empty without `key` or its result. `signals`:
     every entry rule that is judged by the minute, in the order of the limits."""
@@ -3233,9 +3233,9 @@ class SimulationStockV1:
     vwap: tuple[Decimal, ...]
     fast_average: tuple[Decimal, ...]
     slow_average: tuple[Decimal, ...]
-    trades: tuple[SimulationTradeV1, ...]
-    moments: tuple[SimulationMomentV1, ...]
-    signals: tuple[SimulationSignalV1, ...]
+    trades: tuple[BacktestTradeV1, ...]
+    moments: tuple[BacktestMomentV1, ...]
+    signals: tuple[BacktestSignalV1, ...]
     api_version: int = _const(API_VERSION)
 
 
@@ -4563,11 +4563,11 @@ SCHEMA_TYPES: dict[str, type] = {
     "day-events-v1": DayEventsV1,
     "advisor-runs-v1": AdvisorRunsV1,
     "lab-replay-v1": LabReplayV1,
-    "simulation-v1": SimulationV1,
-    "simulation-run-v1": SimulationRunV1,
-    "simulation-trades-v1": SimulationTradesV1,
-    "simulation-day-v1": SimulationDayV1,
-    "simulation-stock-v1": SimulationStockV1,
+    "backtest-v1": BacktestV1,
+    "backtest-run-v1": BacktestRunV1,
+    "backtest-trades-v1": BacktestTradesV1,
+    "backtest-day-v1": BacktestDayV1,
+    "backtest-stock-v1": BacktestStockV1,
     "trade-whatif-v1": TradeWhatIfV1,
     "explain-v1": ExplainV1,
     "observers-v1": ObserversV1,

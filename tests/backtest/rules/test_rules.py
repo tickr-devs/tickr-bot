@@ -1,4 +1,4 @@
-"""The rules of a simulation: what is accepted, what is refused, and the built-in sets."""
+"""The rules of a backtest: what is accepted, what is refused, and the built-in sets."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import tomllib
 
 import pytest
 
-from tickr.simulation.errors import SimulationRefused
-from tickr.simulation.rules import book_from_mapping, parse_rules, rules_as_mapping
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.book import book_from_mapping, parse_rules, rules_as_mapping
 
 from .helpers import BOOK, BOOK_FILE, RULES
 
@@ -21,7 +21,7 @@ def changed(group: str, **values) -> dict:
 
 
 def refused(raw) -> str:
-    with pytest.raises(SimulationRefused) as caught:
+    with pytest.raises(BacktestRefused) as caught:
         parse_rules(raw, BOOK)
     assert caught.value.cause == "rules_invalid"
     return caught.value.detail
@@ -92,6 +92,6 @@ def test_another_shape_is_refused(raw):
 def test_a_damaged_rule_file_is_refused(damage):
     data = tomllib.loads(BOOK_FILE.read_text("utf-8"))
     damage(data)
-    with pytest.raises(SimulationRefused) as caught:
+    with pytest.raises(BacktestRefused) as caught:
         book_from_mapping(data)
     assert caught.value.cause == "settings_invalid"

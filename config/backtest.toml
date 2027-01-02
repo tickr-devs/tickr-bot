@@ -1,5 +1,5 @@
-# Settings of the offline backtest tool (python -m tickr.backtest). Every result is SIMULATED.
-# Read only by src/tickr/backtest/; the trading bot never reads this file. See docs/backtest.md.
+# Settings of the backtest (python -m tickr.backtest). Every result is SIMULATED. [backtest]: a strategy over past gainers; the other tables: a set of rules (docs/backtest-rules.md).
+# Read by src/tickr/backtest/ and the api server; the trading bot never reads this file. See docs/backtest.md.
 # Universe lists and request sizes come from config/bot.toml, fills and history depth from config/replay.toml.
 # Liquidity rules are the strategy's own (strategies/<name>/strategy.toml [liquidity]); the pool uses the active
 # strategy's (bot.toml [strategy] active).
@@ -88,3 +88,51 @@ nightly_min_free_disk_mb = 5000
 # A night stops (and keeps its finished steps) this many minutes before the next session's pre-market open (the bot's
 # start), so it never shares the CPU, the disk or the network with the bot; minutes; read by backtest/nightly.py.
 nightly_stop_minutes_before_open = 120
+
+[days]
+# First day that can be imported (New York date); the early closes below are listed from it on; read by backtest/rules/importer.py.
+first_day = 2024-01-01
+# Days the US exchanges closed at 13:00 (New York dates, NYSE Group holiday releases of 2023-11-10 and 2024-11-08): the bot does not trade them, so they have no day file; read by backtest/rules/importer.py.
+early_closes = [2024-07-03, 2024-11-29, 2024-12-24, 2025-07-03, 2025-11-28, 2025-12-24, 2026-11-27, 2026-12-24]
+# First minute of a day file, New York wall time (the bot's first trading minute); read by backtest/rules/importer.py.
+first_minute = "04:00"
+# End of a day file, New York wall time, excluded (the bot is flat by then); read by backtest/rules/importer.py.
+end_minute = "20:00"
+# Start of the regular session, New York wall time; read by backtest/rules/importer.py.
+regular_open = "09:30"
+# End of the regular session, New York wall time, excluded; the previous close is the last trade before it; read by backtest/rules/importer.py.
+regular_close = "16:00"
+# End of the regular session on an early close, New York wall time, excluded; read by backtest/rules/importer.py.
+early_close = "13:00"
+# A stock is in the day file when its highest price is at least this many percent above the previous close; written into the file's header, because the file does not hold every stock a rule asking for less could buy; percent; read by backtest/rules/importer.py.
+min_high_percent = 5
+# Stocks with the deepest fall at the close (the last regular minute traded, or the last minute of all without one) that are in the day file too, for the list of losers; count; read by backtest/rules/importer.py.
+losers_kept = 40
+# A stock whose highest price of the day is below this is left out; US dollars; read by backtest/rules/importer.py.
+min_price_usd = 1
+# A stock that traded less than this in the day (price x shares, all minutes of the file) is left out; US dollars; read by backtest/rules/importer.py.
+min_volume_usd = 1000000
+
+[runs]
+# Folder of the backtest under [run] data_dir: days/ (day files), results/ (kept results) and sets.json (saved sets); read by api/backtest.py.
+folder = "backtest-rules"
+# `nice` increment of a running backtest (0-19, higher = lower CPU priority), so it never starves the bot; read by api/backtest.py.
+run_niceness = 19
+# true = a backtest that has to calculate is refused during the bot's trading day (calendar: pre-market open to extended close), to keep the CPU for the bot; kept results are shown at any time; read by api/backtest.py.
+backtest_outside_session_only = true
+# Points of the small price line of one stock in the list of a day; count; read by api/backtest.py.
+line_points = 40
+# Trades in one answer, at most; count; read by api/backtest.py.
+trades_per_answer = 500
+# Largest body of a request that starts a backtest or saves a set; bytes; read by api/server.py.
+backtest_request_bytes = 8192
+# Trades above which the curve of a result has one point a day instead of one a trade; count; read by api/backtest.py.
+curve_trades = 1000
+# Space the kept results may take; the sets of rules used longest ago go first, and are calculated again when asked for; megabytes (1024 x 1024 bytes); read by backtest/rules/store.py.
+results_mb = 200
+# Sets of rules a person can save, at most; count; read by backtest/rules/sets.py.
+saved_sets = 50
+# Length of a saved set's title, at most; characters; read by backtest/rules/sets.py.
+title_characters = 40
+# Length of a saved set's description, at most; characters; read by backtest/rules/sets.py.
+about_characters = 400

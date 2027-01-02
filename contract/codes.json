@@ -582,9 +582,83 @@
   "authorization_missing": [
    []
   ],
+  "backtest_cannot_start": [
+   [
+    "error"
+   ]
+  ],
+  "backtest_day_missing": [
+   [
+    "days"
+   ]
+  ],
+  "backtest_day_sealed": [
+   [
+    "day"
+   ]
+  ],
+  "backtest_day_unreadable": [
+   [
+    "detail"
+   ]
+  ],
   "backtest_refused": [
    [
     "detail"
+   ]
+  ],
+  "backtest_rules_invalid": [
+   [
+    "detail"
+   ]
+  ],
+  "backtest_rules_missing": [
+   []
+  ],
+  "backtest_set_changed": [
+   []
+  ],
+  "backtest_set_characters": [
+   [
+    "field"
+   ]
+  ],
+  "backtest_set_empty": [
+   [
+    "field"
+   ]
+  ],
+  "backtest_set_invalid": [
+   [
+    "field",
+    "most"
+   ]
+  ],
+  "backtest_set_missing": [
+   []
+  ],
+  "backtest_set_title_taken": [
+   []
+  ],
+  "backtest_sets_full": [
+   [
+    "most"
+   ]
+  ],
+  "backtest_sets_unreadable": [
+   [
+    "detail"
+   ]
+  ],
+  "backtest_settings_invalid": [
+   [
+    "detail"
+   ]
+  ],
+  "backtest_stock_missing": [
+   [
+    "day",
+    "symbol"
    ]
   ],
   "bars_end": [
@@ -1554,26 +1628,6 @@
   "sign_in_too_old": [
    []
   ],
-  "simulation_cannot_start": [
-   [
-    "error"
-   ]
-  ],
-  "simulation_day_missing": [
-   [
-    "days"
-   ]
-  ],
-  "simulation_day_sealed": [
-   [
-    "day"
-   ]
-  ],
-  "simulation_day_unreadable": [
-   [
-    "detail"
-   ]
-  ],
   "simulation_failed": [
    [
     "detail",
@@ -1583,60 +1637,6 @@
   "simulation_refused": [
    [
     "detail"
-   ]
-  ],
-  "simulation_rules_invalid": [
-   [
-    "detail"
-   ]
-  ],
-  "simulation_rules_missing": [
-   []
-  ],
-  "simulation_set_changed": [
-   []
-  ],
-  "simulation_set_characters": [
-   [
-    "field"
-   ]
-  ],
-  "simulation_set_empty": [
-   [
-    "field"
-   ]
-  ],
-  "simulation_set_invalid": [
-   [
-    "field",
-    "most"
-   ]
-  ],
-  "simulation_set_missing": [
-   []
-  ],
-  "simulation_set_title_taken": [
-   []
-  ],
-  "simulation_sets_full": [
-   [
-    "most"
-   ]
-  ],
-  "simulation_sets_unreadable": [
-   [
-    "detail"
-   ]
-  ],
-  "simulation_settings_invalid": [
-   [
-    "detail"
-   ]
-  ],
-  "simulation_stock_missing": [
-   [
-    "day",
-    "symbol"
    ]
   ],
   "skipped_overlap": [

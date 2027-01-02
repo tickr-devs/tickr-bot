@@ -24,11 +24,11 @@ from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
-from tickr.simulation.days import day_path, read_day, refuse_sealed_day
-from tickr.simulation.engine import ENGINE, DayResult, NotBought, Trade, run_day
-from tickr.simulation.errors import SimulationRefused
-from tickr.simulation.files import write_whole
-from tickr.simulation.rules import RuleBook, Rules, rules_as_mapping
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.book import RuleBook, Rules, rules_as_mapping
+from tickr.backtest.rules.days import day_path, read_day, refuse_sealed_day
+from tickr.backtest.rules.engine import ENGINE, DayResult, NotBought, Trade, run_day
+from tickr.backtest.rules.files import write_whole
 
 # Only folders named like a key are ever deleted, whatever the folder is set to.
 KEY = re.compile(r"[0-9a-f]{32}")
@@ -45,7 +45,7 @@ def _source(days: Path, day: date) -> list[int]:
     try:
         stat = day_path(days, day).stat()
     except OSError as exc:
-        raise SimulationRefused("day_missing", day.isoformat()) from exc
+        raise BacktestRefused("day_missing", day.isoformat()) from exc
     return [stat.st_size, stat.st_mtime_ns]
 
 
@@ -122,7 +122,7 @@ class ResultStore:
                 total -= size - left
 
 
-def simulate(days: Path, store: ResultStore, rules: Rules, book: RuleBook,
+def backtest(days: Path, store: ResultStore, rules: Rules, book: RuleBook,
              wanted: Iterable[date]) -> int:
     """Calculates the days that have no result yet; returns how many it did. The folder is trimmed
     after a refused day too: the days before it have left their results."""

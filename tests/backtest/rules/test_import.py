@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
+from tickr.backtest import __main__ as cli
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.days import Bar, list_days, read_day, read_header
+from tickr.backtest.rules.importer import Inputs, import_days, plan
+from tickr.backtest.rules.settings import settings_from_mapping
 from tickr.research.errors import ResearchError
-from tickr.simulation import __main__ as cli
-from tickr.simulation.days import Bar, list_days, read_day, read_header
-from tickr.simulation.errors import SimulationRefused
-from tickr.simulation.importer import Inputs, import_days, plan
-from tickr.simulation.settings import settings_from_mapping
 
 from .helpers import BEFORE, DAY, NEXT, ROOT, SETTINGS, flat, write_bars, write_lists
 
@@ -122,10 +122,10 @@ def test_the_previous_close_after_an_early_close_is_the_thirteen_oclock_one(tmp_
 
 
 def test_a_missing_session_file_stops_the_import(market, tmp_path):
-    with pytest.raises(SimulationRefused, match="bars_missing: 2024-01-05"):
+    with pytest.raises(BacktestRefused, match="bars_missing: 2024-01-05"):
         run(market, tmp_path / "days", DAY, NEXT)
     (market.bars / f"{BEFORE}.csv.gz").unlink()
-    with pytest.raises(SimulationRefused, match="bars_missing: 2024-01-03"):
+    with pytest.raises(BacktestRefused, match="bars_missing: 2024-01-03"):
         run(market, tmp_path / "other")
 
 
@@ -143,17 +143,17 @@ def test_a_bar_that_cannot_be_refuses_the_file(market, tmp_path, row):
         path.write_bytes(gzip.compress(text.encode()))
     else:
         write_bars(market.bars, BEFORE, {"UP": flat(10.0) + [row]})
-    with pytest.raises(SimulationRefused, match="bars_unreadable"):
+    with pytest.raises(BacktestRefused, match="bars_unreadable"):
         run(market, tmp_path / "days")
 
 
 def test_a_cut_or_foreign_minute_file_is_refused(market, tmp_path):
     path = market.bars / f"{BEFORE}.csv.gz"
     path.write_bytes(path.read_bytes()[:-20])
-    with pytest.raises(SimulationRefused, match="bars_unreadable"):
+    with pytest.raises(BacktestRefused, match="bars_unreadable"):
         run(market, tmp_path / "days")
     write_bars(market.bars, BEFORE, {}, header="ticker,price")
-    with pytest.raises(SimulationRefused, match="columns"):
+    with pytest.raises(BacktestRefused, match="columns"):
         run(market, tmp_path / "days")
 
 
@@ -168,7 +168,7 @@ def test_a_damaged_day_file_is_refused_never_read_as_a_smaller_day(market, tmp_p
                    gzip.compress("\n".join([*lines[:-1], lines[-2]]).encode()),
                    gzip.compress("\n".join(lines).replace('"bars":[', '"bars":[1,').encode())):
         path.write_bytes(broken)
-        with pytest.raises(SimulationRefused, match="day_unreadable"):
+        with pytest.raises(BacktestRefused, match="day_unreadable"):
             read_day(out, DAY)
     def changed(line: int, **values: object) -> bytes:
         new = {k: v for k, v in {**json.loads(lines[line]), **values}.items() if v is not ...}
@@ -183,9 +183,9 @@ def test_a_damaged_day_file_is_refused_never_read_as_a_smaller_day(market, tmp_p
             (1, {"extra": 1}), (1, {"bars": []}), (1, {"bars": {}}),
             (1, {"bars": [1500, 100000, 0, 0, 0, 1]}), (1, {"bars": [600, 100000, 5, 0, 0, 1]})]:
         path.write_bytes(changed(line, **values))
-        with pytest.raises(SimulationRefused, match="day_unreadable"):
+        with pytest.raises(BacktestRefused, match="day_unreadable"):
             read_day(out, DAY)
-    with pytest.raises(SimulationRefused, match="day_missing"):
+    with pytest.raises(BacktestRefused, match="day_missing"):
         read_day(out, NEXT)
 
 
@@ -196,14 +196,14 @@ def test_sealed_days_are_refused_and_never_listed(market, tmp_path):
     (out / f"{sealed}.jsonl.gz").write_bytes(next(out.iterdir()).read_bytes())
     assert list_days(out) == [DAY]
     for read in (read_day, read_header):
-        with pytest.raises(SimulationRefused, match="sealed_window"):
+        with pytest.raises(BacktestRefused, match="sealed_window"):
             read(out, sealed)
     assert list_days(tmp_path / "nowhere") == []
 
 
 def test_the_command_refuses_a_range_it_may_not_build(market, tmp_path, capsys):
     def command(first: str, last: str) -> int:
-        return cli.main(["--config", str(ROOT / "config" / "bot.toml"), "import",
+        return cli.main(["--config", str(ROOT / "config" / "bot.toml"), "rules-import",
                          "--bars", str(market.bars), "--splits", str(market.splits),
                          "--types", str(market.types), "--from", first, "--to", last,
                          "--out", str(tmp_path / "days")])
@@ -224,7 +224,7 @@ def test_a_day_whose_previous_session_is_sealed_is_refused():
 
 
 def _file() -> dict:
-    return tomllib.loads((ROOT / "config" / "simulation.toml").read_text("utf-8"))
+    return tomllib.loads((ROOT / "config" / "backtest.toml").read_text("utf-8"))
 
 
 def _table() -> dict:
@@ -236,7 +236,7 @@ def _table() -> dict:
     {"first_minute": "4:00"}, {"first_minute": "24:00"}, {"regular_open": "20:30"},
     {"early_closes": ["2024-07-03"]}, {"first_day": "2024-01-01"}, {"surprise": 1}])
 def test_wrong_settings_are_refused(change):
-    with pytest.raises(SimulationRefused, match="settings_invalid"):
+    with pytest.raises(BacktestRefused, match="settings_invalid"):
         settings_from_mapping({**_file(), "days": {**_table(), **change}})
 
 
@@ -244,7 +244,7 @@ def test_wrong_settings_are_refused(change):
     {"results_mb": 0}, {"results_mb": -1}, {"results_mb": 1.5}, {"results_mb": True},
     {"results_mb": "1"}, {"surprise": 1}])
 def test_wrong_settings_of_runs_are_refused(change):
-    with pytest.raises(SimulationRefused, match="settings_invalid"):
+    with pytest.raises(BacktestRefused, match="settings_invalid"):
         settings_from_mapping({**_file(), "runs": {**_file()["runs"], **change}})
 
 
@@ -253,5 +253,5 @@ def test_a_missing_key_and_a_missing_or_extra_table_are_refused():
     short = {k: v for k, v in file["runs"].items() if k != "results_mb"}
     for data in ({**file, "runs": short}, {**file, "more": {}},
                  {k: v for k, v in file.items() if k != "runs"}):
-        with pytest.raises(SimulationRefused, match="settings_invalid"):
+        with pytest.raises(BacktestRefused, match="settings_invalid"):
             settings_from_mapping(data)

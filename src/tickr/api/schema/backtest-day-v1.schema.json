@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "tickr:simulation-day-v1",
-  "title": "SimulationDayV1",
+  "$id": "tickr:backtest-day-v1",
+  "title": "BacktestDayV1",
   "type": "object",
   "properties": {
     "day": {

@@ -70,8 +70,7 @@ COMMENTED_TOML = [
     ROOT / "config" / "replay.toml",
     ROOT / "config" / "backtest.toml",
     ROOT / "config" / "demo.toml",
-    ROOT / "config" / "simulation.toml",
-    ROOT / "config" / "simulation-rules.toml",
+    ROOT / "config" / "backtest-rules.toml",
     ROOT / "config" / "settings_schema.toml",
     *sorted((ROOT / "strategies").glob("*/strategy.toml")),
 ]
@@ -148,7 +147,7 @@ TWO_WORKERS = "two processes under two accounts: tickr-auth, [broker_keys] crede
 TWO_LISTENERS = "two services behind the proxy: tickr-auth and tickr-feed, a port each"
 THE_FEEDS_UPSTREAM = ("tickr-feed's side of Massive; a bot's own [massive] key names the feed "
                       "instead once it reads through it (docs/feed-share.md)")
-RULE_LIMIT = "structural key of the rule limits in config/simulation-rules.toml, not a setting"
+RULE_LIMIT = "structural key of the rule limits in config/backtest-rules.toml, not a setting"
 SAME_NAME_DIFFERENT_MEANING = {
     "api_key_variable": "different services: [advisor] Anthropic, [massive] Massive",
     "request_timeout_seconds": "different servers: [advisor] one proposal, [api] one idle client",
@@ -213,7 +212,7 @@ def _key_homes(table: dict, source: str, path: tuple[str, ...] = ()) -> list[tup
         if isinstance(value, dict):
             # One environment's table: [environments.<name>] or a broker's connection table
             # [brokers.<broker>.<name>] (every table under a broker but its probe settings).
-            # So do the rule sets of the simulation, [sets.<name>]: alternatives of one thing.
+            # So do the rule sets of the backtest, [sets.<name>]: alternatives of one thing.
             per_environment = (path[-1:] in (("environments",), ("sets",))
                                or (len(path) == 2 and path[0] == "brokers" and key != "probe"))
             name = "*" if per_environment else key

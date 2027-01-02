@@ -16,7 +16,7 @@ A session whose file, or whose previous session's file, is missing stops the imp
 built on the close of an older day. Days that already have a file are skipped, so a stopped
 import goes on where it ended.
 
-    python -m tickr.simulation import --bars DIR --splits FILE --types FILE \\
+    python -m tickr.backtest rules-import --bars DIR --splits FILE --types FILE \\
         --from 2024-01-03 --to 2024-12-31 --out DIR
 """
 
@@ -32,9 +32,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from pathlib import Path
 
-from tickr.calendar import NEW_YORK
-from tickr.research.sealed import refuse_sealed
-from tickr.simulation.days import (
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.days import (
     FORMAT,
     SUFFIX,
     Bar,
@@ -43,13 +42,14 @@ from tickr.simulation.days import (
     on_grid,
     write_day,
 )
-from tickr.simulation.errors import SimulationRefused
-from tickr.simulation.settings import DaySettings
+from tickr.backtest.rules.settings import DaySettings
+from tickr.calendar import NEW_YORK
+from tickr.research.sealed import refuse_sealed
 
 COLUMNS = frozenset({"ticker", "volume", "open", "close", "high", "low", "window_start"})
 NS_PER_MINUTE = 60 * 10**9
 # The training's list of US sessions (early closes are in it as sessions).
-SESSIONS_FILE = (Path(__file__).resolve().parents[1]
+SESSIONS_FILE = (Path(__file__).resolve().parents[2]
                  / "model" / "features" / "pinned" / "trading-days.txt")
 
 
@@ -68,11 +68,11 @@ def sessions() -> list[date]:
 def plan(settings: DaySettings, first: date, last: date) -> list[tuple[date, date]]:
     """(previous session, day) of each session of first..last that gets a file."""
     if first > last or first < settings.first_day:
-        raise SimulationRefused("range_invalid", f"{first}..{last}")
+        raise BacktestRefused("range_invalid", f"{first}..{last}")
     refuse_sealed("--from..--to", first=first, last=last)
     known = sessions()
     if last > known[-1]:
-        raise SimulationRefused("range_invalid", f"sessions are known up to {known[-1]}")
+        raise BacktestRefused("range_invalid", f"sessions are known up to {known[-1]}")
     pairs = [(before, day) for before, day in zip(known, known[1:], strict=False)
              if first <= day <= last and day not in settings.early_closes]
     # The previous session's file is an input too: its closes go into the day file.
@@ -85,7 +85,7 @@ def _bars_file(folder: Path, day: date) -> Path:
     for path in (folder / name, folder / f"{day:%Y}" / f"{day:%m}" / name):
         if path.is_file():
             return path
-    raise SimulationRefused("bars_missing", day.isoformat())
+    raise BacktestRefused("bars_missing", day.isoformat())
 
 
 def _bar(minute: int, prices: list[float], volume: float) -> Bar:
@@ -110,7 +110,7 @@ def read_bars(folder: Path, day: date, keep: frozenset[str], first: int,
             rows = csv.reader(handle)
             head = next(rows, [])
             if not COLUMNS <= set(head):
-                raise SimulationRefused("bars_unreadable", f"{day}: columns")
+                raise BacktestRefused("bars_unreadable", f"{day}: columns")
             t, v, o, c, h, lo, w = (head.index(k) for k in (
                 "ticker", "volume", "open", "close", "high", "low", "window_start"))
             for row in rows:
@@ -119,15 +119,15 @@ def read_bars(folder: Path, day: date, keep: frozenset[str], first: int,
                 minute, rest = divmod(int(row[w]) - midnight, NS_PER_MINUTE)
                 bar = _bar(minute, [float(row[k]) for k in (o, h, lo, c)], float(row[v]))
                 if rest or not 0 <= minute < 24 * 60:
-                    raise SimulationRefused("bars_unreadable", f"{day}: {row[t]}")
+                    raise BacktestRefused("bars_unreadable", f"{day}: {row[t]}")
                 if first <= minute < end:
                     found.setdefault(row[t], []).append(bar)
     except (OSError, EOFError, zlib.error, ValueError, IndexError) as exc:
-        raise SimulationRefused("bars_unreadable", f"{day}: {type(exc).__name__}") from exc
+        raise BacktestRefused("bars_unreadable", f"{day}: {type(exc).__name__}") from exc
     for symbol, bars in found.items():
         bars.sort(key=lambda b: b.minute)
         if any(a.minute == b.minute for a, b in zip(bars, bars[1:], strict=False)):
-            raise SimulationRefused("bars_unreadable", f"{day}: {symbol} has a minute twice")
+            raise BacktestRefused("bars_unreadable", f"{day}: {symbol} has a minute twice")
     return found
 
 
@@ -136,9 +136,9 @@ def read_types(path: Path) -> frozenset[str]:
         with open(path, encoding="utf-8", newline="") as handle:
             names = frozenset(row["ticker"] for row in csv.DictReader(handle))
     except (OSError, UnicodeDecodeError, KeyError) as exc:
-        raise SimulationRefused("types_unreadable", type(exc).__name__) from exc
+        raise BacktestRefused("types_unreadable", type(exc).__name__) from exc
     if not names:
-        raise SimulationRefused("types_unreadable", "no ticker")
+        raise BacktestRefused("types_unreadable", "no ticker")
     return names
 
 
@@ -152,7 +152,7 @@ def read_splits(path: Path) -> frozenset[tuple[str, date]]:
                 if float(row["split_from"]) != float(row["split_to"]):
                     found.add((row["ticker"], date.fromisoformat(row["execution_date"])))
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise SimulationRefused("splits_unreadable", type(exc).__name__) from exc
+        raise BacktestRefused("splits_unreadable", type(exc).__name__) from exc
     return frozenset(found)
 
 
@@ -203,7 +203,7 @@ def import_days(settings: DaySettings, inputs: Inputs, first: date, last: date, 
         header, stocks = build_day(settings, before, day, held[1], bars,
                                    (s for s, d in splits if d == day))
         if not stocks:
-            raise SimulationRefused("bars_unreadable", f"{day}: no stock to keep")
+            raise BacktestRefused("bars_unreadable", f"{day}: no stock to keep")
         write_day(out, header, stocks)
         say(f"{day}: {header.stocks} stocks, {header.rose} rose, {header.fell} fell")
         held = day, closes(settings, day, bars)

@@ -105,7 +105,7 @@
   "api_version": 1,
   "cause_codes": [
     {
-      "code": "simulation_day_unreadable",
+      "code": "backtest_day_unreadable",
       "params": {
         "detail": "2024-01-05: stock"
       }

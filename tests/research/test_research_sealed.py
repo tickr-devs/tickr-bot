@@ -31,7 +31,6 @@ from tickr.research.sealed import (
     refuse_sealed_own_records,
     window_from_mapping,
 )
-from tickr.simulation import __main__ as simulation_cli
 from tickr.store import Store
 from tickr.types import Quote
 
@@ -380,11 +379,9 @@ def test_every_command_is_in_exactly_one_list():
     assert parser_commands == COMMANDS
     steps = set(backtest_cli.build_parser()._subparsers._group_actions[0].choices)  # noqa: SLF001
     assert backtest_cli.COMMANDS == {f"backtest {step}" for step in steps}
-    steps = set(simulation_cli.build_parser()._subparsers._group_actions[0].choices)  # noqa: SLF001
-    assert simulation_cli.COMMANDS == {f"simulation {step}" for step in steps}
     lists = (window.sealed_commands, window.execution_commands, window.live_commands)
     assert frozenset().union(*lists) == (
-        COMMANDS | backtest_cli.COMMANDS | simulation_cli.COMMANDS | {replay_cli.COMMAND})
+        COMMANDS | backtest_cli.COMMANDS | {replay_cli.COMMAND})
     assert sum(map(len, lists)) == len(frozenset().union(*lists))
     # Only downloads and the Lab may meet a sealed day outside the bot's own records.
     assert window.live_commands == {"backtest fetch-universe", "backtest fetch-daily",

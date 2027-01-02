@@ -1,5 +1,8 @@
 # Backtest over past gainers (simulated)
 
+The backtest runs in two ways: a strategy of the bot over past gainers (this page), or a set of rules
+chosen in the apps (`docs/backtest-rules.md`).
+
 `tickr.backtest` answers "does the strategy have an edge?" before the first trade: it rebuilds
 which symbols were gainers on each past session, replays the strategy on them minute by minute
 with the replay engine (`docs/replay.md`), and reports the result twice: every signal on its

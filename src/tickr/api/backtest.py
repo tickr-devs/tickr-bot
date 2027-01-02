@@ -1,14 +1,14 @@
-"""The `/simulation` routes: gainers and losers of past days, and what a set of rules would have
-bought and sold on them (docs/simulation.md). SIMULATED, and apart from the bot: the bot reads none
-of these files, and nothing here changes its settings.
+"""The `/backtest` routes: gainers and losers of past days, and what a set of rules would have
+bought and sold on them (docs/backtest-rules.md). SIMULATED, and apart from the bot: the bot reads
+none of these files, and nothing here changes its settings.
 
 Files under `<data_dir>/<[runs] folder>/`:
 - `days/`: the day files, made elsewhere and copied to the server;
-- `results/<key>/`: kept results of one set of rules (simulation/store.py), with `rules.json`
-  beside them, so a key alone says what was simulated;
+- `results/<key>/`: kept results of one set of rules (backtest/rules/store.py), with `rules.json`
+  beside them, so a key alone says what was tested;
 - `sets.json`: the saved sets; `run.log`: what the last calculation printed.
 
-Days without a result are calculated by `python -m tickr.simulation run`, a child process under
+Days without a result are calculated by `python -m tickr.backtest rules-run`, a child process under
 `nice`, one at a time: a new request ends the one before it, whose finished days stay. How far it is
 = how many days have a result. Kept results are shown at any time.
 """
@@ -29,23 +29,8 @@ from typing import Any
 
 from tickr.api import contract as api
 from tickr.api.causes import safe_cause
-from tickr.calendar import NEW_YORK, CalendarCause, CalendarRefused, SessionCalendar
-from tickr.config import Config, beside, credential_variables, environ_without
-from tickr.simulation.days import (
-    DayHeader,
-    Stock,
-    day_path,
-    each_stock,
-    list_days,
-    read_header,
-    read_stock,
-)
-from tickr.simulation.engine import DayResult, Trade
-from tickr.simulation.errors import SimulationRefused
-from tickr.simulation.files import write_whole
-from tickr.simulation.lines import Condition, Lines, conditions
-from tickr.simulation.results import Summary, summarise
-from tickr.simulation.rules import (
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.book import (
     GROUPS,
     RuleBook,
     Rules,
@@ -56,9 +41,24 @@ from tickr.simulation.rules import (
     plain,
     rules_as_mapping,
 )
-from tickr.simulation.sets import SavedSets
-from tickr.simulation.settings import MINUTES_PER_HOUR, RunSettings, load_settings
-from tickr.simulation.store import KEY, ResultStore, rules_key
+from tickr.backtest.rules.days import (
+    DayHeader,
+    Stock,
+    day_path,
+    each_stock,
+    list_days,
+    read_header,
+    read_stock,
+)
+from tickr.backtest.rules.engine import DayResult, Trade
+from tickr.backtest.rules.files import write_whole
+from tickr.backtest.rules.lines import Condition, Lines, conditions
+from tickr.backtest.rules.results import Summary, summarise
+from tickr.backtest.rules.sets import SavedSets
+from tickr.backtest.rules.settings import MINUTES_PER_HOUR, RunSettings, load_settings
+from tickr.backtest.rules.store import KEY, ResultStore, rules_key
+from tickr.calendar import NEW_YORK, CalendarCause, CalendarRefused, SessionCalendar
+from tickr.config import Config, beside, credential_variables, environ_without
 
 RULES = "rules.json"
 LOG = "run.log"
@@ -71,12 +71,12 @@ PRICE_STEP = Decimal("0.0001")
 Spawn = Callable[..., Any]  # subprocess.Popen, or a fake in tests
 
 
-class SimulationUnavailable(Exception):
+class BacktestUnavailable(Exception):
     """A calculation that cannot start now; the message is the single cause."""
 
 
 @dataclass(frozen=True)
-class SimulationSettings:
+class BacktestSettings:
     config_path: Path
     root: Path  # the child's working directory
     folder: Path
@@ -86,17 +86,17 @@ class SimulationSettings:
     scrub: frozenset[str]  # NAMES of the credential variables the child never gets
 
     @classmethod
-    def from_config(cls, cfg: Config, config_path: Path | None) -> SimulationSettings:
-        """`SimulationUnavailable` when its two settings files, which lie beside the bot's config,
+    def from_config(cls, cfg: Config, config_path: Path | None) -> BacktestSettings:
+        """`BacktestUnavailable` when its two settings files, which lie beside the bot's config,
         cannot be used: only these routes refuse then, the rest of the API works."""
         if config_path is None:
-            raise SimulationUnavailable(NO_CONFIG)
+            raise BacktestUnavailable(NO_CONFIG)
         path = config_path.resolve()
         try:
-            runs = load_settings(beside(path, None, "simulation.toml")).runs
-            book = load_book(beside(path, None, "simulation-rules.toml"))
-        except SimulationRefused as exc:
-            raise SimulationUnavailable(safe_cause(exc)) from exc
+            runs = load_settings(beside(path, None, "backtest.toml")).runs
+            book = load_book(beside(path, None, "backtest-rules.toml"))
+        except BacktestRefused as exc:
+            raise BacktestUnavailable(safe_cause(exc)) from exc
         return cls(path, cfg.root, cfg.root / cfg.run.data_dir / runs.folder,
                    (cfg.root / cfg.session.calendar_file).parent, runs, book,
                    credential_variables(cfg))
@@ -121,24 +121,24 @@ def _at(day: date, minute: int) -> datetime:
     return datetime.combine(day, time(*divmod(minute, MINUTES_PER_HOUR)), NEW_YORK)
 
 
-def _rules(rules: Rules, book: RuleBook) -> tuple[api.SimulationRuleV1, ...]:
+def _rules(rules: Rules, book: RuleBook) -> tuple[api.BacktestRuleV1, ...]:
     return tuple(
-        api.SimulationRuleV1(api.SimulationRuleGroup(group), name, in_words(limit.unit, value))
+        api.BacktestRuleV1(api.BacktestRuleGroup(group), name, in_words(limit.unit, value))
         for group in GROUPS for name, limit in book.limits[group].items()
         if (value := getattr(getattr(rules, group), name)) is not None)
 
 
-def _trade(day: date, t: Trade, stops: bool) -> api.SimulationTradeV1:
-    return api.SimulationTradeV1(
+def _trade(day: date, t: Trade, stops: bool) -> api.BacktestTradeV1:
+    return api.BacktestTradeV1(
         day, t.symbol, _at(day, t.signal_minute), _at(day, t.buy_minute), _price(t.buy_price),
-        t.shares, _at(day, t.sell_minute), _price(t.sell_price), api.SimulationExit(t.cause),
+        t.shares, _at(day, t.sell_minute), _price(t.sell_price), api.BacktestExit(t.cause),
         _money(t.net_usd), _money(t.slippage_usd), _money(t.change_percent),
         _price(t.highest_price),
-        tuple(api.SimulationStopV1(_at(day, m), _price(p)) for m, p in t.stops) if stops else ())
+        tuple(api.BacktestStopV1(_at(day, m), _price(p)) for m, p in t.stops) if stops else ())
 
 
-def _summary(s: Summary, best_left_out: int) -> api.SimulationSummaryV1:
-    return api.SimulationSummaryV1(
+def _summary(s: Summary, best_left_out: int) -> api.BacktestSummaryV1:
+    return api.BacktestSummaryV1(
         s.days, s.days_in_plus, s.buys, s.won,
         *map(_money, (s.net_usd, s.gained_usd, s.lost_usd, s.slippage_usd, s.deepest_fall_usd,
                       s.without_best_usd)), best_left_out)
@@ -154,7 +154,7 @@ def _line(stock: Stock, points: int) -> tuple[Decimal, ...]:
 
 
 def _spans(day: date, minutes: Sequence[int], condition: Condition
-           ) -> tuple[api.SimulationSpanV1, ...]:
+           ) -> tuple[api.BacktestSpanV1, ...]:
     spans, since = [], None
     for i, minute in enumerate(minutes):
         if condition.holds(i):
@@ -164,13 +164,13 @@ def _spans(day: date, minutes: Sequence[int], condition: Condition
             since = None
     if since is not None:
         spans.append((since, minutes[-1]))
-    return tuple(api.SimulationSpanV1(_at(day, a), _at(day, b + 1)) for a, b in spans)
+    return tuple(api.BacktestSpanV1(_at(day, a), _at(day, b + 1)) for a, b in spans)
 
 
-class Simulation:
+class Backtest:
     """One calculation at a time, shared by both listeners of the API."""
 
-    def __init__(self, settings: SimulationSettings, clock: Callable[[], datetime],
+    def __init__(self, settings: BacktestSettings, clock: Callable[[], datetime],
                  spawn: Spawn = subprocess.Popen) -> None:
         self.settings, self.clock, self.spawn = settings, clock, spawn
         self.days_folder = settings.folder / "days"
@@ -191,7 +191,7 @@ class Simulation:
         try:
             stamp = day_path(self.days_folder, day).stat().st_mtime_ns
         except OSError as exc:
-            raise SimulationRefused("day_missing", day.isoformat()) from exc
+            raise BacktestRefused("day_missing", day.isoformat()) from exc
         kept = self._headers.get(day)
         if kept is None or kept[0] != stamp:
             kept = self._headers[day] = (stamp, read_header(self.days_folder, day))
@@ -200,7 +200,7 @@ class Simulation:
     def available_at(self) -> datetime | None:
         """The extended close a calculation waits for; None when one may start now, or when the
         calendar cannot say (a start then refuses with the calendar's own cause)."""
-        if not self.settings.runs.simulation_outside_session_only:
+        if not self.settings.runs.backtest_outside_session_only:
             return None
         now = self.clock()
         try:
@@ -209,25 +209,25 @@ class Simulation:
             return None
         return day.extended_close if day.in_trading_day(now) else None
 
-    def state(self) -> api.SimulationV1:
+    def state(self) -> api.BacktestV1:
         book = self.settings.book
         limits = tuple(
-            api.SimulationLimitV1(
-                api.SimulationRuleGroup(group), name, api.SimulationUnit(x.unit), x.optional,
+            api.BacktestLimitV1(
+                api.BacktestRuleGroup(group), name, api.BacktestUnit(x.unit), x.optional,
                 *([None] * 4 if x.unit == "flag" else
                   [in_words(x.unit, x.low), in_words(x.unit, x.high), plain(x.step),
                    in_words(x.unit, x.start)]))
             for group in GROUPS for name, x in book.limits[group].items())
-        built_in = tuple(api.SimulationSetV1(s.key, s.title, s.about, True, False, None,
-                                             _rules(s.rules, book)) for s in book.sets)
-        saved = tuple(api.SimulationSetV1(
+        built_in = tuple(api.BacktestSetV1(s.key, s.title, s.about, True, False, None,
+                                           _rules(s.rules, book)) for s in book.sets)
+        saved = tuple(api.BacktestSetV1(
             s.id, s.title, s.about, False, s.from_ai, s.saved_at,
             None if s.rules is None else _rules(s.rules, book)) for s in self.sets.all())
         days = []
         for day in list_days(self.days_folder):
             h = self._header(day)
-            days.append(api.SimulationHistoryDayV1(day, h.rose, h.fell, h.stocks))
-        return api.SimulationV1(tuple(days), limits, built_in + saved, self.available_at())
+            days.append(api.BacktestHistoryDayV1(day, h.rose, h.fell, h.stocks))
+        return api.BacktestV1(tuple(days), limits, built_in + saved, self.available_at())
 
     # ------------------------------------------------------------ sets
 
@@ -236,12 +236,12 @@ class Simulation:
         return api.parse_time(api.format_time(self.clock()))
 
     def save(self, title: str, about: str, from_ai: bool, set_id: str | None,
-             seen: datetime | None, words: Iterable[tuple[str, str, str]]) -> api.SimulationV1:
+             seen: datetime | None, words: Iterable[tuple[str, str, str]]) -> api.BacktestV1:
         rules = parse_words(words, self.settings.book)
         self.sets.save(title, about, rules, self._now(), from_ai, set_id, seen)
         return self.state()
 
-    def delete(self, set_id: str) -> api.SimulationV1:
+    def delete(self, set_id: str) -> api.BacktestV1:
         self.sets.delete(set_id)
         return self.state()
 
@@ -250,19 +250,19 @@ class Simulation:
     def _wanted(self, first: date, last: date) -> list[date]:
         days = [d for d in list_days(self.days_folder) if first <= d <= last]
         if not days:
-            raise SimulationRefused("day_missing", f"{first.isoformat()}..{last.isoformat()}")
+            raise BacktestRefused("day_missing", f"{first.isoformat()}..{last.isoformat()}")
         return days
 
     def _rules_of(self, key: str) -> Rules:
         if not KEY.fullmatch(key):
-            raise SimulationRefused("rules_missing")
+            raise BacktestRefused("rules_missing")
         try:
             raw = json.loads((self.store.folder / key / RULES).read_text("utf-8"))
         except (OSError, ValueError) as exc:
-            raise SimulationRefused("rules_missing") from exc
+            raise BacktestRefused("rules_missing") from exc
         rules = parse_rules(raw, self.settings.book)
         if rules_key(rules, self.settings.book) != key:  # from another version of the engine
-            raise SimulationRefused("rules_missing")
+            raise BacktestRefused("rules_missing")
         return rules
 
     def _result(self, key: str, day: date) -> DayResult | None:
@@ -287,7 +287,7 @@ class Simulation:
             return [(day, result) for day, result in found if result is not None]
 
     def start(self, words: Iterable[tuple[str, str, str]], first: date, last: date
-              ) -> api.SimulationRunV1:
+              ) -> api.BacktestRunV1:
         book = self.settings.book
         rules = parse_words(words, book)
         key, days = rules_key(rules, book), self._wanted(first, last)
@@ -305,7 +305,7 @@ class Simulation:
                     self._spawn(key, days)
         return self.run(key, first, last)
 
-    def cancel(self, key: str, first: date, last: date) -> api.SimulationRunV1:
+    def cancel(self, key: str, first: date, last: date) -> api.BacktestRunV1:
         """Ends the calculation of these rules, if it is the one that runs."""
         with self._lock:
             if self._running is not None and self._running.key == key:
@@ -315,7 +315,7 @@ class Simulation:
     def _spawn(self, key: str, days: Sequence[date]) -> None:
         s = self.settings
         command = ["nice", "-n", str(s.runs.run_niceness), sys.executable, "-m",
-                   "tickr.simulation", "--config", str(s.config_path), "run",
+                   "tickr.backtest", "--config", str(s.config_path), "rules-run",
                    "--days", str(self.days_folder), "--results", str(self.store.folder),
                    "--rules", str(self.store.folder / key / RULES),
                    "--from", days[0].isoformat(), "--to", days[-1].isoformat()]
@@ -324,7 +324,7 @@ class Simulation:
                 child = self.spawn(command, cwd=s.root, stdout=log, stderr=subprocess.STDOUT,
                                    stdin=subprocess.DEVNULL, env=environ_without(s.scrub))
         except OSError as exc:
-            raise SimulationUnavailable(f"cannot start ({type(exc).__name__})") from exc
+            raise BacktestUnavailable(f"cannot start ({type(exc).__name__})") from exc
         self._running = run = _Run(key, frozenset(days), child)
         threading.Thread(target=self._wait, args=(run,), daemon=True).start()
 
@@ -352,7 +352,7 @@ class Simulation:
             else last.removeprefix(REFUSED_PREFIX)
 
     def _refuse_in_session(self) -> None:
-        if not self.settings.runs.simulation_outside_session_only:
+        if not self.settings.runs.backtest_outside_session_only:
             return
         now = self.clock()
         try:
@@ -360,19 +360,19 @@ class Simulation:
         except CalendarRefused as exc:
             if exc.cause in NO_SESSION:
                 return
-            raise SimulationUnavailable(f"calendar: {safe_cause(exc)}") from exc
+            raise BacktestUnavailable(f"calendar: {safe_cause(exc)}") from exc
         if day.in_trading_day(now):
-            raise SimulationUnavailable(f"refused during the bot's trading day until "
-                                        f"{api.format_time(day.extended_close)} "
-                                        f"([runs] simulation_outside_session_only)")
+            raise BacktestUnavailable(f"refused during the bot's trading day until "
+                                      f"{api.format_time(day.extended_close)} "
+                                      f"([runs] backtest_outside_session_only)")
 
-    def run(self, key: str, first: date, last: date) -> api.SimulationRunV1:
+    def run(self, key: str, first: date, last: date) -> api.BacktestRunV1:
         rules, days = self._rules_of(key), self._wanted(first, last)
         with self._lock:  # before the results: a run that ends meanwhile then reads as done
             running = self._running is not None and self._running.key == key
             cause = self._failed.get(key)
         done = self._done(key, days)
-        State = api.SimulationRunState
+        State = api.BacktestRunState
         state = State.DONE if len(done) == len(days) else State.RUNNING if running \
             else State.FAILED if cause else State.IDLE
         results = [result for _, result in done]
@@ -381,36 +381,36 @@ class Simulation:
         for _, t in trades:
             exits[t.cause].append(t.net_usd)
         summary = summarise(results, self.settings.book.best_left_out)
-        return api.SimulationRunV1(
+        return api.BacktestRunV1(
             key=key, rules=_rules(rules, self.settings.book), first_day=first, last_day=last,
             state=state, days_total=len(days), days_done=len(done),
             available_at=self.available_at(), cause=cause if state is State.FAILED else None,
             summary=_summary(summary, self.settings.book.best_left_out),
-            days=tuple(api.SimulationRunDayV1(day, len(r.trades), _money(r.net_usd))
+            days=tuple(api.BacktestRunDayV1(day, len(r.trades), _money(r.net_usd))
                        for day, r in done),
-            exits=tuple(api.SimulationExitTotalV1(e, len(nets), _money(sum(nets)))
-                        for e in api.SimulationExit if (nets := exits.get(e.value))),
+            exits=tuple(api.BacktestExitTotalV1(e, len(nets), _money(sum(nets)))
+                        for e in api.BacktestExit if (nets := exits.get(e.value))),
             closed_up_usd=_money(sum(t.net_usd for _, t in trades if t.change_percent > 0)),
             closed_down_usd=_money(sum(t.net_usd for _, t in trades if t.change_percent <= 0)),
             curve=self._curve(summary))
 
-    def _curve(self, summary: Summary) -> tuple[api.SimulationPointV1, ...]:
+    def _curve(self, summary: Summary) -> tuple[api.BacktestPointV1, ...]:
         points = summary.curve
         if len(points) > self.settings.runs.curve_trades:
             points = tuple({p[0]: p for p in points}.values())  # the last of each day
-        return tuple(api.SimulationPointV1(_at(date.fromisoformat(d), m), _money(total))
+        return tuple(api.BacktestPointV1(_at(date.fromisoformat(d), m), _money(total))
                      for d, m, total in points)
 
-    def trades(self, key: str, first: date, last: date, order: api.SimulationOrder,
-               limit: int | None) -> api.SimulationTradesV1:
+    def trades(self, key: str, first: date, last: date, order: api.BacktestOrder,
+               limit: int | None) -> api.BacktestTradesV1:
         self._rules_of(key)
         found = [(day, t) for day, r in self._done(key, self._wanted(first, last))
                  for t in r.trades]
-        if order is not api.SimulationOrder.TIME:
-            best = order is api.SimulationOrder.BEST
+        if order is not api.BacktestOrder.TIME:
+            best = order is api.BacktestOrder.BEST
             found.sort(key=lambda x: x[1].net_usd, reverse=best)
         most = self.settings.runs.trades_per_answer
-        return api.SimulationTradesV1(
+        return api.BacktestTradesV1(
             key, first, last, order, len(found),
             tuple(_trade(day, t, False) for day, t in found[:min(limit or most, most)]))
 
@@ -422,7 +422,7 @@ class Simulation:
         self._rules_of(key)
         return next((r for _, r in self._done(key, [day])), None)
 
-    def day(self, day: date, key: str | None) -> api.SimulationDayV1:
+    def day(self, day: date, key: str | None) -> api.BacktestDayV1:
         header, result = self._header(day), self._of_day(key, day)
         nets: dict[str, list[float]] = defaultdict(list)
         refused: dict[str, str] = {}
@@ -430,22 +430,22 @@ class Simulation:
             for t in result.trades:
                 nets[t.symbol].append(t.net_usd)
             refused = {n.symbol: n.cause for n in result.not_bought if n.cause}
-        rows = [api.SimulationStockRowV1(
+        rows = [api.BacktestStockRowV1(
             s.symbol, _money(s.change_percent), _price(s.close),
             _line(s, self.settings.runs.line_points), len(nets.get(s.symbol, ())),
             _money(sum(nets[s.symbol])) if s.symbol in nets else None,
-            api.SimulationRefusal(refused[s.symbol]) if s.symbol in refused else None)
+            api.BacktestRefusal(refused[s.symbol]) if s.symbol in refused else None)
             for s in each_stock(self.days_folder, day)]
         rows.sort(key=lambda r: (-r.change_percent, r.symbol))
-        return api.SimulationDayV1(
+        return api.BacktestDayV1(
             day, key, result is not None, header.rose, header.fell, tuple(rows),
             tuple(_trade(day, t, True) for t in result.trades) if result else ())
 
-    def stock(self, day: date, symbol: str, key: str | None) -> api.SimulationStockV1:
+    def stock(self, day: date, symbol: str, key: str | None) -> api.BacktestStockV1:
         header, result = self._header(day), self._of_day(key, day)
         stock = read_stock(self.days_folder, day, symbol)
         if stock is None:
-            raise SimulationRefused("stock_missing", f"{symbol} {day.isoformat()}")
+            raise BacktestRefused("stock_missing", f"{symbol} {day.isoformat()}")
         rules = None if key is None else self._rules_of(key)
         x = Lines(stock, self.settings.book.lines, header.open_minute)
         trades = [t for t in result.trades if t.symbol == symbol] if result else []
@@ -455,7 +455,7 @@ class Simulation:
         checks = [] if rules is None else conditions(x, rules.entry)
         at = {minute: i for i, minute in enumerate(x.minute)}
         regular = range(header.open_minute, header.close_minute)
-        return api.SimulationStockV1(
+        return api.BacktestStockV1(
             day=day, symbol=symbol, key=key, counted=result is not None,
             previous_close=_price(stock.previous_close), close=_price(stock.close),
             change_percent=_money(stock.change_percent),
@@ -469,20 +469,20 @@ class Simulation:
             vwap=tuple(map(_price, x.vwap)), fast_average=tuple(map(_price, x.fast)),
             slow_average=tuple(map(_price, x.slow)),
             trades=tuple(_trade(day, t, True) for t in trades),
-            moments=tuple(api.SimulationMomentV1(
-                _at(day, minute), None if cause is None else api.SimulationRefusal(cause),
+            moments=tuple(api.BacktestMomentV1(
+                _at(day, minute), None if cause is None else api.BacktestRefusal(cause),
                 tuple(self._check(c, at[minute]) for c in checks))
                 for minute, cause in moments if minute is not None),
             signals=self._signals(day, x, rules))
 
     @staticmethod
-    def _check(c: Condition, i: int) -> api.SimulationCheckV1:
+    def _check(c: Condition, i: int) -> api.BacktestCheckV1:
         value, limit = c.value(i), c.limit(i)
-        return api.SimulationCheckV1(c.key, c.holds(i), None if value is None else _price(value),
-                                     None if limit is None else _price(limit))
+        return api.BacktestCheckV1(c.key, c.holds(i), None if value is None else _price(value),
+                                   None if limit is None else _price(limit))
 
     def _signals(self, day: date, x: Lines, rules: Rules | None
-                 ) -> tuple[api.SimulationSignalV1, ...]:
+                 ) -> tuple[api.BacktestSignalV1, ...]:
         """Every entry rule, so the chart can show one the set does not use."""
         book = self.settings.book
         limits = book.limits["entry"]
@@ -490,7 +490,7 @@ class Simulation:
         used = set() if rules is None else {k for k in limits if getattr(given, k) is not None}
         start = {k: True if v.unit == "flag" else v.start for k, v in limits.items()}
         every = replace(given, **{k: start[k] for k in limits if k not in used})
-        return tuple(api.SimulationSignalV1(
+        return tuple(api.BacktestSignalV1(
             c.key, c.key in used, None if limits[c.key].unit == "flag" else
             in_words(limits[c.key].unit, getattr(every, c.key)), _spans(day, x.minute, c))
             for c in conditions(x, every))

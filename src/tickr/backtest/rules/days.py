@@ -12,7 +12,7 @@ written here must already be rounded. A minute without a trade has no bar. Times
 midnight in New York.
 
 A day of the sealed exam window (config/research.toml) is refused when written and when read: the
-simulation exists to choose rules, and a day used for choosing can no longer examine anything.
+backtest exists to choose rules, and a day used for choosing can no longer examine anything.
 """
 
 from __future__ import annotations
@@ -28,11 +28,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.files import write_whole
 from tickr.research.sealed import SealedWindowRefused, load, refuse_sealed
-from tickr.simulation.errors import SimulationRefused
-from tickr.simulation.files import write_whole
 
-FORMAT = "tickr-simulation-day-v1"
+FORMAT = "tickr-backtest-day-v1"
 SUFFIX = ".jsonl.gz"
 NAME = re.compile(r"(\d{4}-\d{2}-\d{2})\.jsonl\.gz")
 # Prices are kept in 1/10000 dollar, the finest step of a US stock quote.
@@ -141,9 +141,9 @@ def day_path(folder: Path, day: date) -> Path:
 
 def refuse_sealed_day(day: date) -> None:
     try:
-        refuse_sealed("simulation day", days=[day])
+        refuse_sealed("backtest day", days=[day])
     except SealedWindowRefused as exc:
-        raise SimulationRefused("sealed_window", day.isoformat()) from exc
+        raise BacktestRefused("sealed_window", day.isoformat()) from exc
 
 
 def write_day(folder: Path, header: DayHeader, stocks: list[Stock]) -> Path:
@@ -160,10 +160,10 @@ def _lines(folder: Path, day: date) -> Iterator[str]:
         with gzip.open(day_path(folder, day), "rt", encoding="utf-8") as handle:
             yield from handle
     except FileNotFoundError as exc:
-        raise SimulationRefused("day_missing", day.isoformat()) from exc
+        raise BacktestRefused("day_missing", day.isoformat()) from exc
     except (OSError, EOFError, UnicodeDecodeError, zlib.error) as exc:
-        raise SimulationRefused("day_unreadable",
-                                f"{day.isoformat()}: {type(exc).__name__}") from exc
+        raise BacktestRefused("day_unreadable",
+                              f"{day.isoformat()}: {type(exc).__name__}") from exc
 
 
 def _header(line: str, day: date) -> DayHeader:
@@ -178,8 +178,8 @@ def _header(line: str, day: date) -> DayHeader:
                     and date.fromisoformat(header.previous_day) < day:
                 return header
     except (ValueError, TypeError) as exc:
-        raise SimulationRefused("day_unreadable", f"{day.isoformat()}: header") from exc
-    raise SimulationRefused("day_unreadable", f"{day.isoformat()}: header")
+        raise BacktestRefused("day_unreadable", f"{day.isoformat()}: header") from exc
+    raise BacktestRefused("day_unreadable", f"{day.isoformat()}: header")
 
 
 def read_header(folder: Path, day: date) -> DayHeader:
@@ -197,18 +197,18 @@ def each_stock(folder: Path, day: date) -> Iterator[Stock]:
         try:
             stock = _unpacked(json.loads(line))
         except (ValueError, TypeError, KeyError) as exc:
-            raise SimulationRefused("day_unreadable", f"{day.isoformat()}: stock") from exc
+            raise BacktestRefused("day_unreadable", f"{day.isoformat()}: stock") from exc
         seen.add(stock.symbol)
         yield stock
     if len(seen) != header.stocks:
-        raise SimulationRefused("day_unreadable", f"{day.isoformat()}: stock count")
+        raise BacktestRefused("day_unreadable", f"{day.isoformat()}: stock count")
 
 
 def read_day(folder: Path, day: date) -> tuple[DayHeader, list[Stock]]:
     stocks = list(each_stock(folder, day))
     header = read_header(folder, day)
     if len(stocks) != header.stocks:
-        raise SimulationRefused("day_unreadable", f"{day.isoformat()}: a stock twice")
+        raise BacktestRefused("day_unreadable", f"{day.isoformat()}: a stock twice")
     return header, stocks
 
 
@@ -221,7 +221,7 @@ def read_stock(folder: Path, day: date, symbol: str) -> Stock | None:
             try:
                 return _unpacked(json.loads(line))
             except (ValueError, TypeError, KeyError) as exc:
-                raise SimulationRefused("day_unreadable", f"{day.isoformat()}: stock") from exc
+                raise BacktestRefused("day_unreadable", f"{day.isoformat()}: stock") from exc
     return None
 
 
@@ -234,5 +234,5 @@ def list_days(folder: Path) -> list[date]:
     except FileNotFoundError:
         return []
     except ValueError as exc:
-        raise SimulationRefused("day_unreadable", "a file name that is not a date") from exc
+        raise BacktestRefused("day_unreadable", "a file name that is not a date") from exc
     return [d for d in days if window.first_sealed(d, d) is None]

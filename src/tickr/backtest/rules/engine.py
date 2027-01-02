@@ -25,10 +25,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from math import inf
 
-from tickr.simulation.days import DayHeader, Stock
-from tickr.simulation.errors import SimulationRefused
-from tickr.simulation.lines import Condition, Lines, conditions
-from tickr.simulation.rules import LineSettings, Rules
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.book import LineSettings, Rules
+from tickr.backtest.rules.days import DayHeader, Stock
+from tickr.backtest.rules.lines import Condition, Lines, conditions
 
 # Part of the key of every kept result (store.py).
 ENGINE = 1
@@ -107,7 +107,7 @@ def check_day_holds(header: DayHeader, rules: Rules) -> None:
             ("price_usd", rules.entry.price_usd, header.min_price_usd),
             ("traded_usd", rules.entry.traded_usd, header.min_volume_usd)):
         if asked < held:
-            raise SimulationRefused("rules_invalid", f"{name} must be at least {held:g}")
+            raise BacktestRefused("rules_invalid", f"{name} must be at least {held:g}")
 
 
 class _Day:

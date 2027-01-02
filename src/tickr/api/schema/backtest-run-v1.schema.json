@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "tickr:simulation-run-v1",
-  "title": "SimulationRunV1",
+  "$id": "tickr:backtest-run-v1",
+  "title": "BacktestRunV1",
   "type": "object",
   "properties": {
     "key": {

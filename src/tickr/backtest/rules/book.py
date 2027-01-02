@@ -1,4 +1,4 @@
-"""The rules of a simulation: what they may be (`config/simulation-rules.toml`) and one checked set.
+"""The rules of a backtest: what they may be (`config/backtest-rules.toml`) and one checked set.
 
 Rules arrive from the apps, from storage and from the AI as plain JSON objects
 `{"entry": {...}, "exit": {...}, "money": {...}}`. `parse_rules` is the only way in: an unknown
@@ -17,8 +17,8 @@ from math import isfinite
 from pathlib import Path
 from typing import Any
 
-from tickr.simulation.errors import SimulationRefused
-from tickr.simulation.settings import MINUTES_PER_HOUR, minute_of
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.settings import MINUTES_PER_HOUR, minute_of
 
 GROUPS = ("entry", "exit", "money")
 WHOLE_UNITS = frozenset({"minutes", "count"})
@@ -134,8 +134,8 @@ def clock(minute: int) -> str:
     return "{:02d}:{:02d}".format(*divmod(minute, MINUTES_PER_HOUR))
 
 
-def _invalid(name: str, why: str) -> SimulationRefused:
-    return SimulationRefused("rules_invalid", f"{name} {why}")
+def _invalid(name: str, why: str) -> BacktestRefused:
+    return BacktestRefused("rules_invalid", f"{name} {why}")
 
 
 def _number(name: str, raw: Any, whole: bool) -> float:
@@ -155,7 +155,7 @@ def _number(name: str, raw: Any, whole: bool) -> float:
 def _time(name: str, raw: Any) -> int:
     try:
         return minute_of(name, raw)
-    except SimulationRefused as exc:
+    except BacktestRefused as exc:
         raise _invalid(name, 'must be a time "HH:MM"') from exc
 
 
@@ -233,7 +233,7 @@ def parse_words(rules: Iterable[tuple[str, str, str]], book: RuleBook) -> Rules:
 
 
 def _limit(name: str, raw: Any) -> Limit:
-    bad = SimulationRefused("settings_invalid", f"[limits] {name}")
+    bad = BacktestRefused("settings_invalid", f"[limits] {name}")
     if not isinstance(raw, dict) or not isinstance(raw.get("optional", False), bool):
         raise bad
     unit, optional = raw.get("unit"), raw.get("optional", False)
@@ -249,7 +249,7 @@ def _limit(name: str, raw: Any) -> Limit:
                             else _number(name, raw[k], unit in WHOLE_UNITS)
                             for k in ("low", "high", "start"))
         step = _number(name, raw["step"], unit in WHOLE_UNITS | {"time"})
-    except SimulationRefused as exc:
+    except BacktestRefused as exc:
         raise bad from exc
     if not low <= start <= high or not step > 0:
         raise bad
@@ -259,14 +259,14 @@ def _limit(name: str, raw: Any) -> Limit:
 def _table(name: str, raw: Any, keys: Iterable[str] | None = None) -> dict[str, Any]:
     """`raw` if it is a table with exactly `keys` (None: any keys)."""
     if not isinstance(raw, dict) or keys is not None and set(raw) != set(keys):
-        raise SimulationRefused("settings_invalid", f"[{name}] must be a table with its keys")
+        raise BacktestRefused("settings_invalid", f"[{name}] must be a table with its keys")
     return raw
 
 
 def _counts(name: str, raw: Any, keys: Iterable[str]) -> dict[str, int]:
     table = _table(name, raw, keys)
     if not all(type(v) is int and v > 0 for v in table.values()):
-        raise SimulationRefused("settings_invalid", f"[{name}] must hold whole numbers above 0")
+        raise BacktestRefused("settings_invalid", f"[{name}] must hold whole numbers above 0")
     return table
 
 
@@ -274,11 +274,11 @@ def _set(key: str, raw: Any, money: dict[str, Any], book: RuleBook) -> RuleSet:
     name = f"sets.{key}"
     table = _table(name, raw, ("title", "about", "entry", "exit"))
     if not all(isinstance(table[k], str) and table[k].strip() for k in ("title", "about")):
-        raise SimulationRefused("settings_invalid", f"[{name}] needs a title and an about")
+        raise BacktestRefused("settings_invalid", f"[{name}] needs a title and an about")
     try:
         rules = parse_rules({"entry": table["entry"], "exit": table["exit"], "money": money}, book)
-    except SimulationRefused as exc:
-        raise SimulationRefused("settings_invalid", f"[{name}] {exc.detail}") from exc
+    except BacktestRefused as exc:
+        raise BacktestRefused("settings_invalid", f"[{name}] {exc.detail}") from exc
     return RuleSet(key, table["title"], table["about"], rules)
 
 
@@ -291,14 +291,14 @@ def book_from_mapping(data: Any) -> RuleBook:
         # A rule is optional in the limits exactly when the engine knows it can be off.
         if {f.name: f.default is None for f in fields(kind)} != {
                 k: limit.optional for k, limit in limits[group].items()}:
-            raise SimulationRefused("settings_invalid", f"[limits.{group}] its rules")
+            raise BacktestRefused("settings_invalid", f"[limits.{group}] its rules")
     lines = _counts("lines", data["lines"], [f.name for f in fields(LineSettings)])
     results = _counts("results", data["results"], ["best_left_out"])
     book = RuleBook(limits, LineSettings(**lines), **results)
     money = {k: limit.start for k, limit in limits["money"].items()}
     sets = tuple(_set(k, v, money, book) for k, v in _table("sets", data["sets"]).items())
     if not sets:
-        raise SimulationRefused("settings_invalid", "[sets] holds no set")
+        raise BacktestRefused("settings_invalid", "[sets] holds no set")
     return replace(book, sets=sets)
 
 
@@ -307,6 +307,6 @@ def load_book(path: Path) -> RuleBook:
         with open(path, "rb") as handle:
             data = tomllib.load(handle)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise SimulationRefused("settings_invalid",
-                                f"{path.name}: {type(exc).__name__}") from exc
+        raise BacktestRefused("settings_invalid",
+                              f"{path.name}: {type(exc).__name__}") from exc
     return book_from_mapping(data)
