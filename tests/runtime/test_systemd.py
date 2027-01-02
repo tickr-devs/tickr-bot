@@ -955,7 +955,6 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
                         f"TICKR_TOKEN_DIR={cfg.connection.token_dir}\n"
                         "TICKR_OTHER_TOKEN_DIR=webull-token-production\n"
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"
-                        f"TICKR_NIGHTLY_SEED={cfg.runtime.nightly_fetch_seed}\n"
                         f"TICKR_NIGHTLY_ENV_VARIABLES={cfg.massive.api_key_variable}\n"
                         "TICKR_DATA_HOST=/srv/tickr/data\n"
                         f"TICKR_AUTH_SYNC_HOST={cfg.api.auth_sync_host_dir}\n"
@@ -1386,7 +1385,7 @@ COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_API_MEMORY_LIMIT_MB": "1024", "TICKR_CHART_FEED_ENV_VARIABLES": "K,S",
                   "TICKR_TOKEN_DIR": "webull-token-sandbox",
                   "TICKR_OTHER_TOKEN_DIR": "webull-token-production",
-                  "TICKR_NIGHTLY_OUT": "data/nightly", "TICKR_NIGHTLY_SEED": "data/backtest",
+                  "TICKR_NIGHTLY_OUT": "data/nightly",
                   "TICKR_NIGHTLY_ENV_VARIABLES": "M",
                   "TICKR_DATA_HOST": "/srv/tickr/data",
                   "TICKR_AUTH_SYNC_HOST": "/srv/tickr/auth/sync",

@@ -55,12 +55,11 @@ two with their tool's name) in exactly one list; a command in none (or a list na
 that does not exist) is refused:
 
 - `sealed_commands`: `calibration`, `decide`, `diff`, `gate`, `observers`,
-  `outcomes`, `sizing`, `whatif`, `replay run`, `backtest run`, `backtest select`.
+  `outcomes`, `sizing`, `whatif`, `replay run`, `backtest run`.
   Every input of a sealed day is refused.
 - `execution_commands`: `fill-quality`, `latency`, `refusals`, `slippage`. The bot's own
   records of sealed days pass; a sealed market-data input is still refused.
-- `live_commands`: the `backtest` downloads (`fetch-universe`, `fetch-daily`, `fetch-minutes`,
-  `fetch-all`, `nightly`), which store data, choose the pool the Lab replays and report no result,
+- `live_commands`: `backtest nightly`, which stores data, chooses the pool the Lab replays and reports no result,
   and `backtest lab`, the replay the API starts for the app's Lab. They run on any day; the
   commands above refuse their files by date.
 
@@ -82,7 +81,6 @@ output written); a sealed day is never dropped while the rest is reported.
 | `outcomes`, `whatif`, `observers` | every decision's `time` and `bar_start`, every bar | - |
 | `decide`, `replay run` | every bar | - |
 | `backtest run` | every session of the window, every pool day, every bar of a minute file it reads | - |
-| `backtest select` | `--first..--last` and the earlier session it compares with | - |
 | the replay's `measured_slippage_file` (every command that simulates fills) | every day in its `days`; a file without them | - |
 | `diff` | every decision of each record set | - |
 | `calibration`, `sizing` | every answer's `day` (the answers file must carry the column) | - |

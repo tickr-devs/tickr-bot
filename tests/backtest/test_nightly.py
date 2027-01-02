@@ -37,7 +37,7 @@ def entry(day: date, symbol: str) -> PoolEntry:
 
 
 def seed(tmp_path):
-    """A fetch-all folder ending 2026-11-13: OLD gained on the 6th, UP on the 13th."""
+    """A folder of earlier nights ending 2026-11-13: OLD gained on the 6th, UP on the 13th."""
     folder = tmp_path / "seed"
     fetch._write_lines(folder / fetch.UNIVERSE_FILE,
                        [{"symbol": s} for s in ("NEW", "OLD", "UP")])
@@ -45,6 +45,7 @@ def seed(tmp_path):
     write_pool([entry(date(2026, 11, 6), "OLD"), entry(date(2026, 11, 13), "UP")],
                folder / "pool.csv")
     write_caps([], folder / "pool_cap.csv")
+    (folder / nightly.LAST_SESSION_FILE).write_text("2026-11-13\n")
     for symbol, days in (("OLD", SEED_DAYS[:1]), ("UP", SEED_DAYS[-3:])):
         fetch._write_lines(folder / fetch.MINUTES_DIR / f"{symbol}.jsonl",
                            [fetch_record(b) for d in days for b in flat_bars(symbol, d)])
@@ -70,10 +71,21 @@ def source() -> FakeHistory:
     return FakeHistory({}, daily, minutes)
 
 
+def files(top):
+    return {p.relative_to(top): p.read_bytes() for p in top.rglob("*") if p.is_file()}
+
+
+def held(root, folder):
+    """`folder` as the data the earlier nights left in `root`, unless a night went on since."""
+    if folder is not None and not (root / nightly.CURRENT).exists():
+        shutil.copytree(folder, root / nightly.CURRENT, ignore=shutil.ignore_patterns("raw"))
+
+
 def night(tmp_path, history, now, settings=SETTINGS, seed_folder=None):
+    held(tmp_path / "nightly", seed_folder)
     clock = iter([now] * 1000)
     return nightly.run_nightly(history, calendar(), cfg(), settings, HISTORY,
-                               tmp_path / "nightly", seed_folder, lambda: next(clock),
+                               tmp_path / "nightly", lambda: next(clock),
                                lambda _s: None, lambda _t: None)
 
 
@@ -103,7 +115,7 @@ def test_a_night_adds_only_the_new_session_and_trims_the_window(tmp_path):
     daily = fetch.load_daily(current / fetch.DAILY_DIR)
     assert {r["date"] for r in daily} == {"2026-11-16"}
     assert not (current / "raw").exists() and not (tmp_path / "nightly" / "staging").exists()
-    # The seed folder is untouched (hard links were never written through).
+    # The folder before it is untouched (hard links were never written through).
     assert (folder / "pool.csv").read_text() == before
     assert (folder / fetch.MINUTES_DIR / "UP.jsonl").read_text() == up_before
     assert json.loads((tmp_path / "nightly" / "nightly.json").read_text())["cause"] is None
@@ -118,7 +130,7 @@ def test_a_swap_cut_short_restores_the_last_good_data(tmp_path):
     root = tmp_path / "nightly"
     (root / nightly.CURRENT).rename(root / nightly.PREVIOUS)  # stopped inside the swap
     again = source()
-    assert night(tmp_path, again, at(NEW_DAY, 23)).new_sessions == 0  # not re-seeded
+    assert night(tmp_path, again, at(NEW_DAY, 23)).new_sessions == 0
     assert again.requests == 0 and (root / nightly.CURRENT / "pool.csv").exists()
     assert not (root / nightly.PREVIOUS).exists()
 
@@ -139,7 +151,7 @@ def test_refusals_leave_current_as_it_was(tmp_path):
     assert history.requests == 0
     outcome = json.loads((tmp_path / "nightly" / "nightly.json").read_text())
     assert "before the next session" in outcome["cause"]
-    assert not (tmp_path / "nightly" / nightly.CURRENT).exists()
+    assert files(tmp_path / "nightly" / nightly.CURRENT) == files(folder)
 
 
 def test_a_session_without_candidates_is_fetched_once_and_has_one_row(tmp_path):
@@ -179,13 +191,14 @@ def _clocked_night(tmp_path, history, now, settings, seed_folder):
     """A night whose clock moves on by each wait."""
     clock = [now]
     waits: list[float] = []
+    held(tmp_path / "nightly", seed_folder)
 
     def sleep(seconds: float) -> None:
         waits.append(seconds)
         clock[0] += timedelta(seconds=seconds)
 
     return waits, lambda: nightly.run_nightly(
-        history, calendar(), cfg(), settings, HISTORY, tmp_path / "nightly", seed_folder,
+        history, calendar(), cfg(), settings, HISTORY, tmp_path / "nightly",
         lambda: clock[0], sleep, lambda _t: None)
 
 
@@ -199,7 +212,6 @@ def test_a_read_with_no_answer_is_read_again_and_the_night_completes(tmp_path):
 
 def test_the_deadline_stops_the_wait_after_a_failed_read(tmp_path):
     folder = seed(tmp_path)
-    before = (folder / "pool.csv").read_text()
     long_wait = replace(SETTINGS, read_failure_wait_seconds=int(timedelta(hours=14)
                                                                 .total_seconds()))
     history = _FlakyDaily(source(), 1)
@@ -209,8 +221,7 @@ def test_the_deadline_stops_the_wait_after_a_failed_read(tmp_path):
     assert history.requests == 1 and len(waits) == 1
     outcome = json.loads((tmp_path / "nightly" / "nightly.json").read_text())
     assert "before the next session" in outcome["cause"]
-    assert not (tmp_path / "nightly" / nightly.CURRENT).exists()  # nothing swapped in
-    assert (folder / "pool.csv").read_text() == before
+    assert files(tmp_path / "nightly" / nightly.CURRENT) == files(folder)  # nothing swapped in
 
 
 def _listed(history: FakeHistory) -> FakeHistory:
@@ -269,7 +280,7 @@ def test_a_night_out_of_time_keeps_its_finished_steps_and_the_next_one_goes_on(t
 
     def run(history):
         return nightly.run_nightly(history, calendar(), cfg(), ONE_BY_ONE, HISTORY,
-                                   tmp_path / "nightly", None, lambda: clock[0],
+                                   tmp_path / "nightly", lambda: clock[0],
                                    lambda _s: None, lambda _t: None)
 
     first = run(slow)
@@ -310,7 +321,8 @@ def test_a_night_ended_by_the_request_limit_keeps_what_it_read(tmp_path, seeded)
     with pytest.raises(BacktestError, match="HTTP 429"):
         night(tmp_path, _Limited(_listed(source()), new_reads), at(NEW_DAY, 20),
               ONE_SYMBOL_WAVES, folder)
-    assert not (root / nightly.CURRENT).exists() and not (root / nightly.STAGING).exists()
+    assert (root / nightly.CURRENT).exists() == seeded
+    assert not (root / nightly.STAGING).exists()
     # A start inside the trading day is refused and loses nothing.
     with pytest.raises(BacktestError, match="trading day"):
         night(tmp_path, source(), at(date(2026, 11, 17), 10), ONE_SYMBOL_WAVES, folder)
@@ -322,9 +334,6 @@ def test_a_night_ended_by_the_request_limit_keeps_what_it_read(tmp_path, seeded)
     assert not any(c[0] == "instruments" for c in rest.calls)
     assert sorted(p.name for p in root.iterdir()) == [nightly.CURRENT, nightly.OUTCOME]
 
-    def files(top):
-        return {p.relative_to(top): p.read_bytes() for p in top.rglob("*") if p.is_file()}
-
     assert files(root / nightly.CURRENT) == files(tmp_path / "whole" / "nightly" /
                                                   nightly.CURRENT)
 
@@ -333,8 +342,8 @@ def test_an_unfinished_step_of_another_universe_is_read_anew(tmp_path):
     folder = seed(tmp_path)
     with pytest.raises(BacktestError, match="HTTP 429"):
         night(tmp_path, _Limited(source(), 0), at(NEW_DAY, 20), seed_folder=folder)
-    # The seed is fetched again under the same name, with a new listing.
-    fetch._write_lines(folder / fetch.UNIVERSE_FILE,
+    # The folder holds another universe now, with a new listing.
+    fetch._write_lines(tmp_path / "nightly" / nightly.CURRENT / fetch.UNIVERSE_FILE,
                        [{"symbol": s} for s in ("ADDED", "NEW", "OLD", "UP")])
     history = source()
     history.daily["ADDED"] = [replace(b, symbol="ADDED") for b in history.daily["NEW"]]
@@ -361,6 +370,7 @@ def test_an_unfinished_step_is_finished_first_when_more_sessions_are_missing(tmp
 def test_a_long_gap_is_closed_in_steps(tmp_path):
     folder = seed(tmp_path)
     write_pool([entry(date(2026, 11, 6), "OLD")], folder / "pool.csv")
+    (folder / nightly.LAST_SESSION_FILE).write_text("2026-11-06\n")
     outcome = night(tmp_path, source(), at(NEW_DAY, 20),
                     replace(ONE_BY_ONE, nightly_window_sessions=6), folder)
     assert (outcome.first_day, outcome.last_day, outcome.new_sessions) == (
@@ -370,6 +380,7 @@ def test_a_long_gap_is_closed_in_steps(tmp_path):
 def test_a_gap_longer_than_the_window_reads_only_the_window(tmp_path):
     folder = seed(tmp_path)
     write_pool([entry(date(2026, 11, 6), "OLD")], folder / "pool.csv")
+    (folder / nightly.LAST_SESSION_FILE).write_text("2026-11-06\n")
     history = source()
     short = replace(ONE_BY_ONE, nightly_window_sessions=2, nightly_start_sessions=1)
     outcome = night(tmp_path, history, at(NEW_DAY, 20), short, folder)

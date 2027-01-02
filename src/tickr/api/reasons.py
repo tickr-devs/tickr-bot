@@ -607,7 +607,8 @@ _PROSE = _shapes(
     ("no_host_services", r"no machine services on this host"),
     ("watchdog_journal_unreadable", r"watchdog journal unreadable \((?P<error>\w+)\)"),
     # the nightly fetch's own refusals (backtest/nightly.py); any other is `nightly_refused`.
-    # nightly_no_pool and nightly_too_many_missing are read from the nightly.json of older releases.
+    # nightly_no_pool, nightly_pool_empty and nightly_too_many_missing are read from the
+    # nightly.json of older releases.
     ("nightly_in_session", r"refused during the bot's trading day"),
     ("nightly_low_disk", r"(?P<free_mb>[0-9]+) MB free, below \[backtest\] "
                          r"nightly_min_free_disk_mb (?P<min_mb>[0-9]+)"),

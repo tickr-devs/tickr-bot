@@ -78,32 +78,6 @@ class CapRecord:
         return self.candidates - self.kept
 
 
-REFUSED_FILE = "pool_refused.csv"
-
-
-def drop_unpriced(rows: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Daily rows without the symbols that have any non-positive price in the window, and the
-    cause per dropped symbol. Forward adjustment can push old bars of a symbol to zero or below
-    (seen: SCLX 2026-04-30 close -84.05); its day-to-day ratios are then meaningless too, so the
-    whole symbol is left out of selection rather than one row."""
-    rows = list(rows)
-    refused: dict[str, str] = {}
-    for row in rows:
-        if row["symbol"] in refused:
-            continue
-        for key in ("open", "high", "low", "close"):
-            if Decimal(row[key]) <= 0:
-                refused[row["symbol"]] = f"{row['date']} {key} {row[key]} not positive"
-                break
-    return [r for r in rows if r["symbol"] not in refused], refused
-
-
-def write_refused(refused: dict[str, str], path: Path) -> None:
-    with open(path, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(("symbol", "cause"))
-        for symbol in sorted(refused):
-            writer.writerow((symbol, refused[symbol]))
 
 
 def select_pool(rows: Iterable[dict[str, Any]], sessions: Sequence[date],
@@ -136,48 +110,6 @@ def select_pool(rows: Iterable[dict[str, Any]], sessions: Sequence[date],
             pool.append(PoolEntry(day, rank, symbol, previous_close, close, change,
                                   dollar_volume))
     return pool, caps
-
-
-def select_liquid(rows: Iterable[dict[str, Any]], sessions: Sequence[date], top_count: int,
-                  min_price: Decimal) -> tuple[list[PoolEntry], list[CapRecord]]:
-    """A universe without look-ahead: for each session, the `top_count` symbols with the highest
-    PREVIOUS-session dollar volume (typical price x volume) among those whose previous close is
-    at least `min_price`. Only the previous session decides; the day itself is read for the
-    informational columns, so a symbol with no bar on the day (halted, delisted) is left out and
-    counted in pool_cap.csv as dropped."""
-    by_symbol = _by_symbol(rows)
-    pool: list[PoolEntry] = []
-    caps: list[CapRecord] = []
-    for previous, day in zip(sessions, sessions[1:], strict=False):
-        ranked: list[tuple[Decimal, str]] = []
-        for symbol, days in by_symbol.items():
-            before = days.get(previous)
-            if before is None or Decimal(before["close"]) < min_price:
-                continue
-            ranked.append((_dollar_volume(before), symbol))
-        ranked.sort(key=lambda c: (-c[0], c[1]))
-        chosen = ranked[:top_count]
-        kept = 0
-        for rank, (_, symbol) in enumerate(chosen, start=1):
-            today = by_symbol[symbol].get(day)
-            if today is None:
-                continue
-            previous_close = Decimal(by_symbol[symbol][previous]["close"])
-            high, close = Decimal(today["high"]), Decimal(today["close"])
-            kept += 1
-            pool.append(PoolEntry(day, rank, symbol, previous_close, close,
-                                  (high / previous_close - 1) * PERCENT, _dollar_volume(today)))
-        caps.append(CapRecord(day, len(chosen), kept))
-    return pool, caps
-
-
-def select_all(rows: Iterable[dict[str, Any]], sessions: Sequence[date],
-               min_price: Decimal) -> tuple[list[PoolEntry], list[CapRecord]]:
-    """Every symbol with a bar on the day whose previous close is at least `min_price`: the whole
-    universe, so stocks that moved and faded are in it too (no survivorship from the day's own
-    move). Ranked by previous-session dollar volume, as the liquid rule."""
-    rows = list(rows)
-    return select_liquid(rows, sessions, len({r["symbol"] for r in rows}), min_price)
 
 
 def active_screen(cfg: Config) -> Liquidity:
@@ -223,7 +155,7 @@ def write_caps(caps: Sequence[CapRecord], path: Path) -> None:
 
 def read_caps(path: Path) -> list[CapRecord]:
     if not path.exists():
-        raise BacktestError(f"{path} is missing: rerun select")
+        raise BacktestError(f"{path} is missing: the nightly fetch writes it")
     with open(path, encoding="utf-8", newline="") as handle:
         return [CapRecord(date.fromisoformat(r["session_date"]), int(r["candidates"]),
                           int(r["kept"])) for r in csv.DictReader(handle)]

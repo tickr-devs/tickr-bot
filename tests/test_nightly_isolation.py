@@ -8,12 +8,11 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-GUARDED = [ROOT / "src" / "tickr" / "model",
-           ROOT / "src" / "tickr" / "research",
+GUARDED = [ROOT / "src" / "tickr" / "model", ROOT / "src" / "tickr" / "research",
            ROOT / "src" / "tickr" / "replay", ROOT / "ops" / "aws" / "training"]
-# The folder's settings and names: [api] lab_replay_data_dir, [runtime] nightly_fetch_out and
-# nightly_fetch_seed, the job's folder constants, and the folder name itself.
-NAMES = re.compile(r"lab_replay_data_dir|nightly_fetch_(out|seed)|NIGHTLY_(CURRENT|OUTCOME_FILE)"
+# The folder's settings and names: [api] lab_replay_data_dir, [runtime] nightly_fetch_out, the
+# job's folder constants, and the folder name itself.
+NAMES = re.compile(r"lab_replay_data_dir|nightly_fetch_out|NIGHTLY_(CURRENT|OUTCOME_FILE)"
                    r"|tickr\.backtest\.nightly|\bnightly\b", re.IGNORECASE)
 SUFFIXES = {".py", ".sh", ".toml", ".json", ".yaml", ".yml"}
 

@@ -345,7 +345,7 @@ It writes:
   server (below, "Bot restart on the server").
 - `tickr-bot-start.path` and `tickr-bot-start.service`: the app's Start on the server (below,
   "Bot start on the server").
-- `limits.env`: `TICKR_BOT_EXIT_TIMEOUT`, `TICKR_API_MEMORY_LIMIT_MB`, `TICKR_CHART_FEED_ENV_VARIABLES`, `TICKR_TOKEN_DIR`, `TICKR_OTHER_TOKEN_DIR`, `TICKR_NIGHTLY_OUT`, `TICKR_NIGHTLY_SEED`,
+- `limits.env`: `TICKR_BOT_EXIT_TIMEOUT`, `TICKR_API_MEMORY_LIMIT_MB`, `TICKR_CHART_FEED_ENV_VARIABLES`, `TICKR_TOKEN_DIR`, `TICKR_OTHER_TOKEN_DIR`, `TICKR_NIGHTLY_OUT`,
   `TICKR_DATA_HOST`, `TICKR_AUTH_SYNC_HOST` and `TICKR_AUTH_SYNC_MOUNT` (tickr-auth's snapshot
   socket folder, `[api] auth_sync_host_dir`, mounted read-only into the API at the folder of
   `[api] auth_sync_socket`; the host folder is tickr-infra's, 2750 tickr-auth with this account's
@@ -364,8 +364,7 @@ container it is mounted at the same path. Defaults (flags
 `/srv/tickr/etc` (`bot.toml` is `TICKR_CONFIG_HOST`), `/run/tickr/env`, `/srv/tickr/data` (the
 data disk, written to `limits.env` as `TICKR_DATA_HOST`), `tickr`. `limits.env` (install it at `/srv/tickr/etc/limits.env`) holds
 `TICKR_BOT_EXIT_TIMEOUT` = `[runtime] bot_exit_timeout_seconds`, `TICKR_API_MEMORY_LIMIT_MB` =
-`[runtime] api_memory_limit_mb` and the nightly fetch's folders (`nightly_fetch_out`,
-`nightly_fetch_seed`); every unit loads it and compose.yaml reads them as the bot's
+`[runtime] api_memory_limit_mb` and the nightly fetch's folder (`nightly_fetch_out`); every unit loads it and compose.yaml reads them as the bot's
 `stop_grace_period` and the API's `mem_limit` (and `memswap_limit`: no swap beyond it), so the
 numbers live only in `bot.toml`. An API that outgrows its limit is killed inside its own cgroup
 and restarted by Docker; if the host itself runs out, `oom_score_adj: 1000` on the API and

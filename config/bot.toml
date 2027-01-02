@@ -1627,9 +1627,6 @@ nightly_fetch_start_local = "20:30"
 # Rolling folder the nightly job keeps (current/ is what the Lab replays: [api] lab_replay_data_dir must point at it),
 # relative to the repo root (/app in the image); read by runtime.systemd (compose values) and runtime.jobtimes.
 nightly_fetch_out = "data/nightly"
-# A fetch-all folder the nightly job starts from while its folder has no current/ yet, relative to the repo root;
-# read by runtime.systemd (compose values).
-nightly_fetch_seed = "data/backtest"
 # First watchdog broker check this many seconds after the day's last flatten time (19:58 ET with the post-market on,
 # 15:54 ET without); must be above
 # [session] flatten_grace_seconds so the bot's own day-end check comes first; read by runtime.watchdog.

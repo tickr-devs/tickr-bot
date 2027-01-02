@@ -384,9 +384,7 @@ def test_every_command_is_in_exactly_one_list():
         COMMANDS | backtest_cli.COMMANDS | {replay_cli.COMMAND})
     assert sum(map(len, lists)) == len(frozenset().union(*lists))
     # Only downloads and the Lab may meet a sealed day outside the bot's own records.
-    assert window.live_commands == {"backtest fetch-universe", "backtest fetch-daily",
-                                    "backtest fetch-minutes", "backtest fetch-all",
-                                    "backtest nightly", "backtest lab"}
+    assert window.live_commands == {"backtest nightly", "backtest lab"}
     assert window.execution_commands == {"fill-quality", "latency", "refusals", "slippage"}
     check_command("gate", COMMANDS)
     with pytest.raises(ResearchSettingsError, match="not in"):
@@ -521,13 +519,3 @@ def test_the_replay_refuses_a_sealed_bar(tmp_path, capsys):
                             "--out", str(tmp_path / "b")]) == 2
     assert "replay refused: sealed_window: --bars" in capsys.readouterr().err
     assert not (tmp_path / "b").exists()
-
-
-@pytest.mark.parametrize(("first", "last"), [
-    ("2026-06-29", "2026-07-02"),
-    ("2026-08-17", "2026-08-18"),  # the session before the first one is sealed
-])
-def test_a_pool_selection_over_a_sealed_day_is_refused(tmp_path, capsys, first, last):
-    assert backtest_cli.main(["--config", str(ROOT / "config" / "bot.toml"), "select", "--out",
-                              str(tmp_path), "--first", first, "--last", last]) == 2
-    assert "backtest refused: sealed_window: --first..--last" in capsys.readouterr().err

@@ -5,14 +5,14 @@ reads them. See docs/backtest.md, "Nightly".
 A night fetches only what the new sessions add: their daily bars, their pool days, and the
 minute bars those pool days need that the folder does not hold yet. Layout under `--out`:
 
-- `current/`: the data the Lab reads (pool.csv, daily/, minutes/ ... as `fetch-all` writes)
+- `current/`: the data the Lab reads (pool.csv, daily/, minutes/ ...)
   and `last_session.txt`, the last completed session the folder holds, which can be newer than
   its last pool day (a session without candidates is fetched once, never again);
 - `staging/`: the copy being built (minute and daily files hard-linked from `current`, every
   file it changes rewritten under a new name, so `current` is never modified);
 - `step/`: what the unfinished step has read so far (`step.json` names its sessions); a night
   that ends early leaves it, and the next one reads only the rest;
-- `start/`: only while there is no `current` and no seed: the universe and an empty pool, the
+- `start/`: only while there is no `current`: the universe and an empty pool, the
   base of the first step;
 - `nightly.lock`: held by the running night (`tickr.lock`); a second start is refused;
 - `raw/`: first and failed responses, outside the swap;
@@ -23,7 +23,7 @@ The missing sessions are added oldest first in steps of at most `[backtest]
 nightly_max_new_sessions`. Only when everything of a step is fetched is `staging` swapped in as
 `current`, so a refused or interrupted night keeps its finished steps and the next night goes on
 from there. The reads of an unfinished step are kept too, unless the disk is short or the data
-itself was refused. Without `current` and without a seed the folder starts by itself, with the
+itself was refused. Without `current` the folder starts by itself, with the
 newest `[backtest] nightly_start_sessions` sessions.
 
 Refused during the bot's trading day (pre-market open to extended close). Stopped, before any
@@ -196,7 +196,7 @@ def refuse_unfit_settings(cfg: Config, settings: BacktestSettings, root: Path,
 
 def run_nightly(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Config,
                 settings: BacktestSettings, history_sessions: int, root: Path,
-                seed: Path | None, now: Callable[[], datetime],
+                now: Callable[[], datetime],
                 sleep: Callable[[float], None] = time.sleep,
                 log: Callable[[str], None] = print) -> Outcome:
     """One night: add the missing completed sessions to `root/current` (see the module doc).
@@ -223,8 +223,7 @@ def run_nightly(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Con
         target = last_completed(calendar, start, lookback)
         base = root / CURRENT
         if not (base / POOL_FILE).exists():
-            base = seed if seed is not None and (seed / POOL_FILE).exists() else \
-                _start(guarded, calendar, cfg, settings, root, target, log)
+            base = _start(guarded, calendar, cfg, settings, root, target, log)
         have = last_session(base)
         # A folder further behind than the window skips the sessions the window would drop again.
         oldest = _back(calendar, target.ny_date, settings.nightly_window_sessions - 1, cfg)
@@ -376,24 +375,12 @@ def _add(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Config,
 
 
 def last_session(base: Path) -> date:
-    """The last completed session `base` holds: `last_session.txt` when a night wrote it, else
-    (a fetch-all seed) the newest session of pool_cap.csv, which has a row for every selected
-    session, with or without candidates, or of the pool."""
+    """The last completed session `base` holds (`last_session.txt`, written by every night)."""
     path = base / LAST_SESSION_FILE
-    if path.exists():
-        try:
-            return date.fromisoformat(path.read_text("utf-8").strip())
-        except (OSError, ValueError) as exc:
-            raise BacktestError(f"cannot read {path}: {exc}") from exc
-    return _pool_end(base)
-
-
-def _pool_end(base: Path) -> date:
-    pool = read_pool(base / POOL_FILE)
-    if not pool:
-        raise BacktestError(f"{base / POOL_FILE} is empty")
-    caps = read_caps(base / CAP_FILE) if (base / CAP_FILE).exists() else []
-    return max([c.session_date for c in caps] + [e.session_date for e in pool])
+    try:
+        return date.fromisoformat(path.read_text("utf-8").strip())
+    except (OSError, ValueError) as exc:
+        raise BacktestError(f"cannot read {path}: {exc}") from exc
 
 
 def _stage(root: Path, base: Path) -> Path:

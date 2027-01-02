@@ -345,28 +345,6 @@ class RunStatus:
     empty_sessions: tuple[str, ...]
 
 
-def needed_runs(pool_days: Iterable[date], all_sessions: Sequence[MarketDay],
-                history_sessions: int) -> list[tuple[MarketDay, ...]]:
-    """Each pool day plus its `history_sessions` previous sessions, merged into contiguous runs
-    of `all_sessions` (which must cover them), oldest first."""
-    index = {d.ny_date: i for i, d in enumerate(all_sessions)}
-    wanted: set[int] = set()
-    for day in pool_days:
-        if day not in index:
-            raise BacktestError(f"pool day {day} is not a session of the window")
-        position = index[day]
-        if position < history_sessions:
-            raise BacktestError(f"window does not hold {history_sessions} sessions before {day}")
-        wanted.update(range(position - history_sessions, position + 1))
-    runs: list[list[MarketDay]] = []
-    for position in sorted(wanted):
-        if runs and index[runs[-1][-1].ny_date] == position - 1:
-            runs[-1].append(all_sessions[position])
-        else:
-            runs.append([all_sessions[position]])
-    return [tuple(run) for run in runs]
-
-
 def _accept(cursor: _Cursor, page: Sequence[Bar], max_pages: int) -> None:
     cursor.pages += 1
     if not page:
