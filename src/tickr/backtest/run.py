@@ -95,7 +95,7 @@ def run_symbol(task: Task) -> tuple[ReplayResult | None, list[dict[str, str]]]:
 
     def one(days: tuple[date, ...], series: tuple) -> ReplayResult:
         pool = [(task.symbol, d) for d in days]
-        return replay(lambda: GainerGate(create(), pool, task.change_percent),
+        return replay(lambda: GainerGate(create(), pool, task.change_percent, clock),
                       {task.symbol: series}, task.settings, clock, SizingLimits.of(task.cfg.risk))
 
     try:

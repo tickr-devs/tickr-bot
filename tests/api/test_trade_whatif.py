@@ -17,7 +17,7 @@ from tickr import config
 from tickr.api import contract
 from tickr.api.server import make_server, settings_from_config
 from tickr.api.trade_whatif import TradeWhatIfRefused, TradeWhatIfSettings, what_if
-from tickr.data.capture import CapturedBarsDays, bar_record
+from tickr.data.capture import BARS_EXTENDED_FILE, CapturedBarsDays, bar_record
 from tickr.strategy.base import Decision, Verdict
 from tickr.types import Bar
 
@@ -103,6 +103,38 @@ def test_the_other_version_trades_the_day_from_capture_and_cached_history(cfg):
     assert found.result_r == trade.result_r and found.result_gross_usd == trade.result_gross_usd
     assert errors(contract.json_schema(contract.TradeWhatIfV1),
                   json.loads(contract.dumps(found))) == []
+
+
+class Eager(Scripted):
+    """ENTER inside 12.00-12.10 on every bar that closes at 12.00, stop 11.80."""
+
+    def evaluate(self, context):
+        decision = super().evaluate(context)
+        if context.position is not None or context.bars[-1].close != Decimal("12.00"):
+            return decision
+        return replace(decision, verdict=Verdict.ENTER, entry_low=Decimal("12.00"),
+                       entry_high=Decimal("12.10"), stop=Decimal("11.80"), quantity=Decimal(10))
+
+
+@pytest.mark.parametrize("listed, first", [(("scripted",), -90), ((), 0)])
+def test_the_whole_day_is_replayed_for_a_version_of_the_extended_hours(cfg, monkeypatch, listed,
+                                                                       first):
+    """A version in [strategy] extended_hours_strategies trades the pre-market's bars; another is
+    asked from 09:30 on."""
+    monkeypatch.setattr(sys.modules[MODULE], "create", Eager)
+    opens = OPEN + timedelta(days=-3)
+    regular = _capture(cfg, day_offset=-3)
+    early = [Bar("ABCD", opens + (n - 90) * M1, *([Decimal(p)] * 4), Decimal(1000))
+             for n, p in enumerate(("12.00", "12.00", "11.70", "11.70"))]  # 08:00, stopped 08:02
+    (regular.parent / BARS_EXTENDED_FILE).write_text("".join(
+        json.dumps({**bar_record(b), "provider": "test", "session": "PRE",
+                    "receipt_time": (b.start + M1).isoformat()}) + "\n" for b in early))
+    _history(cfg)
+    asked = replace(cfg, strategy=replace(cfg.strategy, extended_hours_strategies=listed))
+    found = what_if(_settings(asked), "scripted-v1", "ABCD", PAST, SATURDAY, CapturedBarsDays())
+    assert found.cause is None, found.cause
+    assert found.trades[0].signal_at == opens + first * M1
+    assert len(found.trades) == 1 + bool(listed)
 
 
 def test_a_version_with_no_signal_answers_zero(cfg):

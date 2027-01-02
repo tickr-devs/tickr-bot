@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
 from research_helpers import (
     CLOCK,
     HERE,
+    WHOLE_DAY,
+    at,
     bar_json,
     flat,
     record,
@@ -16,7 +19,7 @@ from research_helpers import (
 
 from tickr.research.__main__ import main
 from tickr.research.errors import ResearchError
-from tickr.research.observer_report import report
+from tickr.research.observer_report import move_of, report
 from tickr.research.records import Admission, write_records
 from tickr.strategy.base import Role, Verdict
 
@@ -105,8 +108,6 @@ def test_cli_writes_the_daily_report(tmp_path, capsys):
 
 
 def test_a_repeated_enter_of_a_traded_signal_is_not_a_second_trade():
-    from dataclasses import replace
-
     def signal(clock):
         rec = observer(clock)
         return replace(rec, decision=replace(rec.decision, setup="x", trigger=Decimal("10.05")))
@@ -121,8 +122,6 @@ def test_a_repeated_enter_of_a_traded_signal_is_not_a_second_trade():
 
 
 def test_the_active_strategy_is_not_deduplicated():
-    from dataclasses import replace
-
     def signal(clock):
         rec = active(clock)
         return replace(rec, decision=replace(rec.decision, setup="x", trigger=Decimal("10.05")))
@@ -151,3 +150,24 @@ def test_no_share_is_guessed_without_a_move():
     late = [b for b in BARS if b.start > taken.trade.signal_bar_start]
     missing = move_of(taken.trade, late, CLOCK)  # no bar from the open through the signal
     assert missing.captured_share is None and "no bars" in missing.cause
+
+
+def test_the_move_runs_from_the_window_s_open_to_the_evening_flatten():
+    rows = [DECISION, ("10.05", "10.08", "10.00", "10.06")]
+    bars = (
+        *series("03:59", [flat("1.00")]), *series("04:00", [flat("9.00")]),
+        *series("08:00", rows), *series("15:50", [flat("12.00")]),
+        *series("16:00", [flat("11.00"), *rows]), *series("19:48", [flat("13.00")]),
+        *series("19:49", [flat("20.00")]))
+    result = report([observer("08:00")], {"ABC": bars}, replay_settings(), WHOLE_DAY)
+    ((early,),) = result.enters.values()
+    # 03:59 and 19:49 lie outside: before the pre-market's open and from the evening's flatten on.
+    assert (early.move.low, early.move.high) == (Decimal("9.00"), Decimal("13.00"))
+
+    result = report([observer("16:01")], {"ABC": bars}, replay_settings(), WHOLE_DAY)
+    ((late,),) = result.enters.values()
+    assert (late.move.low, late.move.high) == (Decimal("9.95"), Decimal("13.00"))
+
+    outside = replace(early.trade, signal_bar_start=at("03:59"))
+    assert move_of(outside, bars, WHOLE_DAY).cause == (
+        "the signal is outside the bot's trading windows")

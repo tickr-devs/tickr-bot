@@ -21,8 +21,9 @@ Per strategy identity (name + version + role):
 - for every simulated trade, the share of the stock's move it captured (a
   setting is judged by the share of the move captured together with its dollars):
   (exit - entry) / (move high - move low), where the move low is the lowest low from the
-  regular open through the signal bar and the move high the highest high from the entry bar
-  through the flatten time (the move the bot could have held). No share (None, with its
+  open of the signal's trading window through the signal bar and the move high the highest high
+  from the entry bar until the trade is flattened: by its window, or by the first later one that
+  does not hand its trades over (the move the bot could have held). No share (None, with its
   cause) when bars are missing or the move has no height. An identity's average is over its
   trades with a share.
 """

@@ -84,7 +84,8 @@ results remain `simulated`. With `false` the quote is `None`.
 For bar `i` of a session, in this order:
 
 1. **Open position.** A strategy EXIT decided on bar `i-1` closes at bar `i`'s open. A bar at
-   or after the flatten time of the day's last window closes at its open. Otherwise a bar whose low reaches the stop closes
+   or after the flatten time of its window, or with `[session] carry_across_sessions` of the
+   day's last window, closes at its open. Otherwise a bar whose low reaches the stop closes
    at the stop, or at the open if the bar opened below the stop (gap).
 2. **Pending entry.** A bar at or after the last-entry time, or in the next window, cancels it
    (missed). A bar whose range
@@ -96,7 +97,7 @@ For bar `i` of a session, in this order:
    receives a `PositionView` with quantity 1.
 
 Every exit pays slippage. A position still open on the last bar closes at that bar's close
-(`end_of_data`); positions never cross sessions. Each symbol is replayed independently with a
+(`end_of_data`); positions never cross days. Each symbol is replayed independently with a
 fresh strategy instance, so the one-open-position platform limit is not applied across symbols.
 ENTER decisions while a position or an entry is pending are recorded as `ignored`; ENTER
 on a bar completing before the window's first-entry time or at or after its last-entry time (live

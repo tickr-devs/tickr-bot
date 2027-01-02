@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from tickr.backtest.replay.clock import fixed_clock
+from tickr import config
+from tickr.backtest.replay.clock import calendar_clock, fixed_clock
 from tickr.backtest.replay.settings import ReplaySettings, load_settings
+from tickr.calendar import SessionCalendar
 from tickr.research.records import Admission, DecisionRecord
 from tickr.research.settings import ResearchSettings, load_research_settings
 from tickr.strategy.base import Check, Decision, Role, SymbolContext, Verdict
@@ -23,6 +25,10 @@ DAY = date(2026, 11, 10)
 LAST_ENTRY = time(15, 45)
 FLATTEN = time(15, 55)
 CLOCK = fixed_clock(NY, time(9, 30), LAST_ENTRY, FLATTEN)
+ROOT = HERE.parent.parent
+# The bot's own day: pre-market, regular session and post-market, trades handed over between them.
+WHOLE_DAY = calendar_clock(SessionCalendar.load(ROOT / "config" / "calendar"),
+                           config.load(ROOT / "config" / "bot.toml").session)
 
 
 def close_at_16(day: date) -> datetime:
