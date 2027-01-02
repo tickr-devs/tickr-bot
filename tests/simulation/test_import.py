@@ -1,0 +1,187 @@
+"""Day files: what goes in, what is refused, and that a day reads back as it was written."""
+
+from __future__ import annotations
+
+import gzip
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from tickr.simulation import __main__ as cli
+from tickr.simulation.days import Bar, list_days, read_day, read_header
+from tickr.simulation.errors import SimulationRefused
+from tickr.simulation.importer import Inputs, import_days, plan
+from tickr.simulation.settings import settings_from_mapping
+
+from .helpers import BEFORE, DAY, NEXT, ROOT, SETTINGS, flat, write_bars, write_lists
+
+
+def spike(low: float, high: float) -> list:
+    return [(575, low, high, low, low, 300_000)]
+
+
+@pytest.fixture
+def market(tmp_path) -> Inputs:
+    """UP closes +20%, WICK only touches +6%, CALM +2%, DOWN -10%, SMALL +50% on few shares,
+    PENNY +100% under a dollar, FUND is not in the types, SPLIT splits on the day, NEW has no
+    previous close."""
+    bars = tmp_path / "bars"
+    before = {s: flat(10.0) for s in ("UP", "WICK", "CALM", "DOWN", "SMALL", "FUND", "SPLIT")}
+    before["PENNY"] = flat(0.2)
+    # A late trade is not the previous close.
+    before["UP"] += [(1000, 50.0, 50.0, 50.0, 50.0, 100)]
+    write_bars(bars, BEFORE, before)
+    write_bars(bars, DAY, {
+        "CALM": flat(10.2), "WICK": flat(10.0) + spike(10.0, 10.6), "DOWN": flat(9.0),
+        "UP": [(200, 1.0, 1.0, 1.0, 1.0, 5), (240, 11.0, 11.5, 10.9, 11.2507, 7)] + flat(12.0)
+        + [(1199, 12.5, 12.5, 12.5, 12.5, 9), (1200, 99.0, 99.0, 99.0, 99.0, 9)],
+        "SMALL": flat(15.0, shares=10), "PENNY": flat(0.4, shares=9_000_000), "FUND": flat(20.0),
+        "SPLIT": flat(100.0), "NEW": flat(30.0)}, nested=True)
+    types, splits = write_lists(
+        tmp_path, ["UP", "WICK", "CALM", "DOWN", "SMALL", "PENNY", "SPLIT", "NEW"],
+        [("SPLIT", DAY, 10, 1), ("UP", NEXT, 1, 2), ("WICK", DAY, 1, 1)])
+    return Inputs(bars, splits, types)
+
+
+def run(market: Inputs, out: Path, first: date = DAY, last: date = DAY) -> int:
+    return import_days(SETTINGS, market, first, last, out, lambda line: None)
+
+
+def test_a_day_keeps_the_risers_and_the_losers_and_counts_the_rest(market, tmp_path):
+    out = tmp_path / "days"
+    assert run(market, out) == 1
+    header, stocks = read_day(out, DAY)
+    assert [s.symbol for s in stocks] == ["UP", "WICK", "DOWN"]
+    assert [round(s.change_percent, 6) for s in stocks] == [20, 0, -10]
+    assert (header.rose, header.fell, header.unchanged, header.split_skipped) == (4, 1, 1, 1)
+    assert header == read_header(out, DAY) and header.previous_day == BEFORE.isoformat()
+    assert list_days(out) == [DAY]
+
+
+def test_bars_come_back_as_they_were_within_the_hours_of_the_file(market, tmp_path):
+    run(market, tmp_path / "days")
+    bars = read_day(tmp_path / "days", DAY)[1][0].bars
+    assert bars[0] == Bar(240, 11.0, 11.5, 10.9, 11.2507, 7)
+    assert [b.minute for b in bars] == [240, *range(570, 575), 1199]
+
+
+def test_only_the_deepest_falls_are_kept(market, tmp_path):
+    fewer = {"days": {**_table(), "losers_kept": 0}}
+    import_days(settings_from_mapping(fewer), market, DAY, DAY, tmp_path / "d", lambda line: None)
+    assert [s.symbol for s in read_day(tmp_path / "d", DAY)[1]] == ["UP", "WICK"]
+
+
+def test_a_second_import_writes_only_what_is_missing_and_the_same_bytes(market, tmp_path):
+    out = tmp_path / "days"
+    run(market, out)
+    path = next(out.iterdir())
+    first = path.read_bytes()
+    assert run(market, out) == 0
+    path.unlink()
+    assert run(market, out) == 1 and path.read_bytes() == first
+
+
+def test_the_previous_close_after_an_early_close_is_the_thirteen_oclock_one(tmp_path):
+    early, day = date(2024, 7, 3), date(2024, 7, 5)
+    bars = tmp_path / "bars"
+    write_bars(bars, early, {"UP": flat(10.0) + [(800, 20.0, 20.0, 20.0, 20.0, 5)]})
+    write_bars(bars, day, {"UP": flat(12.0)})
+    types, splits = write_lists(tmp_path, ["UP"])
+    assert plan(SETTINGS, early, day) == [(early, day)]
+    import_days(SETTINGS, Inputs(bars, splits, types), early, day, tmp_path / "d",
+                lambda line: None)
+    assert read_day(tmp_path / "d", day)[1][0].previous_close == 10.0
+
+
+def test_a_missing_session_file_stops_the_import(market, tmp_path):
+    with pytest.raises(SimulationRefused, match="bars_missing: 2024-01-05"):
+        run(market, tmp_path / "days", DAY, NEXT)
+    (market.bars / f"{BEFORE}.csv.gz").unlink()
+    with pytest.raises(SimulationRefused, match="bars_missing: 2024-01-03"):
+        run(market, tmp_path / "other")
+
+
+@pytest.mark.parametrize("row", [
+    (575, 10.0, 9.0, 8.0, 10.0, 5), (575, 10.0, 10.0, 0.0, 10.0, 5),
+    (575, 10.0, 10.0, 10.0, 10.0, -5), (574, 10.0, 10.0, 10.0, 10.0, 5),
+    (1500, 10.0, 10.0, 10.0, 10.0, 5), (575.5, 10.0, 10.0, 10.0, 10.0, 5),
+    (575, float("nan"), 10.0, 10.0, 10.0, 5)])
+def test_a_bar_that_cannot_be_refuses_the_file(market, tmp_path, row):
+    if row[0] == 575.5:
+        path = write_bars(market.bars, BEFORE, {"UP": flat(10.0)})
+        text = gzip.decompress(path.read_bytes()).decode().replace("0000000000,1", "0000000001,1")
+        path.write_bytes(gzip.compress(text.encode()))
+    else:
+        write_bars(market.bars, BEFORE, {"UP": flat(10.0) + [row]})
+    with pytest.raises(SimulationRefused, match="bars_unreadable"):
+        run(market, tmp_path / "days")
+
+
+def test_a_cut_or_foreign_minute_file_is_refused(market, tmp_path):
+    path = market.bars / f"{BEFORE}.csv.gz"
+    path.write_bytes(path.read_bytes()[:-20])
+    with pytest.raises(SimulationRefused, match="bars_unreadable"):
+        run(market, tmp_path / "days")
+    write_bars(market.bars, BEFORE, {}, header="ticker,price")
+    with pytest.raises(SimulationRefused, match="columns"):
+        run(market, tmp_path / "days")
+
+
+def test_a_damaged_day_file_is_refused_never_read_as_a_smaller_day(market, tmp_path):
+    out = tmp_path / "days"
+    run(market, out)
+    path = next(out.iterdir())
+    whole = path.read_bytes()
+    lines = gzip.decompress(whole).decode().splitlines()
+    for broken in (whole[:-12], gzip.compress("\n".join(lines[:-1]).encode()),
+                   gzip.compress(b""), gzip.compress(b"{}\n"), b"text",
+                   gzip.compress("\n".join([*lines[:-1], lines[-2]]).encode()),
+                   gzip.compress("\n".join(lines).replace('"bars":[', '"bars":[1,').encode())):
+        path.write_bytes(broken)
+        with pytest.raises(SimulationRefused, match="day_unreadable"):
+            read_day(out, DAY)
+    with pytest.raises(SimulationRefused, match="day_missing"):
+        read_day(out, NEXT)
+
+
+def test_sealed_days_are_refused_and_never_listed(market, tmp_path):
+    out = tmp_path / "days"
+    run(market, out)
+    sealed = date(2026, 7, 1)
+    (out / f"{sealed}.jsonl.gz").write_bytes(next(out.iterdir()).read_bytes())
+    assert list_days(out) == [DAY]
+    for read in (read_day, read_header):
+        with pytest.raises(SimulationRefused, match="sealed_window"):
+            read(out, sealed)
+    assert list_days(tmp_path / "nowhere") == []
+
+
+def test_the_command_refuses_a_range_it_may_not_build(market, tmp_path, capsys):
+    def command(first: str, last: str) -> int:
+        return cli.main(["--config", str(ROOT / "config" / "bot.toml"), "import",
+                         "--bars", str(market.bars), "--splits", str(market.splits),
+                         "--types", str(market.types), "--from", first, "--to", last,
+                         "--out", str(tmp_path / "days")])
+    assert command("2024-01-04", "2024-01-04") == 0
+    assert "2024-01-04: 3 stocks, 4 rose, 1 fell" in capsys.readouterr().out
+    for first, last, cause in (("2026-06-29", "2026-07-02", "sealed_window"),
+                               ("2023-12-29", "2024-01-03", "range_invalid"),
+                               ("2024-01-05", "2024-01-04", "range_invalid")):
+        assert command(first, last) == 2
+        assert cause in capsys.readouterr().err
+
+
+def _table() -> dict:
+    import tomllib
+
+    return tomllib.loads((ROOT / "config" / "simulation.toml").read_text())["days"]
+
+
+@pytest.mark.parametrize("change", [
+    {"min_price_usd": 0}, {"min_high_percent": True}, {"losers_kept": -1}, {"losers_kept": 1.5},
+    {"first_minute": "4:00"}, {"first_minute": "24:00"}, {"regular_open": "20:30"},
+    {"early_closes": ["2024-07-03"]}, {"first_day": "2024-01-01"}, {"surprise": 1}])
+def test_wrong_settings_are_refused(change):
+    with pytest.raises(SimulationRefused, match="settings_invalid"):
+        settings_from_mapping({"days": {**_table(), **change}})

@@ -1,0 +1,25 @@
+# The history simulation (docs/simulation.md): what one day file holds and which days exist.
+
+[days]
+# First day the simulation can open (New York date); the early closes below are listed from it on; read by simulation/importer.py and simulation/days.py.
+first_day = 2024-01-01
+# Days the US exchanges closed at 13:00 (New York dates, NYSE Group holiday releases of 2023-11-10 and 2024-11-08): the bot does not trade them, so they have no day file; read by simulation/importer.py.
+early_closes = [2024-07-03, 2024-11-29, 2024-12-24, 2025-07-03, 2025-11-28, 2025-12-24, 2026-11-27, 2026-12-24]
+# First minute of a day file, New York wall time (the bot's first trading minute); read by simulation/importer.py.
+first_minute = "04:00"
+# End of a day file, New York wall time, excluded (the bot is flat by then); read by simulation/importer.py.
+end_minute = "20:00"
+# Start of the regular session, New York wall time; read by simulation/importer.py.
+regular_open = "09:30"
+# End of the regular session, New York wall time, excluded; the previous close is the last trade before it; read by simulation/importer.py.
+regular_close = "16:00"
+# End of the regular session on an early close, New York wall time, excluded; read by simulation/importer.py.
+early_close = "13:00"
+# A stock is in the day file when its highest price is at least this many percent above the previous close; a rule asking for less is refused, since the file would not hold every stock it could buy; percent; read by simulation/importer.py.
+min_high_percent = 5
+# Stocks with the deepest fall at the regular close that are in the day file too, for the list of losers; count; read by simulation/importer.py.
+losers_kept = 40
+# A stock whose highest price of the day is below this is left out; US dollars; read by simulation/importer.py.
+min_price_usd = 1
+# A stock that traded less than this in the day (price x shares, all minutes of the file) is left out; US dollars; read by simulation/importer.py.
+min_volume_usd = 1000000
