@@ -10,6 +10,7 @@ The folder is a cache: what is missing, damaged or made from another day file is
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import json
@@ -54,6 +55,14 @@ def _size(folder: Path) -> int:
         with suppress(FileNotFoundError):
             size += file.stat().st_size
     return size
+
+
+def _changed_meanwhile(_call: object, _path: str, error: BaseException) -> None:
+    """Lets `rmtree` go on when another process deleted an entry or wrote a new one; a folder that
+    cannot be deleted is a fault to see."""
+    if not (isinstance(error, FileNotFoundError)
+            or isinstance(error, OSError) and error.errno == errno.ENOTEMPTY):
+        raise error
 
 
 class ResultStore:
@@ -106,8 +115,11 @@ class ResultStore:
             if total <= self.limit:
                 return
             if folder.name != keep:
-                shutil.rmtree(folder, ignore_errors=True)
-                total -= size
+                shutil.rmtree(folder, onexc=_changed_meanwhile)
+                left = 0
+                with suppress(FileNotFoundError):
+                    left = _size(folder)
+                total -= size - left
 
 
 def simulate(days: Path, store: ResultStore, rules: Rules, book: RuleBook,

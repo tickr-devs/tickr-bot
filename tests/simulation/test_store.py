@@ -134,6 +134,31 @@ def test_a_file_that_disappears_while_the_folder_is_trimmed_counts_as_gone(tmp_p
     assert {p.name for p in tmp_path.iterdir()} == {"c" * 32}
 
 
+def test_a_folder_that_cannot_be_deleted_is_a_fault_to_see(tmp_path, monkeypatch):
+    for age, name in enumerate("ab"):
+        _old(tmp_path, name * 32, age)
+
+    def refuse(path, **_):
+        raise PermissionError(path)
+    monkeypatch.setattr(os, "unlink", refuse)
+    with pytest.raises(PermissionError):
+        ResultStore(tmp_path, 1).trim("b" * 32)
+
+
+def test_a_folder_another_process_writes_to_frees_only_what_went(tmp_path, monkeypatch):
+    for age, name in enumerate("abc"):
+        _old(tmp_path, name * 32, age)
+    real = os.rmdir
+
+    def written(path, **how):
+        if Path(path).name == "a" * 32:
+            (tmp_path / path / "new").write_bytes(b"x" * 1024 * 1024)
+        real(path, **how)
+    monkeypatch.setattr(os, "rmdir", written)
+    ResultStore(tmp_path, 1).trim("c" * 32)
+    assert {p.name for p in tmp_path.iterdir()} == {"a" * 32, "c" * 32}
+
+
 def test_the_rules_used_longest_ago_go_first(tmp_path):
     store = ResultStore(tmp_path, 1)
     half = b"x" * (600 * 1024)
@@ -177,16 +202,24 @@ def cause(call) -> str:
     return caught.value.cause
 
 
+UNSEEN = "title: a character that cannot be shown"
+
+
 @pytest.mark.parametrize(("title", "says"), [
     (" ", "title: empty"), ("x" * 41, "title: up to 40 characters"),
-    ("Wide\x00stop", "title: a character that cannot be shown")])
+    ("Wide\x00stop", UNSEEN), ("\u200d", UNSEEN), ("Mine\u200d", UNSEEN), ("Mi\u200dne", UNSEEN),
+    ("\N{MAN}\u200d", UNSEEN), ("\N{MAN}\u200d\u200d\N{GIRL}", UNSEEN), ("\N{MAN}\u200dx", UNSEEN),
+    ("\N{MAN} \u200d\N{GIRL}", UNSEEN), ("Mine\ufe0f", UNSEEN), ("\ufe0f", UNSEEN)])
 def test_a_title_is_refused_with_its_own_reason(sets, title, says):
     with pytest.raises(SimulationRefused, match=says):
         sets.save(title, "", PARSED, NOW)
 
 
-def test_an_emoji_made_of_several_is_taken(sets):
-    title = "\N{MAN}\u200d\N{WOMAN}\u200d\N{GIRL} set"
+@pytest.mark.parametrize("title", [
+    "\N{MAN}\u200d\N{WOMAN}\u200d\N{GIRL} set",
+    "\N{RUNNER}\N{EMOJI MODIFIER FITZPATRICK TYPE-5}\u200d\N{FEMALE SIGN}\ufe0f",
+    "\N{WAVING WHITE FLAG}\ufe0f\u200d\N{RAINBOW}", "1\ufe0f\u20e3 first"])
+def test_an_emoji_made_of_several_is_taken(sets, title):
     assert sets.save(title, "", PARSED, NOW).title == title
 
 

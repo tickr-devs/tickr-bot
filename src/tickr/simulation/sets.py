@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import threading
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,7 +26,27 @@ from tickr.simulation.settings import RunSettings
 
 FORMAT = "tickr-simulation-sets-v1"
 KINDS = {"id": str, "title": str, "about": str, "from_ai": bool, "saved_at": str, "rules": dict}
-JOINER = "\u200d"  # inside an emoji made of several; `isprintable` is false for it
+# Inside an emoji: joins it from several (`isprintable` is false for it), asks for its colour form,
+# makes a key of a digit, and the five skin tones.
+JOINER, COLOUR, KEY = "\u200d", "\ufe0f", "\u20e3"
+SKINS = "".join(chr(0x1F3FB + n) for n in range(5))
+
+
+def _emoji(char: str) -> bool:
+    return bool(char) and unicodedata.category(char) == "So"
+
+
+def _shown(text: str) -> bool:
+    """Whether a person sees every character. The two that are never seen themselves may stand only
+    where they belong: elsewhere two titles would look the same."""
+    for at, char in enumerate(text):
+        after = text[at + 1:at + 2]
+        if char == JOINER:
+            if not (_emoji(text[:at].rstrip(COLOUR + SKINS)[-1:]) and _emoji(after)):
+                return False
+        elif char == COLOUR and not (_emoji(text[at - 1:at]) or after == KEY):
+            return False
+    return text.replace(JOINER, "").isprintable()
 
 
 @dataclass(frozen=True)
@@ -84,7 +105,7 @@ class SavedSets:
             raise SimulationRefused("set_invalid", f"{name}: empty")
         if len(clean) > most:
             raise SimulationRefused("set_invalid", f"{name}: up to {most} characters")
-        if not clean.replace(JOINER, "").isprintable():
+        if not _shown(clean):
             raise SimulationRefused("set_invalid", f"{name}: a character that cannot be shown")
         return clean
 
