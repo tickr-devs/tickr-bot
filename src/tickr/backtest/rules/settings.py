@@ -16,6 +16,10 @@ MINUTES_PER_HOUR = 60
 HOURS_PER_DAY = 24
 MAX_NICENESS = 19  # POSIX nice range for an unprivileged increment
 MIN_LINE_POINTS = 2  # a line has two ends
+MIN_AI_DAYS = 2  # one to work with and one to check on
+WHOLE_PERCENT = 100
+AI_KEY_VARIABLE = "ANTHROPIC_API_KEY"  # the name the Anthropic SDK reads
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # the Messages API's output_config.effort
 # The times of [days], in the order they come in a day.
 TIMES = ("first_minute", "regular_open", "early_close", "regular_close", "end_minute")
 
@@ -55,9 +59,40 @@ class RunSettings:
 
 
 @dataclass(frozen=True)
+class AiSettings:
+    """Each field is the key of the same name in [ai]; its comment there says what it is."""
+
+    ai_model: str
+    ai_effort: str
+    ai_output_tokens: int
+    ai_request_seconds: int
+    ai_input_usd: float
+    ai_output_usd: float
+    ai_cache_write_usd: float
+    ai_cache_read_usd: float
+    ai_token_characters: int
+    question_usd: float
+    ai_day_usd: float
+    question_seconds: int
+    worked_percent: int
+    trial_days: int
+    ai_min_days: int
+    variants_at_once: int
+    variants_per_question: int
+    proposals_per_question: int
+    ai_trades_shown: int
+    question_characters: int
+    chat_questions: int
+    chat_questions_read: int
+    ai_poll_seconds: float
+    ai_silent_seconds: int
+
+
+@dataclass(frozen=True)
 class Settings:
     days: DaySettings
     runs: RunSettings
+    ai: AiSettings
 
 
 def _bad(key: str, why: str) -> BacktestRefused:
@@ -115,11 +150,25 @@ def _days(table: dict[str, Any]) -> DaySettings:
     )
 
 
-def _runs(table: dict[str, Any]) -> RunSettings:
-    for f in fields(RunSettings):
+def _check(table: dict[str, Any], name: str, kind: type) -> None:
+    """Every value has its field's type; numbers are above zero, texts not empty."""
+    for f in fields(kind):
         value = table[f.name]
-        if type(value).__name__ != f.type or (f.type == "int" and value <= 0):
-            raise BacktestRefused("settings_invalid", f"[runs] {f.name}")
+        if type(value).__name__ != f.type or f.type != "bool" and not value \
+                or f.type in ("int", "float") and not 0 < value < float("inf"):
+            raise BacktestRefused("settings_invalid", f"[{name}] {f.name}")
+
+
+def _ai(table: dict[str, Any]) -> AiSettings:
+    _check(table, "ai", AiSettings)
+    if table["ai_effort"] not in EFFORTS or table["worked_percent"] >= WHOLE_PERCENT \
+            or table["ai_min_days"] < MIN_AI_DAYS:
+        raise BacktestRefused("settings_invalid", "[ai] ai_effort, worked_percent, ai_min_days")
+    return AiSettings(**table)
+
+
+def _runs(table: dict[str, Any]) -> RunSettings:
+    _check(table, "runs", RunSettings)
     if table["run_niceness"] > MAX_NICENESS or table["line_points"] < MIN_LINE_POINTS:
         raise BacktestRefused("settings_invalid", "[runs] run_niceness or line_points")
     return RunSettings(**table)
@@ -129,7 +178,7 @@ def settings_from_mapping(data: dict[str, Any]) -> Settings:
     if set(data) != TABLES:
         raise BacktestRefused("settings_invalid", f"must hold exactly {sorted(TABLES)}")
     return Settings(_days(_table(data, "days", DaySettings)),
-                    _runs(_table(data, "runs", RunSettings)))
+                    _runs(_table(data, "runs", RunSettings)), _ai(_table(data, "ai", AiSettings)))
 
 
 def load_settings(path: Path) -> Settings:

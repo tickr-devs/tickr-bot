@@ -17,7 +17,7 @@ from typing import Any
 from tickr.backtest.errors import BacktestError
 
 # The tables of the file; each of the two loaders checks its own.
-TABLES = frozenset({"backtest", "days", "runs"})
+TABLES = frozenset({"backtest", "days", "runs", "ai"})
 KEYS = frozenset({
     "gainer_change_percent",
     "read_failures_in_a_row",

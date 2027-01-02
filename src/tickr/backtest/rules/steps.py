@@ -1,10 +1,14 @@
 """`python -m tickr.backtest rules-import`: day files for the backtest of rules (importer.py).
-`python -m tickr.backtest rules-run`: the results of one set of rules, day by day (store.py)."""
+`python -m tickr.backtest rules-run`: the results of one set of rules, day by day (store.py).
+`python -m tickr.backtest rules-assistant`: answers the questions to the AI until stopped
+(assistant.py)."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import sys
 from datetime import date
 from pathlib import Path
@@ -20,8 +24,8 @@ from tickr.backtest.rules.store import ResultStore, backtest
 from tickr.research.errors import ResearchError
 from tickr.research.sealed import refuse_sealed
 
-IMPORT, RUN = "rules-import", "rules-run"
-STEPS = (IMPORT, RUN)
+IMPORT, RUN, ASSISTANT = "rules-import", "rules-run", "rules-assistant"
+STEPS = (IMPORT, RUN, ASSISTANT)
 
 
 def add_steps(steps: Any) -> None:
@@ -35,6 +39,7 @@ def add_steps(steps: Any) -> None:
         step.add_argument(f"--{name}", type=Path, required=True,
                           **({"help": "a JSON file (book.py)"} if name == "rules" else {}))
     _range(step)
+    steps.add_parser(ASSISTANT, help="answer the questions to the AI until stopped")
 
 
 def _range(step: argparse.ArgumentParser) -> None:
@@ -58,11 +63,38 @@ def _run(args: argparse.Namespace, settings: Settings, book: RuleBook) -> int:
     return backtest(args.days, store, rules, book, wanted)
 
 
+def _assistant(args: argparse.Namespace, settings: Settings, book: RuleBook) -> None:
+    from tickr.backtest.rules.ai_client import AnthropicAi
+    from tickr.backtest.rules.assistant import Assistant
+
+    os.nice(settings.runs.run_niceness)  # its calculations never starve the bot
+    cfg = config.load(args.config)
+    folder = cfg.root / cfg.run.data_dir / cfg.api.backtest_dir
+    try:
+        client, cause = AnthropicAi(settings.ai), None
+    except BacktestRefused as exc:
+        client, cause = None, exc.cause
+    worker = Assistant(folder, (cfg.root / cfg.session.calendar_file).parent, settings, book,
+                       client)
+    for name in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(name, lambda *_: worker.ended.set())
+    if cause is None:
+        worker.serve()
+        return
+    # It stays up with the cause on record: a restart would not bring the key.
+    print(f"off: {cause}", flush=True)
+    worker.chat.write_state(cause)
+    worker.ended.wait()
+
+
 def main(args: argparse.Namespace) -> int:
     try:
         settings = load_settings(config.beside(args.config, args.settings, "backtest.toml"))
-        if args.step == RUN:
+        if args.step in (RUN, ASSISTANT):
             book = load_book(config.beside(args.config, None, "backtest-rules.toml"))
+            if args.step == ASSISTANT:
+                _assistant(args, settings, book)
+                return 0
             print(f"backtested {_run(args, settings, book)} days")
             return 0
         wrote = import_days(settings.days, Inputs(args.bars, args.splits, args.types), args.first,
