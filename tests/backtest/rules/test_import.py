@@ -21,6 +21,7 @@ from tickr.backtest.days import (
     strategy_days,
 )
 from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules import importer
 from tickr.backtest.rules.importer import Inputs, import_days, plan
 from tickr.backtest.rules.settings import settings_from_mapping
 from tickr.research.errors import ResearchError
@@ -185,6 +186,25 @@ def test_a_day_gets_its_sessions_once_they_are_there(market, tmp_path):
     write_bars(market.bars, date(2024, 1, 2), {"UP": flat(9.5)})
     assert (run(market, out), run(market, out)) == (1, 0)
     assert strategy_days(out) == [DAY]
+
+
+def test_a_stop_between_the_two_files_leaves_the_day_to_be_built_again(
+        market, tmp_path, monkeypatch):
+    out = tmp_path / "days"
+    run(market, out)
+    write_bars(market.bars, date(2024, 1, 2), {"UP": flat(9.5)})
+
+    def full_disk(*_):
+        raise OSError("no space")
+
+    with monkeypatch.context() as broken, pytest.raises(OSError, match="no space"):
+        broken.setattr(importer, "write_day", full_disk)
+        run(market, out)
+    assert list_days(out) == strategy_days(out) == []
+    assert run(market, out) == 1
+    assert strategy_days(out) == [DAY]
+    assert [stock.symbol for stock, _ in each_with_before(out, DAY)] \
+        == [stock.symbol for stock in each_stock(out, DAY)]
 
 
 def test_only_the_deepest_falls_are_kept(market, tmp_path):

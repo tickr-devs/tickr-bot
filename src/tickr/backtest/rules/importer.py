@@ -41,12 +41,12 @@ from pathlib import Path
 
 from tickr.backtest.days import (
     FORMAT,
-    SUFFIX,
     Bar,
     DayHeader,
     Sessions,
     Stock,
     before_path,
+    day_path,
     on_grid,
     pack,
     unpack,
@@ -269,7 +269,7 @@ def import_days(settings: DaySettings, inputs: Inputs, first: date, last: date, 
         return _history_days(settings, inputs.bars, known, day, history_sessions)
 
     wanted = [(b, d) for b, d in plan(settings, first, last)
-              if not (out / f"{d.isoformat()}{SUFFIX}").exists()
+              if not day_path(out, d).exists()
               or (not before_path(out, d).exists() and history_of(d))]
     keep, splits = read_types(inputs.types), read_splits(inputs.splits)
 
@@ -288,7 +288,10 @@ def import_days(settings: DaySettings, inputs: Inputs, first: date, last: date, 
                                    (s for s, d in splits if d == day))
         if not stocks:
             raise BacktestRefused("bars_unreadable", f"{day}: no stock to keep")
-        if history:  # before the day's own file, which marks the day as done
+        # The day's own file marks the day as done: an older one goes first, the new one comes last,
+        # so a stop in between leaves a day that the next import builds again.
+        day_path(out, day).unlink(missing_ok=True)
+        if history:
             write_before(out, day, _histories(held, history, day, stocks, splits))
         else:  # one left by an earlier import belongs to another build of the day
             before_path(out, day).unlink(missing_ok=True)
