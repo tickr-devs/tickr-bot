@@ -143,25 +143,35 @@ def test_a_day_lists_every_stock_with_what_the_rules_did(tmp_path):
     assert plain.stocks[0].marks == () and day.stocks[2].marks == ()
     (mark,), line = day.stocks[0].marks, day.stocks[0].line
     assert 0 < mark.bought < mark.sold < len(line)
-
-
-def test_a_trade_is_marked_at_the_point_of_the_line_nearest_to_its_minutes(tmp_path):
-    made = backtest(tmp_path)
-    key = made.start(words(), FIRST, LAST).key
-    stock = read_stock(made.days_folder, FIRST, "ABCD")
-    minutes = [b.minute for b in stock.bars]
-    for points in (5, 40, len(minutes) + 1):
-        made.settings = replace(made.settings, runs=replace(made.settings.runs, line_points=points))
-        day = made.day(FIRST, key)
-        trade = next(t for t in day.trades if t.symbol == "ABCD")
-        (mark,), line = day.stocks[0].marks, day.stocks[0].line
-        step = (len(minutes) - 1) / (len(line) - 1)
-        for at, place in ((trade.bought_at, mark.bought), (trade.sold_at, mark.sold)):
-            bar = minutes.index(at.hour * 60 + at.minute)
-            assert abs(place * step - bar) <= step / 2 + 1
     # Rules with a result only for the other day.
     other = made.start(words(exit={"stop_percent": 5}), LAST, LAST).key
     assert not made.day(FIRST, other).counted
+
+
+@pytest.mark.parametrize("points", [5, 23, 24, 40])
+def test_a_trade_is_marked_at_the_point_of_the_line_nearest_to_its_minutes(tmp_path, points):
+    made = backtest(tmp_path)
+    key = made.start(words(), FIRST, LAST).key
+    minutes = [b.minute for b in read_stock(made.days_folder, FIRST, "ABCD").bars]
+    made.settings = replace(made.settings, runs=replace(made.settings.runs, line_points=points))
+    day = made.day(FIRST, key)
+    trade = next(t for t in day.trades if t.symbol == "ABCD")
+    (mark,), line = day.stocks[0].marks, day.stocks[0].line
+    bars = [minutes.index(at.hour * 60 + at.minute) for at in (trade.bought_at, trade.sold_at)]
+    assert len(minutes) == 24 and bars == [13, 23] and len(line) == min(points, 24)
+    # Five points stand on the bars 0, 6, 12, 17 and 23; 23 points leave one bar out, the 12th.
+    assert (mark.bought, mark.sold) == {5: (2, 4), 23: (12, 22)}.get(points, (13, 23))
+
+
+@pytest.mark.parametrize("field", ["buy_minute", "sell_minute"])
+def test_a_trade_at_a_minute_without_a_bar_is_refused(tmp_path, monkeypatch, field):
+    made = backtest(tmp_path)
+    key = made.start(words(), FIRST, LAST).key
+    result = made._of_day(key, FIRST)
+    lost = replace(result, trades=(replace(result.trades[0], **{field: 1}), *result.trades[1:]))
+    monkeypatch.setattr(made, "_of_day", lambda *_: lost)
+    with pytest.raises(BacktestRefused, match="day_unreadable: .*: a trade without its bar"):
+        made.day(FIRST, key)
 
 
 def test_a_buy_that_was_refused_is_named(tmp_path):

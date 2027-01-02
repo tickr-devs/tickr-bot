@@ -19,7 +19,6 @@ import json
 import subprocess
 import sys
 import threading
-from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -152,15 +151,18 @@ def _picked(stock: Stock, points: int) -> Sequence[int]:
         round(i * last / (points - 1)) for i in range(points)]
 
 
-def _mark(stock: Stock, picked: Sequence[int], trade: Trade) -> api.BacktestMarkV1:
-    """The places in `picked` nearest to the bars of the trade's buy and sale."""
-    minutes = [b.minute for b in stock.bars]
+def _marks(day: date, stock: Stock, picked: Sequence[int], trades: Sequence[Trade]
+           ) -> tuple[api.BacktestMarkV1, ...]:
+    """The places in `picked` nearest to the bars of each trade's buy and sale. The rules trade only
+    on a minute with a bar, so a minute without one means that the kept result is of other bars."""
+    at = {b.minute: i for i, b in enumerate(stock.bars)} if trades else {}
 
     def place(minute: int) -> int:
-        bar = max(bisect_right(minutes, minute) - 1, 0)
-        return min(range(len(picked)), key=lambda i: abs(picked[i] - bar))
+        if minute not in at:
+            raise BacktestRefused("day_unreadable", f"{day.isoformat()}: a trade without its bar")
+        return min(range(len(picked)), key=lambda i: abs(picked[i] - at[minute]))
 
-    return api.BacktestMarkV1(place(trade.buy_minute), place(trade.sell_minute))
+    return tuple(api.BacktestMarkV1(place(t.buy_minute), place(t.sell_minute)) for t in trades)
 
 
 def _spans(day: date, minutes: Sequence[int], condition: Condition
@@ -449,7 +451,7 @@ class Backtest:
             rows.append(api.BacktestStockRowV1(
                 s.symbol, _money(s.change_percent), _price(s.close),
                 tuple(_price(s.bars[i].close) for i in picked),
-                tuple(_mark(s, picked, t) for t in own), len(own),
+                _marks(day, s, picked, own), len(own),
                 _money(sum(t.net_usd for t in own)) if own else None,
                 api.BacktestRefusal(refused[s.symbol]) if s.symbol in refused else None))
         rows.sort(key=lambda r: (-r.change_percent, r.symbol))
