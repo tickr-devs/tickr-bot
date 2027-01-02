@@ -37,9 +37,6 @@ KEYS = frozenset({
     "symbols_per_read",
     "minute_bars_per_page",
     "minute_page_limit",
-    "liquid_top_count",
-    "liquid_min_price_usd",
-    "all_min_price_usd",
     "nightly_window_sessions",
     "nightly_start_sessions",
     "nightly_max_new_sessions",
@@ -68,9 +65,6 @@ class BacktestSettings:
     symbols_per_read: int
     minute_bars_per_page: int
     minute_page_limit: int
-    liquid_top_count: int
-    liquid_min_price_usd: Decimal
-    all_min_price_usd: Decimal
     nightly_window_sessions: int
     nightly_start_sessions: int
     nightly_max_new_sessions: int
@@ -132,9 +126,6 @@ def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
         symbols_per_read=_count("symbols_per_read", table["symbols_per_read"], 1),
         minute_bars_per_page=_count("minute_bars_per_page", table["minute_bars_per_page"], 1),
         minute_page_limit=_count("minute_page_limit", table["minute_page_limit"], 1),
-        liquid_top_count=_count("liquid_top_count", table["liquid_top_count"], 1),
-        liquid_min_price_usd=_number("liquid_min_price_usd", table["liquid_min_price_usd"]),
-        all_min_price_usd=_number("all_min_price_usd", table["all_min_price_usd"]),
         nightly_window_sessions=window,
         nightly_start_sessions=start,
         nightly_max_new_sessions=_count("nightly_max_new_sessions",

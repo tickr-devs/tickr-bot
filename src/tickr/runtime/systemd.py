@@ -310,7 +310,6 @@ def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]
                 jobtimes.chart_feed_credential_variables(config)),
             **_token_dirs(config),
             "TICKR_NIGHTLY_OUT": _safe("nightly_fetch_out", runtime.nightly_fetch_out),
-            "TICKR_NIGHTLY_SEED": _safe("nightly_fetch_seed", runtime.nightly_fetch_seed),
             "TICKR_NIGHTLY_ENV_VARIABLES": ",".join(
                 jobtimes.nightly_credential_variables(config)),
             "TICKR_DATA_HOST": _safe("data", data_host),

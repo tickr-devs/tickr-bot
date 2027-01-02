@@ -62,19 +62,11 @@ minute_bars_per_page = 50000
 # [market_data] history_max_lookback_days calendar days before a page's end, extended hours included, must fit, or the
 # page holds only the newest of them and the fetch pages on; count; read by backtest/massive.py.
 minute_page_limit = 50000
-# Rule "liquid" of `select` (a universe without look-ahead, for research beyond gainers): per session, this many
-# symbols with the highest previous-session dollar volume; count; read by backtest/universe.py.
-liquid_top_count = 300
-# Rule "liquid": lowest previous-session close a symbol may have to be ranked, USD; read by backtest/universe.py.
-liquid_min_price_usd = 10
-# Rule "all" of `select` (the whole universe, against survivorship: stocks that jumped and faded are kept): lowest
-# previous-session close a symbol may have, USD; read by backtest/universe.py.
-all_min_price_usd = 0.30
 # Nightly refresh (`nightly`, docs/backtest.md): sessions the rolling folder keeps, the newest ending at the last
 # completed session; older pool days and the minute files only they used are dropped; count; read by
 # backtest/nightly.py.
 nightly_window_sessions = 60
-# Sessions a folder starts with when the nightly job finds none and no seed (at most nightly_window_sessions; it then
+# Sessions a folder starts with when the nightly job finds none (at most nightly_window_sessions; it then
 # grows to the window by one session a night). At least [api] lab_replay_sessions of bot.toml, so the Lab's "replay the
 # last days" is complete (the job refuses to run otherwise); count; read by backtest/nightly.py.
 nightly_start_sessions = 20

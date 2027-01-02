@@ -14,10 +14,7 @@ from tickr.backtest.massive import HistoryReadFailed, InstrumentPage
 from tickr.backtest.settings import load_settings
 from tickr.backtest.universe import (
     active_screen,
-    drop_unpriced,
     read_pool,
-    select_all,
-    select_liquid,
     select_pool,
     write_pool,
 )
@@ -227,22 +224,12 @@ def test_daily_refuses_a_label_outside_the_sessions():
         fetch.daily_records([bad], sessions)
 
 
-def test_needed_runs_merge_history_sessions():
-    window = fetch.sessions_between(calendar(), date(2026, 11, 2), date(2026, 11, 13))
-    runs = fetch.needed_runs([date(2026, 11, 10), date(2026, 11, 13)], window, 2)
-    assert [[d.ny_date.day for d in run] for run in runs] == [[6, 9, 10, 11, 12, 13]]
-    runs = fetch.needed_runs([date(2026, 11, 5), date(2026, 11, 13)], window, 1)
-    assert [[d.ny_date.day for d in run] for run in runs] == [[4, 5], [12, 13]]
-    with pytest.raises(BacktestError, match="sessions before"):
-        fetch.needed_runs([date(2026, 11, 3)], window, 2)
-
-
 def test_minutes_page_back_in_batches_and_record_status(tmp_path):
     window = fetch.sessions_between(calendar(), date(2026, 11, 9), date(2026, 11, 13))
     history = {s: [b for d in DAYS for b in flat_bars(s, d)] for s in ("AAA", "BBB")}
     history["NEW"] = flat_bars("NEW", DAYS[-1])  # listed on the last day only
     source = FakeHistory({}, {}, history)
-    runs = {s: fetch.needed_runs([DAYS[-1]], window, 4) for s in history}
+    runs = {s: [tuple(window[-5:])] for s in history}
     fetch.fetch_minutes(source, cfg(), SETTINGS, runs, tmp_path, quiet)
     statuses = {s["symbol"]: s for s in fetch.load_statuses(tmp_path)}
     assert statuses["AAA"]["complete"] and statuses["AAA"]["bars"] == 5 * 390
@@ -258,7 +245,7 @@ def test_minutes_page_back_in_batches_and_record_status(tmp_path):
     fetch.fetch_minutes(again, cfg(), SETTINGS, runs, tmp_path, quiet)
     assert again.requests == 0
     # A symbol whose runs changed is read again, and keeps one status per run.
-    runs["AAA"] = fetch.needed_runs([DAYS[-1]], window, 1)
+    runs["AAA"] = [tuple(window[-2:])]
     fetch.fetch_minutes(again, cfg(), SETTINGS, runs, tmp_path, quiet)
     assert {c[1] for c in again.calls} == {("AAA",)}
     assert sorted(s["symbol"] for s in fetch.load_statuses(tmp_path)) == ["AAA", "BBB", "NEW"]
@@ -268,8 +255,8 @@ def test_a_run_killed_before_the_bar_files_reads_the_changed_symbol_again(tmp_pa
     window = fetch.sessions_between(calendar(), date(2026, 11, 9), date(2026, 11, 13))
     history = {"AAA": [b for d in DAYS for b in flat_bars("AAA", d)]}
     fetch.fetch_minutes(FakeHistory({}, {}, history), cfg(), SETTINGS,
-                        {"AAA": fetch.needed_runs([DAYS[-1]], window, 1)}, tmp_path, quiet)
-    changed = {"AAA": fetch.needed_runs([DAYS[-1]], window, 4)}
+                        {"AAA": [tuple(window[-2:])]}, tmp_path, quiet)
+    changed = {"AAA": [tuple(window[-5:])]}
     write = fetch._write_lines
 
     def killed(path, records):
@@ -292,7 +279,7 @@ def test_minutes_ignore_bars_outside_the_run(tmp_path):
     window = fetch.sessions_between(calendar(), date(2026, 11, 9), date(2026, 11, 13))
     bars = [b for d in DAYS for b in flat_bars("AAA", d)]
     source = FakeHistory({}, {}, {"AAA": bars})
-    runs = {"AAA": fetch.needed_runs([DAYS[2]], window, 1)}  # 10th and 11th only
+    runs = {"AAA": [tuple(window[1:3])]}  # 10th and 11th only
     fetch.fetch_minutes(source, cfg(), SETTINGS, runs, tmp_path, quiet)
     lines = (tmp_path / "minutes" / "AAA.jsonl").read_text().splitlines()
     starts = {json.loads(x)["start"][:10] for x in lines}
@@ -312,45 +299,6 @@ def test_pool_cap_records_dropped_candidates():
     assert (caps[0].candidates, caps[0].kept, caps[0].dropped) == (3, 2, 1)
 
 
-def test_liquid_ranks_by_previous_day_only():
-    def bar(symbol, day, close, volume, high=None):
-        return {"symbol": symbol, "date": day, "open": close, "high": high or close,
-                "low": close, "close": close, "volume": volume}
-    rows = [
-        bar("A", "2026-11-12", "20", "1000"),            # 20k: rank 2
-        bar("A", "2026-11-13", "20", "1", high="30"),
-        bar("B", "2026-11-12", "50", "1000"),            # 50k: rank 1
-        bar("B", "2026-11-13", "50", "1"),
-        bar("C", "2026-11-12", "9", "100000"),           # below the price floor
-        bar("C", "2026-11-13", "9", "100000"),
-        bar("D", "2026-11-12", "11", "100"),             # 1.1k: outside top 2
-        bar("D", "2026-11-13", "11", "9999999"),         # the day's own volume must not count
-        bar("E", "2026-11-12", "10", "1500"),            # 15k: rank 3, no bar on the day
-    ]
-    pool, caps = select_liquid(rows, [date(2026, 11, 12), date(2026, 11, 13)], 3, Decimal(10))
-    assert [(e.rank, e.symbol) for e in pool] == [(1, "B"), (2, "A")]
-    assert pool[1].day_high_change_percent == Decimal(50)
-    assert (caps[0].candidates, caps[0].kept, caps[0].dropped) == (3, 2, 1)
-
-
-def test_all_keeps_every_symbol_above_the_price_floor_whatever_its_move():
-    def bar(symbol, day, close, volume, high=None):
-        return {"symbol": symbol, "date": day, "open": close, "high": high or close,
-                "low": close, "close": close, "volume": volume}
-    rows = [
-        bar("A", "2026-11-12", "1", "10"),
-        bar("A", "2026-11-13", "1", "10"),               # flat day: kept
-        bar("B", "2026-11-12", "2", "1000"),
-        bar("B", "2026-11-13", "2", "1", high="3"),      # jumped and faded: kept
-        bar("C", "2026-11-12", "0.2", "100000"),         # previous close below the floor
-        bar("C", "2026-11-13", "0.5", "100000"),
-        bar("E", "2026-11-12", "5", "1"),                # no bar on the day
-    ]
-    pool, caps = select_all(rows, [date(2026, 11, 12), date(2026, 11, 13)], Decimal("0.30"))
-    assert [(e.rank, e.symbol) for e in pool] == [(1, "B"), (2, "A")]
-    assert (caps[0].candidates, caps[0].kept, caps[0].dropped) == (3, 2, 1)
-
-
 def test_previous_close_on_minute_scale_undoes_split_and_dividend_adjustment():
     from tickr.backtest.universe import PoolEntry
     day = date(2026, 8, 17)
@@ -363,20 +311,6 @@ def test_previous_close_on_minute_scale_undoes_split_and_dividend_adjustment():
     assert abs(scaled / Decimal(101) - Decimal("99.9") / Decimal("100.8")) < Decimal("1e-12")
     with pytest.raises(BacktestError):
         dividend.previous_close_on_minute_scale(Decimal(0))
-
-
-def test_symbols_with_a_non_positive_daily_price_are_left_out():
-    def bar(symbol, day, close):
-        return {"symbol": symbol, "date": day, "open": close, "high": close, "low": close,
-                "close": close, "volume": "1000000"}
-    rows = [bar("OK", "2026-11-12", "10"), bar("OK", "2026-11-13", "11"),
-            bar("NEG", "2026-11-12", "-84.0548"), bar("NEG", "2026-11-13", "12")]
-    kept, refused = drop_unpriced(rows)
-    assert {r["symbol"] for r in kept} == {"OK"}
-    assert refused == {"NEG": "2026-11-12 open -84.0548 not positive"}
-    pool, _ = select_pool(kept, [date(2026, 11, 12), date(2026, 11, 13)], Decimal(5),
-                          Floor(1), 10)
-    assert [e.symbol for e in pool] == ["OK"]
 
 
 def test_pool_uses_the_strategy_floor_on_the_whole_day():

@@ -13,19 +13,21 @@ an evaluation tool, never an acceptance gate (decisions.md, 2026-11-14). The bot
 
 ```
 # Where the Massive API key is set ([massive] api_key_variable; read-only market data):
-python -m tickr.backtest fetch-all --out data/backtest --first 2026-08-24 --last 2026-11-13
-# Anywhere (offline):
-python -m tickr.backtest run --out data/backtest --results out/backtest \
+python -m tickr.backtest nightly --out data/nightly
+# Offline, over a folder in the same layout without a sealed day:
+python -m tickr.backtest run --out <folder> --results out/backtest \
   --strategy tickr.strategy.price_action_v1 --values strategies/price-action-v1/strategy.toml
 ```
 
-`fetch-all` = `fetch-universe`, `fetch-daily`, `select`, `fetch-minutes` (each also runs alone).
-Every fetch step is resumable: finished files are skipped, so rerun the same command after an
-interruption. All reads go to Massive REST (`backtest/massive.py`), never to the broker. A read
+`run` cannot read the nightly folder: that one keeps the newest sessions, and all of them are sealed
+("Sealed exam window"). No step fetches older days, so `run` works only on a folder that is already
+there; the Lab's `lab` replays the nightly one.
+
+`nightly` fetches what steps 1 to 4 below need and is resumable ("Nightly"). All reads go to Massive REST (`backtest/massive.py`), never to the broker. A read
 that gets no answer or a 5xx is sent again after `read_failure_wait_seconds`, one refused with
-HTTP 429 after a minute ("Request limit" under Nightly, the same for every fetch step), up to
-`read_failures_in_a_row` failures of the same read (reads only); then the step refuses and
-a rerun resumes. The first response of each kind and every failed one are kept in `<out>/raw/`.
+HTTP 429 after a minute ("Request limit" under Nightly), up to
+`read_failures_in_a_row` failures of the same read (reads only); then the night refuses and
+the next one goes on. The first response of each kind and every failed one are kept in `<out>/raw/`.
 
 1. **Universe** (`universe.jsonl`): Massive's active tickers (`/v3/reference/tickers`, paged by
    cursor) of the model's types (bot.toml `[massive] stock_types`), filtered by the primary
@@ -45,20 +47,6 @@ a rerun resumes. The first response of each kind and every failed one are kept i
    the minute-level rule below and uses no minute data. Ranking by the day's high is look-ahead,
    so the cap is set not to bind; `pool_cap.csv` records each session's candidates and drops,
    and the report states on how many sessions it bound.
-   A symbol with any non-positive daily price in the window (forward adjustment can push old
-   bars below zero) is left out of selection; `pool_refused.csv` lists it with the bar.
-   `select --rule liquid` builds a pool without look-ahead instead, for research beyond
-   gainers: per session the `liquid_top_count` symbols with the highest previous-session dollar
-   volume whose previous close is at least `liquid_min_price_usd`. Only the previous session
-   decides; a chosen symbol with no bar on the day is left out and counted as dropped in
-   `pool_cap.csv`. `--daily <dir>` reads daily bars already fetched elsewhere, so the liquid pool
-   gets its own data folder:
-   `select --rule liquid --out data/liquid --daily data/backtest --first ... --last ...`, then
-   `fetch-minutes --out data/liquid`. The `run` step's gainer gate still applies to such a pool.
-   `select --rule all` keeps every symbol with a bar on the day whose previous close is at least
-   `all_min_price_usd`: the whole universe, so stocks that jumped and faded are in it too (the
-   gainer pool only holds symbols whose day ended up as a gainer). Symbols delisted since are
-   still missing: the universe is Massive's current list of active tickers.
 4. **Minute bars** (`minutes/<SYMBOL>.jsonl`, replay bar format; `minutes_status.jsonl`): each
    pool day plus `[market_data] history_sessions` (bot.toml) sessions before it, merged into contiguous runs
    paged back by end time over Massive's unadjusted minute aggregates
@@ -76,16 +64,16 @@ a rerun resumes. The first response of each kind and every failed one are kept i
 
 ## Sealed exam window
 
-`run` and `select` refuse the whole step when a day they read is sealed
+`run` refuses the whole step when a day it reads is sealed
 (`docs/research.md`, "Sealed exam window"): `run` checks its window, the pool and every bar of the
 minute files it reads, so a folder holding sealed days (the nightly one) cannot be used, whatever
 `--end-day` says. The history sessions of each pool day count too, so after a sealed range the first
 day `run` can use is `[market_data] history_sessions` sessions later (2026-08-24, with 5). `lab` takes the same arguments as `run` and is what the API starts for the app's
-Lab: it replays any fetched day. The fetch steps, `fetch-all` included, store any day.
+Lab: it replays any fetched day. `nightly` stores any day.
 
 ## Nightly
 
-`python -m tickr.backtest nightly --out data/nightly --seed data/backtest` keeps a rolling folder
+`python -m tickr.backtest nightly --out data/nightly` keeps a rolling folder
 of the last `[backtest] nightly_window_sessions` sessions for the Lab's replay
 (`[api] lab_replay_data_dir` is its `current/`). Its timer runs it half an hour after the
 extended close (`tickr-nightly-fetch.timer`, `[runtime] nightly_fetch_*`, docs/operations.md): the bot's trading day is
@@ -98,7 +86,7 @@ gap is caught up without a hand-run fetch. A step adds only what its sessions br
 
 1. Daily bars of every universe symbol for the new sessions (and the one before, for its close),
    as their own `daily/n<last day>-<chunk>.jsonl` files. The universe is the folder's own.
-2. The new sessions' pool days (same gainer rule as `select`), appended to `pool.csv` and
+2. The new sessions' pool days (the gainer rule above), appended to `pool.csv` and
    `pool_cap.csv` (one row per session, also without candidates). The last completed session
    is kept in `last_session.txt`, apart from the last pool day, so a session without
    candidates is fetched once.
@@ -113,8 +101,7 @@ data itself was refused.
 
 A step is then built in `staging/` (minute and daily files hard-linked from `current/`, every
 file it changes written under a new name, so `current/` is never modified), then swapped in.
-`raw/` stays outside. Without `current/` it starts from `--seed` (a `fetch-all` folder) or,
-without that folder, by itself: today's universe and the newest `nightly_start_sessions`
+`raw/` stays outside. Without `current/` it starts by itself: today's universe and the newest `nightly_start_sessions`
 sessions, added in the same steps. The folder then grows to the window night by night.
 A folder further behind than the window skips the sessions the window would drop again.
 
@@ -129,11 +116,10 @@ unfinished step's space is given back, its reads included) and the time (the nex
 `nightly_stop_minutes_before_open`, so the job never shares the CPU with the trading day). A
 night that runs out of time after a finished step is no failure: `nightly.json` then says the
 day its data ends. GET /jobs shows the last outcome. The universe is the one the folder started
-with: a new listing enters the pool only after `current/` is removed or replaced by a new
-`fetch-all`.
+with: a new listing enters the pool only after `current/` is removed.
 
 Request limit: Massive answers HTTP 429 when a key without a paid stocks plan sends more than 5
-requests a minute (paid plans have no limit). Every fetch step then waits a minute, sends the
+requests a minute (paid plans have no limit). The job then waits a minute, sends the
 refused read again and, for the rest of the run, waits after each read as long as its requests take
 at `limited_reads_per_minute`; without a 429 it never pauses. A read of more requests than the limit
 (the daily bars of many sessions) runs into it, waits the minute out and goes on: a repeat that got
@@ -188,7 +174,6 @@ may add one step each.
 - The rank on the 200-row gainers list is not reconstructed; the change threshold is a proxy.
 - The spread floor and quote-dependent strategy checks see the replay's synthetic quote, not real
   quotes; real spreads of fast gainers are often wider, so results are likely optimistic there.
-- Survivorship: the instrument list is today's, so symbols delisted since the window are missing
-  (this applies to the gainer pool and to the liquid pool alike).
+- Survivorship: the instrument list is today's, so symbols delisted since the window are missing.
 - Each symbol is replayed independently; the bot view applies the one-position and daily-loss
   limits afterwards, first come first served.

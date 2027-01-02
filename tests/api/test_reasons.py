@@ -650,7 +650,6 @@ CAUSE_WRITERS = (
     ("backtest/nightly.py", "run_nightly", ("InTradingDay",)),
     ("backtest/nightly.py", "refuse_unfit_settings", ("=pair", "=cause")),
     ("backtest/nightly.py", "_check_disk", ("BacktestError",)),
-    ("backtest/nightly.py", "_pool_end", ("BacktestError",)),
     ("backtest/nightly.py", "next_open", ("BacktestError",)),
     ("backtest/nightly.py", "check", ("DeadlineReached",)),
     ("api/server.py", "status_response", ()),

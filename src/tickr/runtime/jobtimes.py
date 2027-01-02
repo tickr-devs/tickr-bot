@@ -97,9 +97,8 @@ def schedule(runtime: RuntimeConfig) -> Schedule:
         raise ConfigError("[runtime] disk_clear_free_mb must be above min_free_disk_mb")
     if runtime.watchdog_bot_check_seconds <= 0:
         raise ConfigError("[runtime] watchdog_bot_check_seconds must be positive")
-    for key in ("nightly_fetch_out", "nightly_fetch_seed"):
-        if not getattr(runtime, key) or Path(getattr(runtime, key)).is_absolute():
-            raise ConfigError(f"[runtime] {key} must be a folder relative to the repo root")
+    if not runtime.nightly_fetch_out or Path(runtime.nightly_fetch_out).is_absolute():
+        raise ConfigError("[runtime] nightly_fetch_out must be a folder relative to the repo root")
     return Schedule(preflight=preflight, bot=bot, watchdog=watchdog, nightly=nightly,
                     weekdays=tuple(days))
 
