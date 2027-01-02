@@ -3192,12 +3192,15 @@ class BacktestStockV1:
     """GET /backtest/stock: one stock's past day for the chart. The lines have one value a bar.
     `moments`: one per trade in the order of `trades`; for a stock never bought one, or none when
     it did not trade in the buying hours. Both are empty without `key` or its result. `signals`:
-    every entry rule that is judged by the minute, in the order of the limits."""
+    every entry rule that is judged by the minute, in the order of the limits. `regular_open` and
+    `regular_close`: the day's regular session, since a minute without a trade has no bar."""
 
     day: date
     symbol: str
     key: str | None
     counted: bool
+    regular_open: datetime
+    regular_close: datetime
     previous_close: Decimal
     close: Decimal
     change_percent: Decimal

@@ -2042,7 +2042,7 @@ What a set of rules would have bought and sold on past days of the whole market
 | DELETE | `/backtest/run?key=&from=&to=` | Ends that calculation; its finished days stay |
 | GET | `/backtest/trades?key=&from=&to=[&order=time\|best\|worst][&limit=]` | `backtest-trades-v1`, at most `[runs] trades_per_answer` |
 | GET | `/backtest/day?day=[&key=]` | `backtest-day-v1`: the stocks of a day, biggest rise first, with what the rules did |
-| GET | `/backtest/stock?day=&symbol=[&key=]` | `backtest-stock-v1`: bars, lines, trades, the rules on the minute of the signal, and when each rule held |
+| GET | `/backtest/stock?day=&symbol=[&key=]` | `backtest-stock-v1`: the regular session, bars, lines, trades, the rules on the minute of the signal, and when each rule held |
 | POST | `/backtest/sets` | Body `{"title", "about", "from_ai", "rules"}`, and `"id"` with `"saved_at"` to replace a set; `200` `backtest-v1` |
 | DELETE | `/backtest/sets?id=` | `200` `backtest-v1` without it |
 | GET | `/backtest/ai` | `backtest-ai-v1`: the chat with the AI, one for all devices, and why it answers no question now |

@@ -3,6 +3,8 @@
   "symbol": "ABCD",
   "key": "b4c711fb1885867ab12cfa344527dd5a",
   "counted": true,
+  "regular_open": "2024-01-04T14:30:00.000Z",
+  "regular_close": "2024-01-04T21:00:00.000Z",
   "previous_close": "10.0000",
   "close": "12.3000",
   "change_percent": "23.00",
