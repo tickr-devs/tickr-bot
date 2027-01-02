@@ -35,7 +35,7 @@ REQUEST_NAME = re.compile(r"[0-9a-f]{32}\.json")
 SYMBOL = re.compile(r"[A-Z0-9]{1,10}([.-][A-Z0-9]{1,5})?")
 STOP, CLEAR = "stop", "clear"
 WORKING, DONE, STOPPED, FAILED = "working", "done", "stopped", "failed"
-STARTING, SILENT = "ai_starting", "ai_silent"
+STARTING, SILENT, UNREADABLE = "ai_starting", "ai_silent", "chat_unreadable"
 
 
 @dataclass(frozen=True)
@@ -124,8 +124,10 @@ class Chat:
     # ------------------------------------------------------------------ the API's side
 
     def _request(self, request_id: str, value: dict[str, Any]) -> str:
-        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-        write_whole(self.requests / f"{request_id}.json", text.encode("utf-8"))
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(text) > self.request_bytes:  # `_raw` would drop it, and the question with it
+            raise BacktestRefused("question_invalid", f"at most {self.request_bytes} bytes")
+        write_whole(self.requests / f"{request_id}.json", text)
         return request_id
 
     def ask(self, text: str, rules: Rules, first: date, last: date, day: date | None = None,
@@ -141,8 +143,8 @@ class Chat:
         self._question(request_id, raw)
         return self._request(request_id, raw)
 
-    def _listening(self) -> None:
-        if cause := self.cause():
+    def _listening(self, *allowed: str) -> None:
+        if (cause := self.cause()) and cause not in allowed:
             raise BacktestRefused(cause)
 
     def stop(self) -> None:
@@ -150,11 +152,15 @@ class Chat:
         self._request(uuid.uuid4().hex, {"kind": STOP})
 
     def clear(self) -> None:
-        self._listening()
+        """A new chat; also the way out of a chat that cannot be read."""
+        self._listening(UNREADABLE)
         self._request(uuid.uuid4().hex, {"kind": CLEAR})
 
     def shown(self) -> list[Answer]:
-        """The chat as it will be once the waiting requests are taken."""
+        """The chat as it will be once the waiting requests are taken. Empty while `cause` says
+        that it cannot be read."""
+        if self.cause() == UNREADABLE:
+            return []
         waiting = [(path, self._raw(path)) for path in self.pending()]  # before the answers: a
         answers = self.read()  # question taken between the two is in both, never in neither
         for path, raw in waiting:
@@ -194,7 +200,7 @@ class Chat:
         except FileNotFoundError:
             return []
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise BacktestRefused("chat_unreadable", type(exc).__name__) from exc
+            raise BacktestRefused(UNREADABLE, type(exc).__name__) from exc
 
     def pending(self) -> list[Path]:
         """Requests not yet taken, oldest first."""

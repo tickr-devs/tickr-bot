@@ -5,18 +5,23 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import shutil
+import signal
+import threading
+import time
 import types
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from tickr.backtest.__main__ import main
 from tickr.backtest.days import write_day
 from tickr.backtest.errors import BacktestRefused
 from tickr.backtest.rules import ai_tools
 from tickr.backtest.rules.ai_client import AnthropicAi, Call, Reply, Stopped, Usage
 from tickr.backtest.rules.assistant import Assistant, split, verdict
 from tickr.backtest.rules.book import parse_rules, rules_as_mapping
-from tickr.backtest.rules.chat import Brief
+from tickr.backtest.rules.chat import Brief, Chat
 
 from .helpers import ALL_SETTINGS, BOOK, ROOT, RULES
 from .test_engine import HEADER, SIGNAL, stock
@@ -122,6 +127,16 @@ def test_the_days_kept_from_the_model_never_reach_it(make):
         assert day.isoformat() not in told
     assert str(FRESH_PRICE) not in told
     assert f"{first.proposals[0].fresh.net_usd:.0f}" not in told
+
+
+def test_a_single_trade_is_shown_once(make, tmp_path):
+    for day in DAYS[1:10]:
+        write_day(tmp_path / "days", dataclasses.replace(HEADER, day=day.isoformat(), stocks=1),
+                  [stock([(570, 11, 11, 11, 11, 10_000)])])
+    worker = make(calls("see_trades", changes=[]), says("."))
+    ask(worker)
+    seen = worker.client.results(1)[0]
+    assert (seen["buys"], len(seen["best"]), seen["worst"]) == (1, 1, [])
 
 
 def test_the_stock_on_the_screen_is_explained(make):
@@ -287,6 +302,36 @@ def test_a_wrong_question_is_refused(make, text, more):
     assert worker.chat.pending() == []
 
 
+@pytest.mark.parametrize("letter", ["\U0001f4c8", "\x01"])
+def test_a_question_too_large_for_its_file_is_refused(make, letter):
+    worker = make()
+    with pytest.raises(BacktestRefused, match="question_invalid: at most"):
+        worker.chat.ask(letter * AI.question_characters, PARSED, DAYS[0], DAYS[-1])
+    assert worker.chat.pending() == []
+
+
+def test_a_new_chat_replaces_one_that_cannot_be_read(make):
+    worker = make(says("Hi."), says("Again."))
+    ask(worker)
+    path = worker.chat.folder / "chat.json"
+    path.write_text(path.read_text().replace('"cause"', '"why"'))
+    worker.start()
+    assert worker.chat.cause() == "chat_unreadable" and worker.chat.shown() == []
+    with pytest.raises(BacktestRefused, match="chat_unreadable"):
+        worker.chat.ask("?", PARSED, DAYS[0], DAYS[-1])
+    worker.chat.clear()
+    worker.step()
+    assert worker.chat.cause() is None and ask(worker).text == "Again."
+
+
+def test_a_chat_that_breaks_while_a_question_waits_is_named(make):
+    worker = make(says("Hi."))
+    worker.chat.ask("?", PARSED, DAYS[0], DAYS[-1])
+    (worker.chat.folder / "chat.json").write_text("{")
+    worker.step()
+    assert worker.chat.cause() == "chat_unreadable" and worker.chat.pending() == []
+
+
 def test_a_request_that_is_a_link_or_broken_is_dropped(make, tmp_path):
     worker = make()
     worker.chat.requests.mkdir()
@@ -396,3 +441,63 @@ def test_the_clients_failures_have_one_cause_each(error, cause):
 def test_without_a_key_the_client_says_so():
     with pytest.raises(BacktestRefused, match="ai_key_missing"):
         AnthropicAi(AI, {}, Sdk())
+
+
+@pytest.fixture
+def command(make, tmp_path, monkeypatch):
+    """Runs the command on a copy of the config, `during` beside it, then ends it by a signal."""
+    shutil.copytree(ROOT / "config", tmp_path / "config")
+    (tmp_path / "data").mkdir()
+    folder = tmp_path / "data" / "backtest"
+    shutil.copytree(tmp_path / "days", folder / "days")
+    monkeypatch.setattr(os, "nice", lambda _: 0)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    before = {name: signal.getsignal(name) for name in (signal.SIGTERM, signal.SIGINT)}
+    chat = Chat(folder, AI, ALL_SETTINGS.runs.backtest_request_bytes, BOOK)
+
+    def command(during=lambda chat: None):
+        def beside():
+            try:
+                until(lambda: (chat.folder / "state.json").exists())
+                during(chat)
+            finally:
+                if signal.getsignal(signal.SIGTERM) != before[signal.SIGTERM]:
+                    os.kill(os.getpid(), signal.SIGTERM)
+
+        thread = threading.Thread(target=beside)
+        thread.start()
+        code = main(["--config", str(tmp_path / "config" / "bot.toml"), "rules-assistant"])
+        thread.join()
+        return code, chat
+
+    yield command
+    for name, handler in before.items():
+        signal.signal(name, handler)
+
+
+def until(met, seconds=20):
+    end = time.monotonic() + seconds
+    while not met() and time.monotonic() < end:
+        time.sleep(0.01)
+    assert met()
+
+
+def test_the_command_without_a_key_stays_up_and_says_why(command, capsys):
+    code, chat = command()
+    assert (code, chat.cause()) == (0, "ai_key_missing")
+    assert "off: ai_key_missing" in capsys.readouterr().out
+
+
+def test_the_command_answers_until_it_is_stopped(command, monkeypatch):
+    client = Fake(says("Hello."))
+    monkeypatch.setattr("tickr.backtest.rules.ai_client.AnthropicAi", lambda _: client)
+    monkeypatch.setattr("tickr.backtest.rules.assistant.trading_until", lambda *_: None)
+
+    def during(chat):
+        os.utime(chat.folder / "state.json", (1, 1))
+        until(lambda: chat.cause() is None)  # touched while it waits
+        chat.ask("?", PARSED, DAYS[0], DAYS[-1])
+        until(lambda: [a.state for a in chat.read()] == ["done"])
+
+    code, chat = command(during)
+    assert (code, chat.read()[0].text, len(client.sent)) == (0, "Hello.", 1)

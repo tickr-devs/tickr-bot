@@ -85,7 +85,7 @@ never replaced when it cannot be read.
 ## The AI
 
 ```
-python -m tickr.backtest rules-assistant --config config/bot.toml
+python -m tickr.backtest --config config/bot.toml rules-assistant
 ```
 
 answers the questions asked in the apps (`assistant.py`), one at a time, with Claude. It is a

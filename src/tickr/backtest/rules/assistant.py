@@ -1,6 +1,6 @@
 """The AI of the backtest of rules: answers the questions of the chat (chat.py), one at a time.
 
-    python -m tickr.backtest rules-assistant --config config/bot.toml
+    python -m tickr.backtest --config config/bot.toml rules-assistant
 
 It is the only process of the backtest with the Anthropic key, and listens on no port. Claude
 gets the question, the rules on the screen and four tools (ai_tools.py); this process runs them on
@@ -98,7 +98,11 @@ class Assistant:
         self.ended = threading.Event()
 
     def start(self) -> None:
-        answers = self.chat.read()
+        try:
+            answers = self.chat.read()
+        except BacktestRefused as exc:  # it stays up with the cause on record: see `step`
+            self.chat.write_state(exc.cause)
+            return
         for answer in answers:
             if answer.state == WORKING:
                 answer.state, answer.cause = FAILED, RESTARTED
@@ -113,13 +117,21 @@ class Assistant:
             self.step()
 
     def step(self) -> None:
-        """Takes the oldest request, if there is one."""
+        """Takes the oldest request, if there is one. While the chat cannot be read, only a new
+        one is taken: it replaces the file."""
         for path in self.chat.pending()[:1]:
             request = self.chat.take(path)
             if request == CLEAR:
                 self.chat.write([])
+                self.chat.write_state(None)
             elif isinstance(request, Question):  # a stop has nothing to stop here
-                if request.id in {a.id for a in self.chat.read()}:  # taken before a crash
+                try:
+                    known = {a.id for a in self.chat.read()}
+                except BacktestRefused as exc:
+                    self.chat.write_state(exc.cause)
+                    self.chat.taken(request)
+                    continue
+                if request.id in known:  # taken before a crash
                     self.chat.taken(request)
                 else:
                     _Turn(self, request).run()
@@ -379,10 +391,10 @@ class _Turn:
         results = self._on_trial(rules)
         trades = sorted(((t, r.day) for r in results for t in r.trades),
                         key=lambda x: x[0].net_usd, reverse=True)
-        most = min(self.ai.ai_trades_shown, len(trades) // 2)
+        shown, half = self.ai.ai_trades_shown, (len(trades) + 1) // 2  # a single trade is a best
         return {**self._sums(results),
-                "best": [{"day": d, **_trade(t)} for t, d in trades[:most]],
-                "worst": [{"day": d, **_trade(t)} for t, d in trades[len(trades) - most:]]}
+                "best": [{"day": d, **_trade(t)} for t, d in trades[:half][:shown]],
+                "worst": [{"day": d, **_trade(t)} for t, d in trades[half:][-shown:]]}
 
     def _see_stock(self, step: Step, given: dict[str, Any]) -> dict[str, Any]:
         q = self.question
