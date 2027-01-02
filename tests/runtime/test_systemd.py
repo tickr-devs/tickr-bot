@@ -16,6 +16,7 @@ import pytest
 
 from tickr import config as config_module
 from tickr.api.schedule import ScheduleSettings
+from tickr.backtest.rules.settings import AI_KEY_VARIABLE
 from tickr.runtime import __main__ as runtime_main
 from tickr.runtime import systemd
 from tickr.runtime.__main__ import main
@@ -97,7 +98,7 @@ def test_templates_hold_no_clock_time(repo):
 def test_every_job_requires_the_secrets_unit_and_holds_no_value(config_path, repo, tmp_path):
     out = tmp_path / "out"
     _render(config_path, out)
-    for job in ("chart-feed", "preflight", "bot", "watchdog", "nightly-fetch"):
+    for job in ("chart-feed", "backtest-ai", "preflight", "bot", "watchdog", "nightly-fetch"):
         text = (out / f"tickr-{job}.service").read_text("utf-8")
         assert "Requires=docker.service tickr-secrets.service\n" in text
         assert "After=docker.service tickr-secrets.service\n" in text
@@ -143,6 +144,19 @@ def test_the_api_gets_no_env_file_and_cannot_see_any_token_folder(repo):
     # Out of host memory, the kernel ends this job, never the bot.
     assert "    oom_score_adj: 1000\n" in nightly
     assert "oom_score_adj" not in _service_block(repo, "bot")
+
+
+def test_the_backtests_ai_gets_its_key_and_its_folder_only(repo):
+    block = _service_block(repo, "backtest-ai")
+    assert "ports:" not in block and '"rules-assistant"' in block
+    assert f"      TICKR_ENV_ONLY: {AI_KEY_VARIABLE}\n" in block
+    folder = config_module.load(repo / "config" / "bot.toml").api.backtest_dir
+    assert [line.strip() for line in block.splitlines() if "target:" in line] == [
+        "target: /app/config/bot.toml", f"target: /app/data/{folder}", "target: /run/tickr/env"]
+    assert f"limits.env}}/{folder}\n" in block and "    oom_score_adj: 1000\n" in block
+    deploy = (repo / "ops" / "systemd" / "deploy-server.sh").read_text("utf-8")
+    assert f'-g "$image_gid" "$data/{folder}"' in deploy
+    assert '".[webull,assistant]"' in (ROOT / "Dockerfile").read_text("utf-8")
 
 
 def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path, repo,
@@ -1107,8 +1121,8 @@ def test_the_compose_project_name_is_tickr_and_data_is_the_host_folder():
     # No Docker named volume: the host units see the containers' data folder.
     assert not re.search(r"(?m)^volumes:", compose)
     # Five volume lists hold it (x-tickr, x-with-env, x-with-key, api, chart-feed): a merged list is
-    # replaced, never extended.
-    assert compose.count("source: ${TICKR_DATA_HOST:?") == 5
+    # replaced, never extended. backtest-ai mounts one folder of it.
+    assert len(re.findall(r"source: \$\{TICKR_DATA_HOST:\?[^}]*\}\n", compose)) == 5
     assert compose.count("target: /app/data\n") == 5
 
 

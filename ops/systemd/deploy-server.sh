@@ -340,6 +340,15 @@ for name in "$active_token_dir" "$other_token_dir"; do
     install -d -m 700 -o "$image_uid" -g "$image_gid" "$data/$name"
   fi
 done
+# The backtest's folder, which the backtest-ai service mounts alone: created here for the
+# same reason, refused when it is a link or not a folder.
+if [ -L "$data/backtest" ] || { [ -e "$data/backtest" ] && [ ! -d "$data/backtest" ]; }; then
+  echo "refused: backtest-dir-unsafe: $data/backtest is a link or not a folder; nothing was installed" >&2
+  exit 1
+fi
+if [ ! -d "$data/backtest" ]; then
+  install -d -m 700 -o "$image_uid" -g "$image_gid" "$data/backtest"
+fi
 # The compose lock the restart and start units hold around their compose command (render-systemd
 # names it compose.lock in the control folder): created once, never replaced (a unit may hold it).
 lock="$control/compose.lock"
@@ -468,6 +477,7 @@ trap 'exit 1' HUP INT TERM
 "$systemctl" daemon-reload
 "$systemctl" enable tickr-preflight.timer tickr-bot.timer tickr-watchdog.timer tickr-nightly-fetch.timer \
   tickr-bot-restart.path tickr-bot-start.path tickr-api.service tickr-chart-feed.service \
+  tickr-backtest-ai.service \
   tickr-watchdog.service
 "$systemctl" start tickr-preflight.timer tickr-bot.timer tickr-watchdog.timer tickr-nightly-fetch.timer \
   tickr-bot-restart.path tickr-bot-start.path
@@ -484,7 +494,7 @@ for unit in $timed; do
     echo "warning: start-skipped: the timer of $unit came due while the deploy reloaded it, and that start was skipped; if its configured time is right now, treat it as missed (docs/deploy-server.md, step 9)" >&2
   fi
 done
-"$systemctl" restart tickr-api.service tickr-chart-feed.service
+"$systemctl" restart tickr-api.service tickr-chart-feed.service tickr-backtest-ai.service
 # (7) The watchdog's start at boot: Docker's own restart at boot can come before the env file
 # exists and is then refused (compose.yaml, "Missing host files"); this unit starts it after
 # tickr-secrets.service. Enabled above; refuse unless systemd says so.

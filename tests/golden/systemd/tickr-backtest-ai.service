@@ -1,0 +1,24 @@
+# The AI of the backtest of rules: always on (compose service `backtest-ai`, restart:
+# unless-stopped), the one process that talks to Anthropic; it listens on no port. The env file
+# /run/tickr/env, written by tickr-secrets.service, is mounted read-only and the entrypoint exports
+# from it only ANTHROPIC_API_KEY. Only its path is named here, never a value. While it does not run
+# the apps say that the AI does not answer; the rest of the backtest works.
+# Rendered by `python -m tickr.runtime render-systemd`; see docs/deploy-server.md.
+[Unit]
+Description=Tickr backtest AI
+RequiresMountsFor=/srv/tickr/data
+Requires=docker.service tickr-secrets.service
+After=docker.service tickr-secrets.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=tickr
+EnvironmentFile=/srv/tickr/etc/limits.env
+Environment=TICKR_CONFIG_HOST=/srv/tickr/etc/bot.toml
+Environment=TICKR_ENV_FILE_HOST=/run/tickr/env
+ExecStart=/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml up -d backtest-ai
+ExecStop=/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml stop backtest-ai
+
+[Install]
+WantedBy=multi-user.target

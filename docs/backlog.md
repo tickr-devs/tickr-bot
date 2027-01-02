@@ -268,6 +268,7 @@ Items from earlier versions of this file that are built:
 - "What if another strategy" replay: `tickr.backtest.replay`, `tickr.research decide` + `diff`
   (`docs/replay.md`), and the historical backtest (`docs/backtest.md`).
 - Live observers (`docs/observers.md`).
+- An assistant that proposes sets of rules for the backtest, never applies them (`docs/backtest-rules.md`).
 - `explain SYMBOL` command and API read (`explain-v1`).
 - App screens from the old dashboard design: watching closely, size with its binding constraint,
   risk room left today, performance in R, signals not taken.

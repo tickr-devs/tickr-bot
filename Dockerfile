@@ -40,7 +40,7 @@ COPY ops/docker/fetch-places.py ops/docker/places.pin /tmp/places/
 RUN python /tmp/places/fetch-places.py fetch /app/geo/dbip-city-lite.mmdb && rm -r /tmp/places
 COPY pyproject.toml ./
 COPY src ./src
-RUN pip install -e ".[webull]"
+RUN pip install -e ".[webull,assistant]"
 COPY config ./config
 COPY strategies ./strategies
 # The systemd unit templates render-systemd reads from <root>/ops/systemd and the deploy script:
