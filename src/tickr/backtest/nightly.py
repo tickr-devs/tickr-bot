@@ -148,7 +148,9 @@ class _Market:
     def scale(self, symbol: str) -> float | None:
         """Adjusted over traded: it changes between two sessions only when a split does."""
         bar, other = self.traded[symbol], self.adjusted.get(symbol)
-        return float(other.close / bar.close) if other is not None and bar.close > 0 else None
+        if other is None or bar.close <= 0 or other.close <= 0:
+            return None
+        return float(other.close / bar.close)
 
 
 @dataclass(frozen=True)

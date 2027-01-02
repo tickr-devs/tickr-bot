@@ -67,13 +67,11 @@
     "finished_at": "2026-11-21T12:00:00.123Z",
     "last_day": null,
     "new_sessions": 0,
-    "cause": "stopped at 2026-11-23T12:30:00+00:00, before the next session ([backtest] nightly_stop_minutes_before_open); current is unchanged",
+    "cause": "stopped at 2026-11-23T12:30:00+00:00, before the next session ([backtest] nightly_stop_minutes_before_open)",
     "cause_codes": [
       {
-        "code": "nightly_refused",
-        "params": {
-          "detail": "stopped at 2026-11-23T12:30:00+00:00, before the next session ([backtest] nightly_stop_minutes_before_open); current is unchanged"
-        }
+        "code": "nightly_stopped_before_open",
+        "params": {}
       }
     ]
   },

@@ -60,9 +60,10 @@ bars while M1 bars are raw. On 27% of liquid rows the two scales differ by more 
 (dividends) and on 0.7% by more than 5% (splits, for example APH 2:1 showed as +100% gaps). The splits caused almost all of the gap bias: without rows whose gap exceeds 30%, the raw value already gives -0.01%. The
 research scripts before `edge-research-2/` used the raw `previous_close`; `nfam.py` rescales it with
 the day's adjusted close (`pc * minute close / daily close`). With the fix, the liquid universe's
-mean overnight gap is -0.02%, not the +0.22% the raw value suggests. The bot's backtest already
-skips split days (`SPLIT_BETWEEN_SESSIONS` in `tickr.backtest.run`); its small dividend bias on
-the gate is unchanged.
+mean overnight gap is -0.02%, not the +0.22% the raw value suggests. The bot's backtest leaves a
+stock out of a day on which it split: the nightly job does so when it chooses the day's stocks
+(`nightly.choose`, `[backtest] split_tolerance_percent`, counted as `split_skipped`). Its small
+dividend bias on the gate is unchanged.
 
 Break-even cost per side, meaning the gross mean divided by two: about 0 or negative for every
 gainer and loser family above; on the biased actives proxy, L2 0.17%, L4 0.21%, L5 0.13% and

@@ -147,7 +147,7 @@ def market(**bars) -> nightly._Market:
 
 
 def test_a_day_is_chosen_from_the_daily_bars_of_the_whole_market():
-    names = ("CALM", "CHEAP", "DEEP", "FELL", "FUND", "SPLIT", "THIN", "UPPER")
+    names = ("CALM", "CHEAP", "DEEP", "FELL", "FUND", "SPLIT", "THIN", "UPPER", "ZERO")
     before = market(**{s: daily_bar(s) for s in names})
     now = {"CALM": daily_bar("CALM", high="10.49", close="10.2"),
            "CHEAP": replace(daily_bar("CHEAP"), high=Decimal("0.9"), close=Decimal("0.5")),
@@ -156,10 +156,13 @@ def test_a_day_is_chosen_from_the_daily_bars_of_the_whole_market():
            "NEW": daily_bar("NEW", high="20", close="20"),
            "SPLIT": daily_bar("SPLIT", high="100", close="100"),
            "THIN": daily_bar("THIN", high="20", close="20", volume="10"),
-           "UPPER": daily_bar("UPPER", high="10.5")}
+           "UPPER": daily_bar("UPPER", high="10.5"), "ZERO": daily_bar("ZERO", high="20")}
     before.adjusted["SPLIT"] = replace(daily_bar("SPLIT"), close=Decimal(100))
     listed = frozenset(now) - {"FUND"}
-    found = nightly.choose(replace(DAYS, losers_kept=1), 2.0, listed, before, market(**now))
+    today = market(**now)
+    # A split-adjusted close of zero says nothing about a split: the stock is left out.
+    today.adjusted["ZERO"] = replace(daily_bar("ZERO"), close=Decimal(0))
+    found = nightly.choose(replace(DAYS, losers_kept=1), 2.0, listed, before, today)
     # A day's rise is measured at its high; the deepest fall is the one loser kept.
     assert found.symbols == ("DEEP", "UPPER")
     assert (found.rose, found.fell, found.unchanged, found.split_skipped) == (2, 3, 1, 1)
