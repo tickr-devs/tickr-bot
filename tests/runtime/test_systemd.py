@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import tomllib
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -173,11 +174,31 @@ def test_the_backtests_ai_mounts_the_folder_the_config_names(config_path):
 
 
 @pytest.mark.parametrize("name", ["a/b", ".", "..", "webull-token-sandbox",
-                                  "webull-token-production", "commands", "control"])
+                                  "webull-token-production", "commands", "control", "models",
+                                  "model_ticks", "chart-feed", "backups", "logs", "decisions",
+                                  "capture", "lab-replay", "api-settled", "massive"])
 def test_a_backtest_folder_its_ai_must_not_mount_is_refused(config_path, name):
     cfg = _with_backtest_dir(config_path, name)
     with pytest.raises(config_module.ConfigError, match="backtest_dir"):
         systemd.compose_values(cfg, "/srv/tickr/data", IMAGE)
+
+
+def _with_commands_dir(config_path: Path, value: str) -> config_module.Config:
+    cfg = _pinned(config_path)
+    return replace(cfg, api=replace(cfg.api, commands_dir=value))
+
+
+@pytest.mark.parametrize("value", ["", "."])
+def test_a_commands_folder_without_a_name_is_not_the_backtests(config_path, value):
+    values = systemd.compose_values(_with_commands_dir(config_path, value),
+                                    "/srv/tickr/data", IMAGE)
+    assert values["TICKR_BACKTEST_DIR"] == "backtest"
+
+
+@pytest.mark.parametrize("value", ["./backtest", "backtest/requests"])
+def test_a_folder_inside_the_backtests_is_refused_by_its_key(config_path, value):
+    with pytest.raises(config_module.ConfigError, match=r"\[api\] commands_dir"):
+        systemd.compose_values(_with_commands_dir(config_path, value), "/srv/tickr/data", IMAGE)
 
 
 def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path, repo,

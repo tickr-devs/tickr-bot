@@ -34,9 +34,10 @@ never assumed, so a host on UTC still starts the bot at 04:00 New York time.
 
 from __future__ import annotations
 
+import posixpath
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -117,20 +118,36 @@ def _token_dirs(config: Config) -> dict[str, str]:
     return dirs
 
 
+def _data_folders(section: object, name: str = "") -> Iterator[tuple[str, str]]:
+    """The first folder of every path in the config and the key that names it: each `*_dir` and
+    `*_file` of `section` and of the sections in it. A path without one (empty, `.`, absolute)
+    gives a part that is no plain folder name."""
+    if isinstance(section, dict):
+        for key, value in section.items():
+            yield from _data_folders(value, f"{name}.{key}")
+    elif is_dataclass(section):
+        for item in fields(section):
+            value = getattr(section, item.name)
+            if isinstance(value, str) and item.name.endswith(("_dir", "_file")):
+                yield posixpath.normpath(value).split("/")[0], f"[{name}] {item.name}"
+            else:
+                yield from _data_folders(value, f"{name}.{item.name}" if name else item.name)
+
+
 def _backtest_dir(config: Config) -> dict[str, str]:
     """The backtest's folder ([api] backtest_dir), the only part of the data folder the
-    backtest-ai service sees, and may write: one plain folder name under the data folder, never
-    a token folder or one whose files the bot or the host acts on."""
+    backtest-ai service sees, and may write: one plain folder name under the data folder that no
+    other `*_dir` or `*_file` of the config lies in, such as a broker token, a request to the
+    bot, a model or a backup."""
     name = config.api.backtest_dir
     if not PLAIN_FOLDER.match(name):
         raise ConfigError("[api] backtest_dir must be one plain folder name under [run] data_dir "
                           f"to be mounted alone into the backtest's AI, not {name!r}")
-    held = {*(env.token_dir for env in config.webull_connections.values()),
-            config.api.commands_dir, config.runtime.server_restart_request_file,
-            config.runtime.server_start_request_file}
-    if name in {PurePosixPath(path).parts[0] for path in held}:
-        raise ConfigError(f"[api] backtest_dir {name!r} is also the folder of a broker token or of "
-                          "requests to the bot, which the backtest's AI must not see")
+    others = [key for folder, key in _data_folders(config)
+              if folder == name and key != "[api] backtest_dir"]
+    if others:
+        raise ConfigError(f"[api] backtest_dir {name!r} is also the folder of {others[0]}, which "
+                          "the backtest's AI must not see")
     return {"TICKR_BACKTEST_DIR": name}
 
 

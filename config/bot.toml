@@ -1027,7 +1027,7 @@ price_after_minutes = [1, 5, 15, 60]
 after_r_decimal_places = 4
 # Lab "replay the last days" (POST /lab/replay): sessions the backtest replays, ending at the last fetched day; read by the api server.
 lab_replay_sessions = 20
-# Folder of the backtest, relative to data_dir: days/ (the past days, docs/backtest.md), results/ and sets.json (the kept results and saved sets of rules, docs/backtest-rules.md); [runtime] nightly_fetch_out must be the same folder. On the server one plain folder name, all its AI sees of the data folder; read by the api server and render-systemd.
+# Folder of the backtest, relative to data_dir: days/ (the past days, docs/backtest.md), results/ and sets.json (the kept results and saved sets of rules, docs/backtest-rules.md); [runtime] nightly_fetch_out must be the same folder. On the server one plain folder name that holds no other *_dir or *_file of this file, all its AI sees of the data folder; read by the api server and render-systemd.
 backtest_dir = "backtest"
 # Folder of the Lab replay's run and result, relative to data_dir; only the latest run is kept; read by the api server.
 lab_replay_results_dir = "lab-replay"
