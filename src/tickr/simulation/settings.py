@@ -35,6 +35,22 @@ class DaySettings:
     min_volume_usd: float
 
 
+@dataclass(frozen=True)
+class RunSettings:
+    """Each field is the key of the same name in [runs]; its comment there says what it is."""
+
+    results_mb: int
+    saved_sets: int
+    title_characters: int
+    about_characters: int
+
+
+@dataclass(frozen=True)
+class Settings:
+    days: DaySettings
+    runs: RunSettings
+
+
 def _bad(key: str, why: str) -> SimulationRefused:
     return SimulationRefused("settings_invalid", f"[days] {key} {why}")
 
@@ -62,11 +78,15 @@ def _positive(key: str, raw: Any) -> float:
     return float(raw)
 
 
-def settings_from_mapping(data: dict[str, Any]) -> DaySettings:
-    table = data.get("days")
-    known = {f.name for f in fields(DaySettings)}
-    if set(data) != {"days"} or not isinstance(table, dict) or set(table) != known:
-        raise SimulationRefused("settings_invalid", f"[days] must hold exactly {sorted(known)}")
+def _table(data: dict[str, Any], name: str, kind: type) -> dict[str, Any]:
+    table, known = data.get(name), {f.name for f in fields(kind)}
+    if not isinstance(table, dict) or set(table) != known:
+        raise SimulationRefused("settings_invalid",
+                                f"[{name}] must hold exactly {sorted(known)}")
+    return table
+
+
+def _days(table: dict[str, Any]) -> DaySettings:
     closes = table["early_closes"]
     if not isinstance(closes, list):
         raise _bad("early_closes", "must be a list of dates")
@@ -86,7 +106,20 @@ def settings_from_mapping(data: dict[str, Any]) -> DaySettings:
     )
 
 
-def load_settings(path: Path) -> DaySettings:
+def _runs(table: dict[str, Any]) -> RunSettings:
+    if not all(type(v) is int and v > 0 for v in table.values()):
+        raise SimulationRefused("settings_invalid", "[runs] must hold whole numbers above zero")
+    return RunSettings(**table)
+
+
+def settings_from_mapping(data: dict[str, Any]) -> Settings:
+    if set(data) != {"days", "runs"}:
+        raise SimulationRefused("settings_invalid", "must hold exactly [days] and [runs]")
+    return Settings(_days(_table(data, "days", DaySettings)),
+                    _runs(_table(data, "runs", RunSettings)))
+
+
+def load_settings(path: Path) -> Settings:
     try:
         with open(path, "rb") as handle:
             data = tomllib.load(handle)

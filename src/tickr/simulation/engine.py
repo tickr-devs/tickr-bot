@@ -11,6 +11,9 @@ How a minute goes, in this order, so that nothing is decided with a price not ye
    stop is taken: the bar does not say which came first.
 4. At its close: the exits that need a finished minute, and the entry conditions.
 
+Raise `ENGINE` with every change here or in `lines.py` that can change a result: kept results of
+another version are not read.
+
 Every price is a trade's, moved against the buyer by `slippage_percent`. Spread, fees, halts and
 orders filled in part are not modelled.
 """
@@ -26,6 +29,9 @@ from tickr.simulation.days import DayHeader, Stock
 from tickr.simulation.errors import SimulationRefused
 from tickr.simulation.lines import Condition, Lines, conditions
 from tickr.simulation.rules import LineSettings, Rules
+
+# Part of the key of every kept result (store.py).
+ENGINE = 1
 
 
 @dataclass

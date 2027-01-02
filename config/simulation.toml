@@ -23,3 +23,13 @@ losers_kept = 40
 min_price_usd = 1
 # A stock that traded less than this in the day (price x shares, all minutes of the file) is left out; US dollars; read by simulation/importer.py.
 min_volume_usd = 1000000
+
+[runs]
+# Space the kept results may take; the sets of rules used longest ago go first, and are calculated again when asked for; megabytes (1024 x 1024 bytes); read by simulation/store.py.
+results_mb = 200
+# Sets of rules a person can save, at most; count; read by simulation/sets.py.
+saved_sets = 50
+# Length of a saved set's title, at most; characters; read by simulation/sets.py.
+title_characters = 40
+# Length of a saved set's description, at most; characters; read by simulation/sets.py.
+about_characters = 400

@@ -21,7 +21,6 @@ import gzip
 import json
 import os
 import re
-import uuid
 import zlib
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, fields
@@ -31,6 +30,7 @@ from typing import Any
 
 from tickr.research.sealed import SealedWindowRefused, load, refuse_sealed
 from tickr.simulation.errors import SimulationRefused
+from tickr.simulation.files import write_whole
 
 FORMAT = "tickr-simulation-day-v1"
 SUFFIX = ".jsonl.gz"
@@ -135,7 +135,7 @@ def _unpacked(raw: Any) -> Stock:
     return Stock(raw["symbol"], raw["previous_close"], raw["close"], tuple(bars))
 
 
-def _path(folder: Path, day: date) -> Path:
+def day_path(folder: Path, day: date) -> Path:
     return folder / f"{day.isoformat()}{SUFFIX}"
 
 
@@ -150,25 +150,14 @@ def write_day(folder: Path, header: DayHeader, stocks: list[Stock]) -> Path:
     """Writes the file whole or not at all: readers never see a partial day."""
     day = date.fromisoformat(header.day)
     _refuse_sealed(day)
-    folder.mkdir(parents=True, exist_ok=True)
-    target = _path(folder, day)
-    temp = folder / f".{target.name}.{uuid.uuid4().hex}.tmp"
     text = "\n".join([json.dumps(asdict(header)), *map(_packed, stocks)]) + "\n"
-    try:
-        with open(temp, "wb") as handle:
-            # No time stamp in the archive: the same day gives the same bytes.
-            handle.write(gzip.compress(text.encode("utf-8"), mtime=0))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, target)
-    finally:
-        temp.unlink(missing_ok=True)
-    return target
+    # No time stamp in the archive: the same day gives the same bytes.
+    return write_whole(day_path(folder, day), gzip.compress(text.encode("utf-8"), mtime=0))
 
 
 def _lines(folder: Path, day: date) -> Iterator[str]:
     try:
-        with gzip.open(_path(folder, day), "rt", encoding="utf-8") as handle:
+        with gzip.open(day_path(folder, day), "rt", encoding="utf-8") as handle:
             yield from handle
     except FileNotFoundError as exc:
         raise SimulationRefused("day_missing", day.isoformat()) from exc
