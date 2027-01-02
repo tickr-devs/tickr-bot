@@ -27,10 +27,10 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 
+from tickr.backtest.replay.clock import ClockFor, SessionClock
+from tickr.backtest.replay.errors import ReplayError, StrategyContractError
+from tickr.backtest.replay.settings import ReplaySettings
 from tickr.calendar import ny_date_of
-from tickr.replay.clock import ClockFor, SessionClock
-from tickr.replay.errors import ReplayError, StrategyContractError
-from tickr.replay.settings import ReplaySettings
 from tickr.strategy.base import (
     Decision,
     PositionView,
@@ -40,18 +40,11 @@ from tickr.strategy.base import (
     Verdict,
 )
 from tickr.strategy.series import SymbolSeries
-from tickr.types import Bar, Quote
+from tickr.types import Bar, ExitReason, Quote
 
 LABEL = "simulated"
 SIMULATED_QUANTITY = Decimal(1)
 M1 = timedelta(minutes=1)
-
-
-class ExitReason(StrEnum):
-    STOP = "stop"
-    STRATEGY_EXIT = "strategy_exit"
-    FLATTEN = "flatten"
-    END_OF_DATA = "end_of_data"
 
 
 class SignalOutcome(StrEnum):

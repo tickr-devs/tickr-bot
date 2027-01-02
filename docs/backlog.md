@@ -265,7 +265,7 @@ Items from earlier versions of this file that are built:
 
 - Native macOS app and iOS app over the local API (stage 7).
 - "What if we had entered" report: `tickr.research whatif` and `outcomes` (`docs/research.md`).
-- "What if another strategy" replay: `tickr.replay`, `tickr.research decide` + `diff`
+- "What if another strategy" replay: `tickr.backtest.replay`, `tickr.research decide` + `diff`
   (`docs/replay.md`), and the historical backtest (`docs/backtest.md`).
 - Live observers (`docs/observers.md`).
 - `explain SYMBOL` command and API read (`explain-v1`).
@@ -443,8 +443,7 @@ as written in November.
 - **R39** Bars-only top-gainer detector: corrected figures and a parity fixture
   against a reference gainer list. Status: proposed, low priority.
 - **R40** Sealed-window guard, second part: the Eastern trading date of every contributing record is
-  checked, range queries and cached summaries included, in `tickr.research`, `tickr.replay` and
-  `tickr.backtest`; an unclassified command or output column is refused on
+  checked, range queries and cached summaries included, in `tickr.research` and `tickr.backtest`; an unclassified command or output column is refused on
   sealed days (docs/research.md, "Sealed exam window"). The Lab and the app's observer and what-if
   screens keep showing recent days. Status: built.
 

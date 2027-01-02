@@ -31,6 +31,11 @@ from pathlib import Path
 from tickr.backtest import fetch, report
 from tickr.backtest.errors import BacktestError
 from tickr.backtest.gate import GainerGate
+from tickr.backtest.replay.clock import calendar_clock
+from tickr.backtest.replay.engine import ReplayResult, replay
+from tickr.backtest.replay.errors import ReplayError
+from tickr.backtest.replay.report import write_all
+from tickr.backtest.replay.settings import ReplaySettings
 from tickr.backtest.sessions import sessions_before
 from tickr.backtest.settings import BacktestSettings
 from tickr.backtest.universe import (
@@ -43,12 +48,7 @@ from tickr.backtest.universe import (
 )
 from tickr.calendar import SessionCalendar, ny_date_of
 from tickr.config import Config
-from tickr.replay.bars import load_bars
-from tickr.replay.clock import calendar_clock
-from tickr.replay.engine import ReplayResult, replay
-from tickr.replay.errors import ReplayError
-from tickr.replay.report import write_all
-from tickr.replay.settings import ReplaySettings
+from tickr.data.barfile import load_bars
 from tickr.research.sealed import refuse_sealed
 from tickr.strategy.base import SizingLimits, Strategy
 

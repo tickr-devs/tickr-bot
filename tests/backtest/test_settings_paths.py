@@ -61,12 +61,13 @@ def _stop_at_load(monkeypatch, module, name: str, error: type[Exception]) -> lis
 
 
 def test_the_replay_reads_its_settings_beside_its_config(tmp_path, monkeypatch, capsys):
-    from tickr.replay import __main__ as replay_cli
-    from tickr.replay.errors import ReplayError
+    from tickr.backtest import __main__ as cli
+    from tickr.backtest.replay import steps
+    from tickr.backtest.replay.errors import ReplayError
 
-    seen = _stop_at_load(monkeypatch, replay_cli, "load_settings", ReplayError)
+    seen = _stop_at_load(monkeypatch, steps, "load_settings", ReplayError)
     monkeypatch.chdir(tmp_path)
-    code = replay_cli.main(["--config", str(ROOT / "config" / "bot.toml"),
+    code = cli.main(["--config", str(ROOT / "config" / "bot.toml"), "replay",
                             "--bars", str(tmp_path / "bars.jsonl"), "--strategy", "x",
                             "--values", str(tmp_path / "values.toml"), "--out", str(tmp_path)])
     assert code == 2 and "stop here" in capsys.readouterr().err
@@ -74,7 +75,7 @@ def test_the_replay_reads_its_settings_beside_its_config(tmp_path, monkeypatch, 
 
 
 def test_research_reads_the_replay_settings_beside_its_config(tmp_path, monkeypatch, capsys):
-    from tickr.replay.errors import ReplayError
+    from tickr.backtest.replay.errors import ReplayError
     from tickr.research import __main__ as research_cli
 
     seen = _stop_at_load(monkeypatch, research_cli, "load_settings", ReplayError)

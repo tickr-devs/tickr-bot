@@ -50,12 +50,12 @@ sealed day, print no per-decision or per-symbol return, no model score and nothi
 model output, and their numbers are operational evidence only, never used to choose a model,
 label, threshold or feature.
 
-The table names every command of `tickr.research`, `tickr.replay` and `tickr.backtest` (the last
-two with their tool's name) in exactly one list; a command in none (or a list naming a command
+The table names every command of `tickr.research` and `tickr.backtest` (the second
+with its tool's name) in exactly one list; a command in none (or a list naming a command
 that does not exist) is refused:
 
 - `sealed_commands`: `calibration`, `decide`, `diff`, `gate`, `observers`,
-  `outcomes`, `sizing`, `whatif`, `replay run`, `backtest run`.
+  `outcomes`, `sizing`, `whatif`, `backtest replay`, `backtest run`.
   Every input of a sealed day is refused.
 - `execution_commands`: `fill-quality`, `latency`, `refusals`, `slippage`. The bot's own
   records of sealed days pass; a sealed market-data input is still refused.
@@ -79,7 +79,7 @@ output written); a sealed day is never dropped while the rest is reported.
 |---|---|---|
 | `gate` | `--start..--end` (before any file is opened), every trade's entry and exit, every `--covered-days` day | - |
 | `outcomes`, `whatif`, `observers` | every decision's `time` and `bar_start`, every bar | - |
-| `decide`, `replay run` | every bar | - |
+| `decide`, `backtest replay` | every bar | - |
 | `backtest run` | every session of the window, every pool day, every bar of a minute file it reads | - |
 | the replay's `measured_slippage_file` (every command that simulates fills) | every day in its `days`; a file without them | - |
 | `diff` | every decision of each record set | - |

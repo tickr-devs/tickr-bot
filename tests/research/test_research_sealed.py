@@ -14,11 +14,10 @@ import pytest
 from research_helpers import HERE, NY, bar_json, flat, record, series, write_jsonl
 
 from tickr.backtest import __main__ as backtest_cli
+from tickr.backtest.replay.errors import MeasuredSlippageError
+from tickr.backtest.replay.measured import FORMAT as MEASURED_FORMAT
+from tickr.backtest.replay.measured import OPERATIONS_FORMAT, load_measured_slippage
 from tickr.data.capture import CaptureWriter
-from tickr.replay import __main__ as replay_cli
-from tickr.replay.errors import MeasuredSlippageError
-from tickr.replay.measured import FORMAT as MEASURED_FORMAT
-from tickr.replay.measured import OPERATIONS_FORMAT, load_measured_slippage
 from tickr.research import report, sealed
 from tickr.research.__main__ import COMMANDS, _parser, main
 from tickr.research.errors import ResearchSettingsError
@@ -381,7 +380,7 @@ def test_every_command_is_in_exactly_one_list():
     assert backtest_cli.COMMANDS == {f"backtest {step}" for step in steps}
     lists = (window.sealed_commands, window.execution_commands, window.live_commands)
     assert frozenset().union(*lists) == (
-        COMMANDS | backtest_cli.COMMANDS | {replay_cli.COMMAND})
+        COMMANDS | backtest_cli.COMMANDS)
     assert sum(map(len, lists)) == len(frozenset().union(*lists))
     # Only downloads and the Lab may meet a sealed day outside the bot's own records.
     assert window.live_commands == {"backtest nightly", "backtest lab"}
@@ -510,12 +509,12 @@ def test_a_cached_slippage_summary_is_refused_by_the_days_it_was_summed_over(tmp
 
 
 def test_the_replay_refuses_a_sealed_bar(tmp_path, capsys):
-    argv = ["--strategy", "research_helpers", "--values", _strategy_values(tmp_path),
-            "--settings", str(HERE / "replay_settings.toml"),
-            "--config", str(ROOT / "config" / "bot.toml")]
-    assert replay_cli.main(["--bars", _bars(tmp_path, [OPEN]), *argv,
-                            "--out", str(tmp_path / "a")]) == 0
-    assert replay_cli.main(["--bars", _bars(tmp_path, [OPEN, date(2026, 7, 1)]), *argv,
-                            "--out", str(tmp_path / "b")]) == 2
+    shared = ["--config", str(ROOT / "config" / "bot.toml"),
+              "--replay-settings", str(HERE / "replay_settings.toml"), "replay"]
+    strategy = ["--strategy", "research_helpers", "--values", _strategy_values(tmp_path)]
+    assert backtest_cli.main([*shared, "--bars", _bars(tmp_path, [OPEN]), *strategy,
+                              "--out", str(tmp_path / "a")]) == 0
+    assert backtest_cli.main([*shared, "--bars", _bars(tmp_path, [OPEN, date(2026, 7, 1)]),
+                              *strategy, "--out", str(tmp_path / "b")]) == 2
     assert "replay refused: sealed_window: --bars" in capsys.readouterr().err
     assert not (tmp_path / "b").exists()

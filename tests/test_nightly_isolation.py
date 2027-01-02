@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARDED = [ROOT / "src" / "tickr" / "model", ROOT / "src" / "tickr" / "research",
-           ROOT / "src" / "tickr" / "replay", ROOT / "ops" / "aws" / "training"]
+           ROOT / "src" / "tickr" / "backtest" / "replay", ROOT / "ops" / "aws" / "training"]
 # The folder's settings and names: [api] lab_replay_data_dir, [runtime] nightly_fetch_out, the
 # job's folder constants, and the folder name itself.
 NAMES = re.compile(r"lab_replay_data_dir|nightly_fetch_out|NIGHTLY_(CURRENT|OUTCOME_FILE)"

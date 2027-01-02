@@ -6,7 +6,7 @@ are strings (never floats); times are ISO-8601 UTC. Every record carries `provid
 `receipt_time`.
 
 - bars.jsonl: exactly the replay bar keys (`symbol, start, open, high, low, close, volume`, see
-  `tickr.replay.bars`) plus `provider` and `receipt_time`. Discovery re-reads the same bars
+  `tickr.data.barfile`) plus `provider` and `receipt_time`. Discovery re-reads the same bars
   every pass, so a bar identical to one already written today by this writer is skipped; a bar
   whose values changed is written again (a provider revision is evidence, not noise).
   `export_replay_bars` turns a captured file into a file the replay tool loads. Regular-session
@@ -59,6 +59,7 @@ from typing import IO, Any
 from tickr.archive import GZ_SUFFIX, complete_lines, existing, open_text
 from tickr.calendar import ny_date_of
 from tickr.config import Config
+from tickr.data.barfile import BAR_KEYS, BarFileError, Known, bar_from_record
 from tickr.data.base import (
     InstrumentProfile,
     ScreenerKind,
@@ -66,8 +67,6 @@ from tickr.data.base import (
     ScreenerSession,
     StreamTrade,
 )
-from tickr.replay.bars import BAR_KEYS, Known, bar_from_record
-from tickr.replay.errors import BarFileError
 from tickr.types import Bar, Quote
 
 SCREENER_FILE = "screener.jsonl"

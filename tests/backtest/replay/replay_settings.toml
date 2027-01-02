@@ -1,4 +1,4 @@
-# Replay settings used by tests/replay (same keys as config/replay.toml).
+# Replay settings used by tests/backtest/replay (same keys as config/replay.toml).
 
 [replay]
 # Adverse slippage per simulated fill, percent of the fill price; read by replay/engine.py.

@@ -25,16 +25,16 @@ from strategy_bars import (
 
 from tickr import config
 from tickr.backtest.gate import GainerGate
+from tickr.backtest.replay.engine import replay
+from tickr.backtest.replay.settings import load_settings
+from tickr.backtest.replay.steps import session_clock
 from tickr.observers.loader import load_strategy, parse_modules
-from tickr.replay.__main__ import session_clock
-from tickr.replay.engine import ExitReason, replay
-from tickr.replay.settings import load_settings
 from tickr.research.compare import DiffKind, decide, diff
 from tickr.strategy import price_action_v1 as v1
 from tickr.strategy import price_action_v2 as v2
 from tickr.strategy.base import PositionView, SymbolContext, Verdict
 from tickr.strategy.series import SymbolSeries
-from tickr.types import Bar
+from tickr.types import Bar, ExitReason
 
 ROOT = Path(__file__).resolve().parents[2]
 BOT_HISTORY = config.load(ROOT / "config" / "bot.toml").market_data.history_sessions

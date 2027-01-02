@@ -14,12 +14,12 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from tickr import config as bot_config
+from tickr.backtest.replay.errors import ReplayError
+from tickr.backtest.replay.settings import load_settings
+from tickr.backtest.replay.steps import platform_sizing, session_clock, strategy_factory
 from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.config import ConfigError
-from tickr.replay.__main__ import platform_sizing, session_clock, strategy_factory
-from tickr.replay.bars import load_bars
-from tickr.replay.errors import ReplayError
-from tickr.replay.settings import load_settings
+from tickr.data.barfile import BarFileError, load_bars
 from tickr.research import (
     calibration,
     compare,
@@ -392,6 +392,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (
         ResearchError,
         ReplayError,
+        BarFileError,
         ConfigError,
         CalendarRefused,
         OSError,

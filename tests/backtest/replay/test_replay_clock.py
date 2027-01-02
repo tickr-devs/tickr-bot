@@ -3,11 +3,12 @@ from __future__ import annotations
 from datetime import date, datetime
 
 import pytest
-from conftest import BOT_TOML, FLAT, NY, enter, series
 
-from tickr.replay.__main__ import session_clock
-from tickr.replay.engine import SignalOutcome, replay
-from tickr.replay.errors import ReplayError
+from tickr.backtest.replay.engine import SignalOutcome, replay
+from tickr.backtest.replay.errors import ReplayError
+from tickr.backtest.replay.steps import session_clock
+
+from .conftest import BOT_TOML, FLAT, NY, enter, series
 
 
 def test_normal_day_clock_comes_from_bot_toml_and_calendar():

@@ -10,8 +10,8 @@ from decimal import Decimal
 import pytest
 from research_helpers import HERE
 
-from tickr.replay.errors import MeasuredSlippageError
-from tickr.replay.settings import load_settings
+from tickr.backtest.replay.errors import MeasuredSlippageError
+from tickr.backtest.replay.settings import load_settings
 from tickr.research.__main__ import main
 from tickr.store import Store
 

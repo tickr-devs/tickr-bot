@@ -19,8 +19,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from tickr.replay.errors import MeasuredSlippageError, SettingsError
-from tickr.replay.measured import load_measured_slippage
+from tickr.backtest.replay.errors import MeasuredSlippageError, SettingsError
+from tickr.backtest.replay.measured import load_measured_slippage
 
 KEYS = frozenset(
     {

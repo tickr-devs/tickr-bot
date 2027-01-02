@@ -4,12 +4,12 @@ import csv
 import json
 from decimal import Decimal
 
-from conftest import BOT_TOML, CLOCK, HERE, enter, series
-
-from tickr.replay.__main__ import main
-from tickr.replay.engine import replay
-from tickr.replay.report import SIGNAL_COLUMNS, TRADE_COLUMNS, summarize, write_all
+from tickr.backtest.__main__ import main
+from tickr.backtest.replay.engine import replay
+from tickr.backtest.replay.report import SIGNAL_COLUMNS, TRADE_COLUMNS, summarize, write_all
 from tickr.strategy.base import Verdict
+
+from .conftest import BOT_TOML, CLOCK, HERE, enter, series
 
 FLAT = ("10.00", "10.05", "9.95", "10.00")
 UP = ("10.05", "10.12", "10.02", "10.08")
@@ -104,16 +104,17 @@ def test_cli_end_to_end_with_stub_strategy(tmp_path, monkeypatch, capsys):
     out = tmp_path / "out"
     code = main(
         [
+            "--config",
+            str(BOT_TOML),
+            "--replay-settings",
+            str(HERE / "replay_settings.toml"),
+            "replay",
             "--bars",
             str(bars_path),
             "--strategy",
             "stub_strategy",
             "--values",
             str(HERE / "stub_strategy.toml"),
-            "--settings",
-            str(HERE / "replay_settings.toml"),
-            "--config",
-            str(BOT_TOML),
             "--out",
             str(out),
         ]
@@ -134,16 +135,17 @@ def test_cli_refuses_bad_settings(tmp_path, capsys):
     bad.write_text("[replay]\n")
     code = main(
         [
+            "--config",
+            str(BOT_TOML),
+            "--replay-settings",
+            str(bad),
+            "replay",
             "--bars",
             str(tmp_path / "none.jsonl"),
             "--strategy",
             "x",
             "--values",
             str(bad),
-            "--settings",
-            str(bad),
-            "--config",
-            str(BOT_TOML),
             "--out",
             str(tmp_path / "o"),
         ]
@@ -155,16 +157,17 @@ def test_cli_refuses_bad_settings(tmp_path, capsys):
 def test_cli_refuses_unknown_strategy_module(tmp_path, capsys):
     code = main(
         [
+            "--config",
+            str(BOT_TOML),
+            "--replay-settings",
+            str(HERE / "replay_settings.toml"),
+            "replay",
             "--bars",
             str(tmp_path / "none.jsonl"),
             "--strategy",
             "no_such_strategy_module",
             "--values",
             str(HERE / "stub_strategy.toml"),
-            "--settings",
-            str(HERE / "replay_settings.toml"),
-            "--config",
-            str(BOT_TOML),
             "--out",
             str(tmp_path / "o"),
         ]

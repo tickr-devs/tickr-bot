@@ -62,7 +62,7 @@ Enable as an observer: `observers = ["price-action-v2"]` in `config/bot.toml [st
 Compare offline without enabling anything:
 
 ```
-python -m tickr.replay --bars <days> --strategy tickr.strategy.price_action_v2 \
+python -m tickr.backtest replay --bars <days> --strategy tickr.strategy.price_action_v2 \
   --values strategies/price-action-v2/strategy.toml --out out/replay-v2
 python -m tickr.research decide --bars <days> --strategy tickr.strategy.price_action_v2 \
   --values strategies/price-action-v2/strategy.toml --out out/v2

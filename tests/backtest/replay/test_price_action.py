@@ -9,13 +9,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from tickr import config
-from tickr.replay.__main__ import platform_sizing, session_clock
-from tickr.replay.engine import ExitReason, SignalOutcome, replay
-from tickr.replay.settings import load_settings
+from tickr.backtest.replay.engine import SignalOutcome, replay
+from tickr.backtest.replay.settings import load_settings
+from tickr.backtest.replay.steps import platform_sizing, session_clock
 from tickr.strategy import price_action_v1 as pa
-from tickr.types import Bar
+from tickr.types import Bar, ExitReason
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 BOT_HISTORY = config.load(ROOT / "config" / "bot.toml").market_data.history_sessions
 NY = ZoneInfo("America/New_York")
 SYMBOL = "ABCD"

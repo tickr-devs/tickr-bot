@@ -42,7 +42,6 @@ from tickr.api.reasons import (
 )
 from tickr.api.reasons import UNRECOGNIZED as UNRECOGNIZED_CODE
 from tickr.data.base import ScreenerKind
-from tickr.replay.engine import ExitReason
 from tickr.research.records import Admission, DecisionRecord
 from tickr.risk.causes import ENGINE_REFUSED, SYMBOL_COOLDOWN, AdmissionCause
 from tickr.risk.ticks import round_to_tick
@@ -53,6 +52,7 @@ from tickr.settings_schema import Kind as SettingKind
 from tickr.settings_schema import Loosens as SettingLoosens
 from tickr.settings_schema import Unit as SettingUnit
 from tickr.strategy.base import MODEL_STRATEGY, Check, Decision, Role, Verdict
+from tickr.types import ExitReason
 
 API_VERSION = 1
 STATUS_SCHEMA_VERSION = 1

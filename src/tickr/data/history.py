@@ -72,6 +72,7 @@ from tickr.calendar import (
     ny_date_of,
 )
 from tickr.config import Config
+from tickr.data.barfile import BarFileError, parse_bar
 from tickr.data.base import (
     MarketData,
     MarketDataError,
@@ -79,8 +80,6 @@ from tickr.data.base import (
     read_without_refused,
 )
 from tickr.data.capture import bar_record
-from tickr.replay.bars import parse_bar
-from tickr.replay.errors import BarFileError
 from tickr.types import Bar
 
 MINUTE = timedelta(minutes=1)  # one M1 bar (unit factor)
