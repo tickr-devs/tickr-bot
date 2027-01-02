@@ -111,8 +111,6 @@ def test_the_trade_whatif_refuses_an_unreadable_calendar_by_its_type(monkeypatch
     with pytest.raises(trade_whatif.TradeWhatIfRefused) as refused:
         trade_whatif.refuse_in_session(unreadable, T0)
     assert str(refused.value) == "calendar unreadable: PermissionError"
-
-
     clean(str(refused.value))
 
 

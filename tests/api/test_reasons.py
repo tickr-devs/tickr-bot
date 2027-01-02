@@ -633,6 +633,8 @@ def test_a_quoted_refusal_in_no_known_shape_reads_as_the_fields_fallback():
         reasons.Reason(reasons.NIGHTLY_REFUSED, {"detail": deep}),)
     assert reasons.prose_reasons_or("nothing open", reasons.NIGHTLY_REFUSED) == (
         reasons.Reason("nothing_open"),)
+    assert reasons.prose_reasons_or("", reasons.NIGHTLY_REFUSED) == ()
+    assert reasons.prose_reasons_or(None, reasons.NIGHTLY_REFUSED) == ()
     run = contract.to_jsonable(contract.NightlyFetchJobV1(None, None, None, deep))
     assert run["cause_codes"] == [{"code": reasons.NIGHTLY_REFUSED, "params": {"detail": deep}}]
 

@@ -85,7 +85,7 @@ Newest first. Only decisions that are in force. Each line: date, decision, where
 | 2026-11-14 | "Realized loss today" in the daily rule is the net realized result of the day: winning trades offset losing ones. Replaces "losses count gross during the proving period" (2026-10-31). | runtime/entries.py |
 | 2026-11-14 | First protected probe order: 1 share, price at most 50 USD, entry at ask + 0.01, stop 2 percent below the fill, maximum loss 5 USD, window 10:00-15:30 ET, owner present. | config `probe` |
 | 2026-11-14 | Historical M1-bar replay of the strategy is wanted as an evaluation tool (never an acceptance gate); the same tool later replays recorded days through other strategy versions. | stage 5, backlog |
-| 2026-11-14 | Standing requirements: all numbers in commented config; Sandbox/Production only an environment switch; strategies swappable and versioned; record every signal (taken or not) and all inputs from day one for "what if we had entered" and "what if another strategy" analysis; live observer strategy versions; AI advisor that proposes strategy versions (never applies them). | everything |
+| 2026-11-14 | Standing requirements: all numbers in commented config; Sandbox/Production only an environment switch; strategies swappable and versioned; record every signal (taken or not) and all inputs from day one for "what if we had entered" and "what if another strategy" analysis; live observer strategy versions. | everything |
 | 2026-11-07 | Planned loss per trade 50 USD. | config `risk` |
 | 2026-10-31 | Per-position notional cap 2,500 USD. | config `risk` |
 | 2026-10-31 | Regular session only for now. | config `session` |
