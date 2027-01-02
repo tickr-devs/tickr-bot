@@ -23,6 +23,7 @@ from tickr.backtest.errors import BacktestRefused
 from tickr.backtest.rules import chat
 from tickr.backtest.rules.book import rules_as_mapping
 from tickr.backtest.rules.chat import FORMAT, Answer, Brief, Proposal
+from tickr.calendar import NEW_YORK
 
 from .backtest_samples import (
     CONFIG,
@@ -193,6 +194,8 @@ def test_a_stock_for_the_chart(tmp_path):
     bars = len(bought.bars)
     assert {len(x) for x in (bought.vwap, bought.fast_average, bought.slow_average)} == {bars}
     assert bought.bars[0].extended and not bought.bars[5].extended
+    assert [t.astimezone(NEW_YORK).strftime("%H:%M") for t in (
+        bought.regular_open, bought.regular_close)] == ["09:30", "16:00"]
     assert len(bought.trades) == len(bought.moments) == 1
     moment = bought.moments[0]
     assert moment.at == bought.trades[0].signal_at and all(c.holds for c in moment.checks)

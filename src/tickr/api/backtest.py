@@ -532,6 +532,7 @@ class Backtest:
         regular = range(header.open_minute, header.close_minute)
         return api.BacktestStockV1(
             day=day, symbol=symbol, key=key, counted=result is not None,
+            regular_open=_at(day, header.open_minute), regular_close=_at(day, header.close_minute),
             previous_close=_price(stock.previous_close), close=_price(stock.close),
             change_percent=_money(stock.change_percent),
             bars=tuple(api.ChartBarV1(
