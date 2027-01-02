@@ -43,7 +43,30 @@ python -m tickr.simulation import --bars DIR --splits FILE --types FILE \
 ```
 
 The inputs are described at the top of `src/tickr/simulation/importer.py`. Each day needs the
-minute file of its previous session too, so the first day needs one file from before it; the first session after a sealed range cannot be built,
-because its previous session is sealed. Days that
-already have a file are skipped, so a stopped import is started again with the same command.
-Delete a day's file to build it again.
+minute file of its previous session too, so the first day needs one file from before it; the first
+session after a sealed range cannot be built, because its previous session is sealed. Days that
+already have a file are skipped, so a stopped import is started again with the same command. Delete
+a day's file to build it again.
+
+## Rules
+
+`config/simulation-rules.toml` lists every rule with its limits, the lengths of the indicators and
+the built-in sets. A set arrives as `{"entry": {...}, "exit": {...}, "money": {...}}` with the same
+names; `rules.py` refuses an unknown name or a value outside its limits and never adjusts one. All
+entry rules that are on must hold on the same finished minute; the first exit that comes true sells.
+
+Since the list of stocks in a day file is chosen by how far they rose, an entry rule can not ask for
+less than the file holds (`rise_percent`, `price_usd`, `traded_usd`).
+
+"Bot now" is close to price-action-v3, not the same: the simulation has minute bars of trades only.
+What the strategy itself would do is a question for `docs/replay.md`.
+
+## Money
+
+Each day starts with `cash_usd`, and all stocks share it. `engine.py` says in which order things
+happen inside a minute. In short: a decision is made on a finished minute and filled at the open of
+the stock's next traded minute, `slippage_percent` worse; a stop acts inside a minute, from the
+minute of the buy on, and wins over the profit target when a bar reaches both.
+
+Results are better than real ones would be: spread, fees, trading halts and orders filled in part
+are not modelled, and nobody else's order reacts to ours.

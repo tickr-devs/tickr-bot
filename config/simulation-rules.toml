@@ -1,0 +1,140 @@
+# The rules a person can set in the history simulation (docs/simulation.md). [limits.*] says what
+# each rule accepts, in the words the apps and the API use; [lines] the fixed lengths of the
+# indicators; [sets.*] the sets everyone starts with. Nothing here is read by the trading bot.
+#
+# A limit: low and high (both allowed), step (what one press of plus or minus changes), start (the
+# value a rule gets when it is switched on), unit, and optional = true when it can be off.
+# Units: usd, percent and times are numbers; minutes and count are whole; time is New York "HH:MM";
+# flag is on or off and has no numbers.
+
+[limits.entry]
+# Close at least this far above the previous close; never below [days] min_high_percent, which decides what a day file holds; read by simulation/rules.py.
+rise_percent = { low = 5, high = 200, step = 5, start = 10, unit = "percent" }
+# Close at least this; read by simulation/rules.py.
+price_usd = { low = 1, high = 50, step = 1, start = 1, unit = "usd" }
+# Money traded since the first minute of the day file (close x shares of each minute) at least this; read by simulation/rules.py.
+traded_usd = { low = 1000000, high = 100000000, step = 1000000, start = 5000000, unit = "usd" }
+# Close above the highest price of this many traded minutes before it; read by simulation/rules.py.
+new_high_minutes = { low = 3, high = 120, step = 1, start = 10, unit = "minutes", optional = true }
+# Close above the highest price of the first [lines] opening_minutes of the regular session; read by simulation/rules.py.
+above_opening_range = { unit = "flag", optional = true }
+# Close above the average price paid since the first minute; read by simulation/rules.py.
+above_vwap = { unit = "flag", optional = true }
+# The fast average of closes above the slow one; read by simulation/rules.py.
+trend_up = { unit = "flag", optional = true }
+# Shares of the minute at least this many times the usual minute; read by simulation/rules.py.
+volume_times = { low = 1.5, high = 20, step = 0.5, start = 2, unit = "times", optional = true }
+# Close not further above VWAP than this; read by simulation/rules.py.
+max_above_vwap_percent = { low = 0.5, high = 50, step = 0.5, start = 5, unit = "percent", optional = true }
+# RSI of the closes not above this (0 to 100); read by simulation/rules.py.
+max_rsi = { low = 40, high = 95, step = 5, start = 75, unit = "count", optional = true }
+# MACD of the closes above its signal line; read by simulation/rules.py.
+macd_up = { unit = "flag", optional = true }
+# Strength of the trend (ADX, 0 to 100) at least this, with the buyers stronger than the sellers; read by simulation/rules.py.
+min_adx = { low = 10, high = 60, step = 5, start = 25, unit = "count", optional = true }
+# Close above the upper Bollinger band; read by simulation/rules.py.
+above_band = { unit = "flag", optional = true }
+# First minute whose close may give a buy; read by simulation/rules.py.
+from_time = { low = "04:00", high = "19:45", step = 5, start = "09:35", unit = "time" }
+# Last minute whose close may give a buy; read by simulation/rules.py.
+to_time = { low = "04:00", high = "19:45", step = 5, start = "15:30", unit = "time" }
+# Buys of one stock in one day, at most; read by simulation/rules.py.
+buys_per_stock = { low = 1, high = 10, step = 1, start = 1, unit = "count" }
+
+[limits.exit]
+# Sells when the price falls this far below the buy price; read by simulation/rules.py.
+stop_percent = { low = 0.5, high = 30, step = 0.5, start = 5, unit = "percent", optional = true }
+# Sells when the price falls this far below the highest price since the buy; read by simulation/rules.py.
+trail_percent = { low = 0.5, high = 40, step = 0.5, start = 6, unit = "percent", optional = true }
+# Sells when the price rises this far above the buy price; read by simulation/rules.py.
+target_percent = { low = 1, high = 200, step = 1, start = 10, unit = "percent", optional = true }
+# Sells after this many traded minutes in a row closed below VWAP; read by simulation/rules.py.
+below_vwap_minutes = { low = 1, high = 15, step = 1, start = 2, unit = "minutes", optional = true }
+# Sells when the fast average of closes falls below the slow one; read by simulation/rules.py.
+trend_down = { unit = "flag", optional = true }
+# Sells when this much time has passed since the buy; read by simulation/rules.py.
+after_minutes = { low = 5, high = 390, step = 5, start = 60, unit = "minutes", optional = true }
+# Everything is sold at the first trade from this minute on; read by simulation/rules.py.
+flat_time = { low = "10:00", high = "19:55", step = 5, start = "15:55", unit = "time" }
+
+[limits.money]
+# Money at the start of each day; read by simulation/rules.py.
+cash_usd = { low = 1000, high = 1000000, step = 1000, start = 20000, unit = "usd" }
+# Money for one position, at most; read by simulation/rules.py.
+position_usd = { low = 50, high = 100000, step = 50, start = 1000, unit = "usd" }
+# Positions held at once, at most; read by simulation/rules.py.
+positions = { low = 1, high = 100, step = 1, start = 20, unit = "count" }
+# No more buys once the day has lost this much, losses of open positions included; read by simulation/rules.py.
+day_loss_usd = { low = 50, high = 100000, step = 50, start = 5000, unit = "usd", optional = true }
+# Every buy is this much dearer and every sale this much cheaper than the price of the bar; a sale at the profit target is a limit order and is not; read by simulation/rules.py.
+slippage_percent = { low = 0, high = 3, step = 0.05, start = 0.1, unit = "percent" }
+# Shares of one buy, at most this share of [lines] volume_minutes usual minutes; read by simulation/rules.py.
+volume_share_percent = { low = 1, high = 100, step = 1, start = 10, unit = "percent" }
+
+[lines]
+# Length of the fast average of closes; traded minutes; read by simulation/lines.py.
+fast_minutes = 9
+# Length of the slow average of closes; traded minutes; read by simulation/lines.py.
+slow_minutes = 20
+# Length of the RSI; traded minutes; read by simulation/lines.py.
+rsi_minutes = 14
+# Length of the fast average of the MACD; traded minutes; read by simulation/lines.py.
+macd_fast_minutes = 12
+# Length of the slow average of the MACD; traded minutes; read by simulation/lines.py.
+macd_slow_minutes = 26
+# Length of the signal line, the average of the MACD; traded minutes; read by simulation/lines.py.
+macd_signal_minutes = 9
+# Length of the ADX; traded minutes; read by simulation/lines.py.
+adx_minutes = 14
+# Length of the average in the middle of the Bollinger band; traded minutes; read by simulation/lines.py.
+band_minutes = 20
+# Distance of the upper Bollinger band from its middle; standard deviations; read by simulation/lines.py.
+band_deviations = 2
+# A usual minute is the average volume of this many traded minutes before it; read by simulation/lines.py.
+usual_minutes = 20
+# Length of the opening range from the regular open; clock minutes; read by simulation/lines.py.
+opening_minutes = 15
+# Usual minutes of volume that volume_share_percent is a share of; count; read by simulation/engine.py.
+volume_minutes = 5
+# A signal is dropped when the stock's next trade comes more than this many minutes after it; clock minutes; read by simulation/engine.py.
+late_minutes = 3
+
+[sets.bot]
+# Title in the apps; English; read by simulation/rules.py.
+title = "Bot now"
+# One line under the title; English; read by simulation/rules.py.
+about = "Close to price-action-v3, simplified"
+# Entry rules; units in [limits.entry]; read by simulation/rules.py.
+entry = { rise_percent = 10, price_usd = 1, traded_usd = 5000000, new_high_minutes = 5, volume_times = 2, from_time = "04:00", to_time = "19:43", buys_per_stock = 3 }
+# Exit rules; units in [limits.exit]; read by simulation/rules.py.
+exit = { stop_percent = 5, trail_percent = 5, flat_time = "19:49" }
+
+[sets.opening_range]
+# Title in the apps; English; read by simulation/rules.py.
+title = "Opening range"
+# One line under the title; English; read by simulation/rules.py.
+about = "Buys above the high of the first 15 minutes"
+# Entry rules; units in [limits.entry]; read by simulation/rules.py.
+entry = { rise_percent = 10, price_usd = 1, traded_usd = 1000000, above_opening_range = true, above_vwap = true, from_time = "09:46", to_time = "12:00", buys_per_stock = 1 }
+# Exit rules; units in [limits.exit]; read by simulation/rules.py.
+exit = { stop_percent = 5, trail_percent = 8, below_vwap_minutes = 2, flat_time = "15:55" }
+
+[sets.calm_trend]
+# Title in the apps; English; read by simulation/rules.py.
+title = "Calm trend"
+# One line under the title; English; read by simulation/rules.py.
+about = "Buys a steady rise, close to VWAP"
+# Entry rules; units in [limits.entry]; read by simulation/rules.py.
+entry = { rise_percent = 10, price_usd = 1, traded_usd = 2000000, new_high_minutes = 10, above_vwap = true, trend_up = true, max_above_vwap_percent = 3, from_time = "10:00", to_time = "15:00", buys_per_stock = 1 }
+# Exit rules; units in [limits.exit]; read by simulation/rules.py.
+exit = { stop_percent = 4, target_percent = 10, flat_time = "15:55" }
+
+[sets.volume_burst]
+# Title in the apps; English; read by simulation/rules.py.
+title = "Volume burst"
+# One line under the title; English; read by simulation/rules.py.
+about = "Buys a new high on triple volume"
+# Entry rules; units in [limits.entry]; read by simulation/rules.py.
+entry = { rise_percent = 10, price_usd = 1, traded_usd = 1000000, new_high_minutes = 20, above_vwap = true, volume_times = 3, from_time = "09:35", to_time = "15:30", buys_per_stock = 2 }
+# Exit rules; units in [limits.exit]; read by simulation/rules.py.
+exit = { stop_percent = 4, trail_percent = 6, after_minutes = 60, flat_time = "15:55" }
