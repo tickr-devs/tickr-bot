@@ -16,6 +16,11 @@ A session whose file, or whose previous session's file, is missing stops the imp
 built on the close of an older day. Days that already have a file are skipped, so a stopped
 import goes on where it ended.
 
+Beside each day goes the file of the sessions before it (`days`), which a strategy's replay needs,
+when every one of them can be read: a day near the start of the minute files or after a sealed range
+gets none, and the import says so. A session before a stock's split is left out of that stock's
+history, because its prices are on another scale.
+
     python -m tickr.backtest rules-import --bars DIR --splits FILE --types FILE \\
         --from 2024-01-03 --to 2024-12-31 --out DIR
 """
@@ -37,14 +42,18 @@ from tickr.backtest.days import (
     SUFFIX,
     Bar,
     DayHeader,
+    Sessions,
     Stock,
     on_grid,
+    pack,
+    unpack,
+    write_before,
     write_day,
 )
 from tickr.backtest.errors import BacktestRefused
 from tickr.backtest.rules.settings import DaySettings
 from tickr.calendar import NEW_YORK
-from tickr.research.sealed import refuse_sealed
+from tickr.research.sealed import load, refuse_sealed
 
 COLUMNS = frozenset({"ticker", "volume", "open", "close", "high", "low", "window_start"})
 NS_PER_MINUTE = 60 * 10**9
@@ -80,12 +89,16 @@ def plan(settings: DaySettings, first: date, last: date) -> list[tuple[date, dat
     return pairs
 
 
-def _bars_file(folder: Path, day: date) -> Path:
+def _find(folder: Path, day: date) -> Path | None:
     name = f"{day.isoformat()}.csv.gz"
-    for path in (folder / name, folder / f"{day:%Y}" / f"{day:%m}" / name):
-        if path.is_file():
-            return path
-    raise BacktestRefused("bars_missing", day.isoformat())
+    paths = (folder / name, folder / f"{day:%Y}" / f"{day:%m}" / name)
+    return next((p for p in paths if p.is_file()), None)
+
+
+def _bars_file(folder: Path, day: date) -> Path:
+    if (path := _find(folder, day)) is None:
+        raise BacktestRefused("bars_missing", day.isoformat())
+    return path
 
 
 def bar_of(minute: int, prices: list[float], volume: float) -> Bar:
@@ -156,12 +169,55 @@ def read_splits(path: Path) -> frozenset[tuple[str, date]]:
     return frozenset(found)
 
 
+def regular_bars(settings: DaySettings, day: date,
+                 bars: dict[str, list[Bar]]) -> dict[str, list[Bar]]:
+    """The bars of regular hours, for the stocks that traded in them."""
+    end = settings.early_close if day in settings.early_closes else settings.regular_close
+    found = {s: [b for b in rows if settings.regular_open <= b.minute < end]
+             for s, rows in bars.items()}
+    return {s: rows for s, rows in found.items() if rows}
+
+
 def closes(settings: DaySettings, day: date, bars: dict[str, list[Bar]]) -> dict[str, float]:
     """Close of the last regular minute traded, for the stocks that traded in regular hours."""
-    end = settings.early_close if day in settings.early_closes else settings.regular_close
-    last = {s: [b.close for b in rows if settings.regular_open <= b.minute < end]
-            for s, rows in bars.items()}
-    return {s: rows[-1] for s, rows in last.items() if rows}
+    return {s: rows[-1].close for s, rows in regular_bars(settings, day, bars).items()}
+
+
+@dataclass(frozen=True)
+class _Session:
+    closes: dict[str, float]
+    packed: dict[str, str]
+    """Each stock's regular bars as JSON text: several sessions of the whole market are held at
+    once, and as `Bar`s they would take many times the memory."""
+
+
+def _session(settings: DaySettings, day: date, bars: dict[str, list[Bar]]) -> _Session:
+    regular = regular_bars(settings, day, bars)
+    return _Session({s: rows[-1].close for s, rows in regular.items()},
+                    {s: json.dumps(pack(rows), separators=(",", ":"))
+                     for s, rows in regular.items()})
+
+
+def _history_days(settings: DaySettings, folder: Path, known: list[date], day: date,
+                  count: int) -> list[date]:
+    """The `count` sessions before the day, oldest first; none at all when one cannot be read: it
+    is sealed, has no file, or is older than the list of early closes."""
+    at = known.index(day)
+    found = known[max(at - count, 0):at]
+    window, _ = load()
+    readable = len(found) == count and found[0] >= settings.first_day and all(
+        window.first_sealed(d, d) is None and _find(folder, d) is not None for d in found)
+    return found if readable else []
+
+
+def _histories(held: dict[date, _Session], wanted: list[date], day: date, stocks: list[Stock],
+               splits: frozenset[tuple[str, date]]) -> list[tuple[str, Sessions]]:
+    split = {s: at for s, at in sorted(splits) if wanted[0] < at <= day}  # the latest of each
+
+    def of(symbol: str) -> Sessions:
+        return {d: unpack(json.loads(held[d].packed[symbol])) for d in wanted
+                if symbol in held[d].packed and d >= split.get(symbol, d)}
+    return [(s.symbol, of(s.symbol)) for s in stocks]
 
 
 def kept_stocks(settings: DaySettings, stocks: Iterable[Stock]) -> list[Stock]:
@@ -202,22 +258,31 @@ def build_day(settings: DaySettings, before: date, day: date, previous: dict[str
 
 
 def import_days(settings: DaySettings, inputs: Inputs, first: date, last: date, out: Path,
-                say: Callable[[str], None]) -> int:
+                history_sessions: int, say: Callable[[str], None]) -> int:
     """Writes the missing day files of first..last; returns how many it wrote."""
     wanted = [(b, d) for b, d in plan(settings, first, last)
               if not (out / f"{d.isoformat()}{SUFFIX}").exists()]
-    keep, splits = read_types(inputs.types), read_splits(inputs.splits)
-    held: tuple[date, dict[str, float]] | None = None
+    keep, splits, known = read_types(inputs.types), read_splits(inputs.splits), sessions()
+
+    def read(day: date) -> dict[str, list[Bar]]:
+        return read_bars(inputs.bars, day, keep, settings.first_minute, settings.end_minute)
+
+    held: dict[date, _Session] = {}
     for before, day in wanted:
-        if held is None or held[0] != before:
-            held = before, closes(settings, before, read_bars(
-                inputs.bars, before, keep, settings.first_minute, settings.end_minute))
-        bars = read_bars(inputs.bars, day, keep, settings.first_minute, settings.end_minute)
-        header, stocks = build_day(settings, before, day, held[1], bars,
+        history = _history_days(settings, inputs.bars, known, day, history_sessions)
+        needed = {before, *history}
+        held = {d: s for d, s in held.items() if d in needed}
+        for d in sorted(needed - held.keys()):
+            held[d] = _session(settings, d, read(d))
+        bars = read(day)
+        header, stocks = build_day(settings, before, day, held[before].closes, bars,
                                    (s for s, d in splits if d == day))
         if not stocks:
             raise BacktestRefused("bars_unreadable", f"{day}: no stock to keep")
+        if history:  # before the day's own file, which marks the day as done
+            write_before(out, day, _histories(held, history, day, stocks, splits))
         write_day(out, header, stocks)
-        say(f"{day}: {header.stocks} stocks, {header.rose} rose, {header.fell} fell")
-        held = day, closes(settings, day, bars)
+        say(f"{day}: {header.stocks} stocks, {header.rose} rose, {header.fell} fell"
+            + ("" if history else ", no sessions before it: for rules only"))
+        held[day] = _session(settings, day, bars)
     return len(wanted)

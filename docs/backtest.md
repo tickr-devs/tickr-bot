@@ -44,8 +44,8 @@ says so.
   only a day with both files can be replayed with one.
 
 Two commands write them: `nightly` adds the newest sessions (below), and `rules-import` builds older
-ones from whole-market minute files (`docs/backtest-rules.md`), today without the second file. The
-header's `whole_day` tells them apart: an imported day is chosen from every minute of the day,
+ones from whole-market minute files (`docs/backtest-rules.md`), without the second file where a
+session before the day cannot be read. The header's `whole_day` tells them apart: an imported day is chosen from every minute of the day,
 a nightly one by the daily bar, whose high knows the regular session only, so a stock that rose only
 before or after it is missing.
 
