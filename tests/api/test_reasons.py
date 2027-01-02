@@ -383,7 +383,7 @@ REFUSAL_SAMPLES = (
     "sets_unreadable: format",
     "a replay is already running",
     "the API was started without its config file path",
-    "no fetched backtest data: pool.csv is missing in [api] lab_replay_data_dir",
+    "no fetched backtest data: no day in [api] backtest_dir",
     "2026-11-13 is not a day of the fetched data",
     "compare names the same version twice",
     "[observers] strategy_modules entry is not name=module: 'x'",
@@ -513,15 +513,11 @@ FIELD_SAMPLES = {
         "nightly.json unreadable (JSONDecodeError)",
         "refused during the bot's trading day",
         "1200 MB free, below [backtest] nightly_min_free_disk_mb 5000",
-        "[backtest] nightly_start_sessions 10 does not fit lab_replay_sessions 20 of bot.toml",
+        "[backtest] nightly_sessions 10 does not fit lab_replay_sessions 20 of bot.toml",
         "[backtest] nightly_min_free_disk_mb 2048 does not fit min_free_disk_mb 2048 of bot.toml",
-        "no current/pool.csv yet: pass --seed with a folder made by fetch-all",
-        "/data/backtest/current/pool.csv is empty",
-        "12 sessions missing after 2026-10-30, more than [backtest] nightly_max_new_sessions 5: "
-        "run fetch-all instead",
         "no session within 10 days after 2026-12-24",
         "stopped at 2026-11-17T09:00:00-05:00, before the next session ([backtest] "
-        "nightly_stop_minutes_before_open); current is unchanged",
+        "nightly_stop_minutes_before_open)",
     ),
     "risk unavailable_cause": (
         "the bot has not written a status file",

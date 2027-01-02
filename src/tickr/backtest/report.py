@@ -1,12 +1,12 @@
 """Backtest report: does the strategy show an edge, and how would the bot's limits have played?
 
 Two views of the same simulated trades (all `simulated`):
-1. Every signal: each pool symbol replayed on its own (the replay engine's view). Mean R per
+1. Every signal: each stock-day replayed on its own (the replay engine's view). Mean R per
    trade with a bootstrap confidence interval that resamples whole days (trades of one day are
    correlated): an interval above 0 is evidence of an edge under these fill assumptions, one
    that contains 0 is not. The same for the window before the hold-out (the last
    `holdout_percent` of the data's calendar sessions, counted with the sessions that had no
-   candidate, so every setting compared on the same data splits on the same date) and for the
+   file, so every setting compared on the same data splits on the same date) and for the
    hold-out alone.
 2. The bot: trades taken in entry order through the live money checks (`risk.sizing.check_size`,
    `risk.daily.check_daily` with the day's net realized loss, decisions 2026-11-14) and
@@ -33,7 +33,6 @@ from tickr.backtest.replay.engine import LABEL, ReplayResult, SimulatedTrade
 from tickr.backtest.replay.report import summarize
 from tickr.backtest.replay.settings import ReplaySettings
 from tickr.backtest.settings import BacktestSettings
-from tickr.backtest.universe import CapRecord, PoolEntry
 from tickr.calendar import NEW_YORK
 from tickr.config import Config
 from tickr.risk.causes import AdmissionCause
@@ -223,29 +222,26 @@ def _plain(value: Any, places: int) -> Any:
     return value
 
 
-def build(result: ReplayResult, pool: Sequence[PoolEntry], caps: Sequence[CapRecord],
-          traded_days: int, skipped: Sequence[dict[str, str]], cfg: Config,
+def build(result: ReplayResult, stock_days: Sequence[tuple[date, str]],
+          replayed: int, skipped: Sequence[dict[str, str]], cfg: Config,
           settings: BacktestSettings, calendar_sessions: Sequence[date]) -> dict[str, Any]:
     """`calendar_sessions`: every completed session of the data window, oldest first, with or
-    without candidates; the hold-out splits on them, never on the pool's days."""
+    without a file; the hold-out splits on them, never on the days that had gainers."""
     trades = result.trades
     summary = summarize(result)
     causes: dict[str, int] = defaultdict(int)
     for item in skipped:
         causes[item["cause"].split(":")[0]] += 1
-    sessions = sorted({e.session_date for e in pool})
+    sessions = sorted({day for day, _ in stock_days})
     return {
         "label": LABEL,
         "strategy": result.strategy,
         "version": result.version,
         "window": [sessions[0].isoformat(), sessions[-1].isoformat()] if sessions else None,
-        "pool": {"symbol_days": len(pool), "sessions": len(sessions),
-                 "symbols": len({e.symbol for e in pool}), "replayed_symbol_days": traded_days,
-                 "skipped": dict(sorted(causes.items())),
-                 "cap": settings.max_pool_per_day,
-                 "cap_bound_sessions": sum(1 for c in caps if c.dropped),
-                 "cap_dropped_symbol_days": sum(c.dropped for c in caps),
-                 "most_candidates_in_a_session": max((c.candidates for c in caps), default=0)},
+        "pool": {"symbol_days": len(stock_days), "sessions": len(sessions),
+                 "symbols": len({symbol for _, symbol in stock_days}),
+                 "replayed_symbol_days": replayed,
+                 "skipped": dict(sorted(causes.items()))},
         "signals_by_outcome": summary.signals_by_outcome,
         "all_signals": {
             **period(trades, settings),
@@ -302,10 +298,6 @@ def markdown(data: dict[str, Any]) -> str:
         f"symbol-days ({data['pool']['symbols']} symbols), replayed "
         f"{data['pool']['replayed_symbol_days']}, skipped {data['pool']['skipped']}.",
         f"Signals: {data['signals_by_outcome']}.",
-        f"Pool cap {data['pool']['cap']} (ranks by the day's high, look-ahead if it binds): bound "
-        f"on {data['pool']['cap_bound_sessions']} sessions, "
-        f"{data['pool']['cap_dropped_symbol_days']} symbol-days dropped; most candidates in a "
-        f"session {data['pool']['most_candidates_in_a_session']}.",
         "",
         "| view | trades | win rate | mean R | total R | profit factor |",
         "|---|---|---|---|---|---|",
@@ -355,12 +347,12 @@ class LastSessions:
     sessions_without_replayed_days: int
 
 
-def write_report(result: ReplayResult, pool: Sequence[PoolEntry], caps: Sequence[CapRecord],
-                 traded_days: int,
-                 skipped: Sequence[dict[str, str]], cfg: Config, settings: BacktestSettings,
+def write_report(result: ReplayResult, stock_days: Sequence[tuple[date, str]],
+                 replayed: int, skipped: Sequence[dict[str, str]], cfg: Config,
+                 settings: BacktestSettings,
                  replay_settings: ReplaySettings, out: Path, calendar_sessions: Sequence[date],
                  recent: LastSessions | None = None) -> str:
-    data = build(result, pool, caps, traded_days, skipped, cfg, settings, calendar_sessions)
+    data = build(result, stock_days, replayed, skipped, cfg, settings, calendar_sessions)
     if recent is not None:
         data["last_sessions"] = {"requested": recent.requested,
                                  "first": recent.first.isoformat(),

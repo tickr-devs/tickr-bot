@@ -24,11 +24,11 @@ from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
+from tickr.backtest.days import day_path, read_day, refuse_sealed_day
 from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.files import write_whole
 from tickr.backtest.rules.book import RuleBook, Rules, rules_as_mapping
-from tickr.backtest.rules.days import day_path, read_day, refuse_sealed_day
 from tickr.backtest.rules.engine import ENGINE, DayResult, NotBought, Trade, run_day
-from tickr.backtest.rules.files import write_whole
 
 # Only folders named like a key are ever deleted, whatever the folder is set to.
 KEY = re.compile(r"[0-9a-f]{32}")

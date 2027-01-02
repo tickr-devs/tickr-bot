@@ -25,9 +25,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from math import inf
 
+from tickr.backtest.days import DayHeader, Stock
 from tickr.backtest.errors import BacktestRefused
 from tickr.backtest.rules.book import LineSettings, Rules
-from tickr.backtest.rules.days import DayHeader, Stock
 from tickr.backtest.rules.lines import Condition, Lines, conditions
 
 # Part of the key of every kept result (store.py).

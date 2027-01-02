@@ -512,13 +512,13 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         raise ConfigError("[api] settled_memory_days and settled_disk_days must be at least 1")
     if api.past_day_build_timeout_seconds <= 0:
         raise ConfigError("[api] past_day_build_timeout_seconds must be positive")
-    for key in ("lab_replay_data_dir", "lab_replay_results_dir", "settled_cache_dir"):
+    for key in ("backtest_dir", "lab_replay_results_dir", "settled_cache_dir"):
         parts = PurePosixPath(getattr(api, key)).parts
         if not parts or parts[0] == "/" or any(p in (".", "..") for p in parts) \
                 or "\\" in getattr(api, key):
             raise ConfigError(f"[api] {key} must be a plain subfolder of data_dir")
-    if PurePosixPath(api.lab_replay_data_dir) == PurePosixPath(api.lab_replay_results_dir):
-        raise ConfigError("[api] lab_replay_data_dir and lab_replay_results_dir must be "
+    if PurePosixPath(api.backtest_dir) == PurePosixPath(api.lab_replay_results_dir):
+        raise ConfigError("[api] backtest_dir and lab_replay_results_dir must be "
                           "two different folders")
     if api.revoke_port and api.revoke_port in (api.port, api.remote_port, api.demo_port):
         raise ConfigError("[api] revoke_port must be 0 or a port of its own")

@@ -21,8 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.files import write_whole
 from tickr.backtest.rules.book import RuleBook, Rules, parse_rules, rules_as_mapping
-from tickr.backtest.rules.files import write_whole
 from tickr.backtest.rules.settings import RunSettings
 
 FORMAT = "tickr-backtest-sets-v1"

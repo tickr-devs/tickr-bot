@@ -1,10 +1,8 @@
-"""History fetch over a scripted source: universe filter, daily labels, minute paging."""
+"""What the nightly fetch reads: the list of stocks, and reads repeated after a failure."""
 
 from __future__ import annotations
 
-import json
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import datetime
 
 import pytest
 
@@ -12,84 +10,53 @@ from tickr.backtest import fetch
 from tickr.backtest.errors import BacktestError
 from tickr.backtest.massive import HistoryReadFailed, InstrumentPage
 from tickr.backtest.settings import load_settings
-from tickr.backtest.universe import (
-    active_screen,
-    read_pool,
-    select_pool,
-    write_pool,
-)
-from tickr.strategy.price_action_v1 import dollar_volume_check
 
-from .helpers import ROOT, UTC, FakeHistory, calendar, cfg, daily_bar, flat_bars, row
+from .helpers import ROOT, UTC, FakeHistory, cfg, row
 
 SETTINGS = load_settings(ROOT / "config" / "backtest.toml")
-
-
-class Floor:
-    """Session liquidity rules with only a dollar-volume floor, USD."""
-
-    def __init__(self, floor: int) -> None:
-        self.floor = Decimal(floor)
-
-    def session_liquidity(self, session_bars):
-        return (dollar_volume_check(session_bars, self.floor),)
-
-
-SHIPPED = active_screen(cfg())  # the active strategy's own [liquidity] floor
 
 
 def quiet(_text: str) -> None:
     return None
 
 
-def test_universe_keeps_the_models_types_and_refuses_duplicates(tmp_path):
+def test_the_list_keeps_the_models_types_and_leaves_out_duplicates():
     pages = {
         None: InstrumentPage((row("AAA"), row("ETF1", sub="ETF"), row("OTC1", exchange="OTC"),
                               row("EUR1", currency="EUR")), "k2"),
         "k2": InstrumentPage((row("DUP", iid="1"), row("DUP", iid="2"), row("BBB"),
                               row("GONE", status=None)), None),
     }
-    source = FakeHistory(pages, {}, {})
-    kept = fetch.fetch_universe(source, cfg(), SETTINGS, tmp_path, quiet)
-    assert kept == ["AAA", "BBB"]
-    causes = {(r["symbol"], r["cause"])
-              for r in fetch.read_lines(tmp_path / fetch.UNIVERSE_REFUSED_FILE)}
-    assert causes == {("ETF1", "SECURITY_TYPE_NOT_ALLOWED"), ("OTC1", "EXCHANGE_NOT_ALLOWED"),
-                      ("EUR1", "CURRENCY_NOT_ALLOWED"), ("DUP", "DUPLICATE_SYMBOL"),
-                      ("GONE", "STATUS_NOT_ALLOWED")}
-    # A rerun reads the file and sends nothing.
-    again = FakeHistory({}, {}, {})
-    assert fetch.fetch_universe(again, cfg(), SETTINGS, tmp_path, quiet) == kept
-    assert again.requests == 0
+    assert fetch.stocks(FakeHistory(pages, {}, {}), cfg(), SETTINGS, quiet) == {"AAA", "BBB"}
+    causes = {r.symbol: fetch.universe_cause(r, cfg(), SETTINGS)
+              for page in pages.values() for r in page.rows}
+    assert causes == {"AAA": None, "BBB": None, "DUP": None, "ETF1": "SECURITY_TYPE_NOT_ALLOWED",
+                      "OTC1": "EXCHANGE_NOT_ALLOWED", "EUR1": "CURRENCY_NOT_ALLOWED",
+                      "GONE": "STATUS_NOT_ALLOWED"}
 
 
-def test_universe_refuses_a_repeated_pagination_key(tmp_path):
+def test_a_repeated_pagination_key_is_refused():
     pages = {None: InstrumentPage((row("AAA"),), "k"), "k": InstrumentPage((), "k")}
     with pytest.raises(BacktestError, match="repeated"):
-        fetch.fetch_universe(FakeHistory(pages, {}, {}), cfg(), SETTINGS, tmp_path,
-                             quiet)
+        fetch.stocks(FakeHistory(pages, {}, {}), cfg(), SETTINGS, quiet)
 
 
-def test_universe_pages_to_the_end_of_a_long_list(tmp_path):
+def test_the_list_is_paged_to_its_end_however_long():
     count = 150
     pages = {None if i == 0 else f"k{i}": InstrumentPage(
         (row(f"S{i:03d}"),), f"k{i + 1}" if i + 1 < count else None) for i in range(count)}
     source = FakeHistory(pages, {}, {})
-    kept = fetch.fetch_universe(source, cfg(), SETTINGS, tmp_path, quiet)
+    assert len(fetch.stocks(source, cfg(), SETTINGS, quiet)) == count
     assert source.requests == count * len(cfg().massive.stock_types)  # each type is listed
-    assert len(kept) == count
 
 
-def test_universe_refuses_a_list_that_brings_nothing_new(tmp_path):
+def test_a_list_that_brings_nothing_new_is_refused():
     pages = {None: InstrumentPage((row("AAA"),), "k1"), "k1": InstrumentPage((row("AAA"),), "k2"),
              "k2": InstrumentPage((row("BBB"),), None)}
-    with pytest.raises(BacktestError, match="not advancing"):
-        fetch.fetch_universe(FakeHistory(pages, {}, {}), cfg(), SETTINGS, tmp_path,
-                             quiet)
     empty = {None: InstrumentPage((), "k1"), "k1": InstrumentPage((row("AAA"),), None)}
-    with pytest.raises(BacktestError, match="not advancing"):
-        fetch.fetch_universe(FakeHistory(empty, {}, {}), cfg(), SETTINGS, tmp_path,
-                             quiet)
+    for stuck in (pages, empty):
+        with pytest.raises(BacktestError, match="not advancing"):
+            fetch.stocks(FakeHistory(stuck, {}, {}), cfg(), SETTINGS, quiet)
 
 
 class _Failing(FakeHistory):
@@ -99,7 +66,7 @@ class _Failing(FakeHistory):
         super().__init__({}, {}, {})
         self.failures = list(failures)
 
-    def minute_bars(self, symbols, end, count):
+    def minute_bars(self, symbol, start, end):
         if self.failures:
             failure = self.failures.pop(0)
             self.requests += 1
@@ -108,6 +75,7 @@ class _Failing(FakeHistory):
         return []
 
 
+START = datetime(2026, 11, 13, 14, 30, tzinfo=UTC)
 END = datetime(2026, 11, 13, 21, 0, tzinfo=UTC)
 
 
@@ -115,7 +83,7 @@ def test_steady_reads_again_after_no_answer_a_429_or_a_server_error():
     source = _Failing([HistoryReadFailed("minutes", "no answer", True),
                        HistoryReadFailed("minutes", "HTTP 503", True)])
     waits: list[float] = []
-    assert fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1) == []
+    assert fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars("AAA", START, END) == []
     assert source.requests == 3
     assert waits == [SETTINGS.read_failure_wait_seconds] * 2
 
@@ -129,44 +97,21 @@ def test_steady_paces_every_read_after_the_first_429():
     waits: list[float] = []
     steady = fetch.Steady(source, SETTINGS, waits.append, quiet)
     for _ in range(3):
-        steady.minute_bars(["AAA"], END, 1)
+        steady.minute_bars("AAA", START, END)
     assert waits == []  # full speed while nothing is refused
     source.failures = [_limited()]
     for _ in range(3):
-        steady.minute_bars(["AAA"], END, 1)
+        steady.minute_bars("AAA", START, END)
     pace = 60 / SETTINGS.limited_reads_per_minute
     assert waits == [60, pace, pace]
 
 
-def test_a_read_of_many_requests_finishes_under_the_limit():
-    """A read of daily requests, two answered before each 429, with more tries than the limit of
-    failures in a row: every try gets further, so the count starts over."""
-    tries = SETTINGS.read_failures_in_a_row + 2
-
-    class Days(FakeHistory):
-        left = 2 * tries
-
-        def daily_bars(self, symbols, end, count):
-            for _ in range(2):
-                self.requests += 1
-                self.left -= 1
-                if not self.left:
-                    return []
-            self.requests += 1
-            raise _limited()
-
-    source = Days({}, {}, {})
-    waits: list[float] = []
-    assert fetch.Steady(source, SETTINGS, waits.append, quiet).daily_bars(["AAA"], END, 10) == []
-    assert waits == [60] * (tries - 1)
-
-
-def test_429s_that_get_no_further_are_failures_in_a_row():
+def test_429s_are_failures_in_a_row():
     limit = SETTINGS.read_failures_in_a_row
     waits: list[float] = []
     with pytest.raises(HistoryReadFailed, match="429"):
         fetch.Steady(_Failing([_limited()] * limit), SETTINGS, waits.append,
-                     quiet).minute_bars(["AAA"], END, 1)
+                     quiet).minute_bars("AAA", START, END)
     assert waits == [60] * (limit - 1)
 
 
@@ -175,7 +120,7 @@ def test_steady_refuses_after_failures_in_a_row():
     source = _Failing([HistoryReadFailed("minutes", "no answer", True)] * limit)
     waits: list[float] = []
     with pytest.raises(HistoryReadFailed):
-        fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1)
+        fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars("AAA", START, END)
     assert source.requests == limit
     assert len(waits) == limit - 1
 
@@ -184,145 +129,6 @@ def test_steady_passes_a_request_error_through_at_once():
     source = _Failing([HistoryReadFailed("minutes", "HTTP 400", False)])
     waits: list[float] = []
     with pytest.raises(HistoryReadFailed):
-        fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1)
+        fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars("AAA", START, END)
     assert source.requests == 1 and waits == []
 
-
-DAYS = [date(2026, 11, d) for d in (9, 10, 11, 12, 13)]
-
-
-def test_daily_maps_labels_to_sessions_and_pool_selects_gainers(tmp_path):
-    daily = {
-        # +12% high on the 13th, plenty of dollar volume.
-        "UP": [daily_bar("UP", d, "10", "10", "10", "10", "1000000") for d in DAYS[:-1]]
-        + [daily_bar("UP", DAYS[-1], "10", "11.2", "10", "11", "1000000")],
-        # +12% but thin: below the bot.toml dollar-volume floor.
-        "THIN": [daily_bar("THIN", d, "10", "10", "10", "10", "100") for d in DAYS[:-1]]
-        + [daily_bar("THIN", DAYS[-1], "10", "11.2", "10", "11", "100")],
-        "FLAT": [daily_bar("FLAT", d, "10", "10.1", "10", "10", "1000000") for d in DAYS],
-    }
-    source = FakeHistory({}, daily, {})
-    directory = fetch.fetch_daily(source, calendar(), cfg(), SETTINGS, ["UP", "THIN", "FLAT"],
-                                  DAYS[1], DAYS[-1], tmp_path, quiet)
-    rows = fetch.load_daily(directory)
-    assert {(r["symbol"], r["date"]) for r in rows} >= {("UP", "2026-11-09")}
-    window = [d.ny_date for d in fetch.daily_window(calendar(), DAYS[1], DAYS[-1], 14)]
-    pool, caps = select_pool(rows, window, Decimal(5), SHIPPED, 200)
-    assert [(c.candidates, c.dropped) for c in caps][-1] == (1, 0)
-    assert [(e.symbol, e.session_date) for e in pool] == [("UP", DAYS[-1])]
-    assert pool[0].day_high_change_percent == Decimal("12.0")
-    write_pool(pool, tmp_path / "pool.csv")
-    assert read_pool(tmp_path / "pool.csv") == pool
-
-
-def test_daily_refuses_a_label_outside_the_sessions():
-    sessions = fetch.daily_window(calendar(), DAYS[1], DAYS[-1], 14)
-    saturday = datetime(2026, 11, 14, 12, tzinfo=UTC)
-    bad = daily_bar("X", DAYS[0], "1", "1", "1", "1", "1")
-    bad = type(bad)(**{**bad.__dict__, "time": saturday})
-    with pytest.raises(BacktestError, match="not a session"):
-        fetch.daily_records([bad], sessions)
-
-
-def test_minutes_page_back_in_batches_and_record_status(tmp_path):
-    window = fetch.sessions_between(calendar(), date(2026, 11, 9), date(2026, 11, 13))
-    history = {s: [b for d in DAYS for b in flat_bars(s, d)] for s in ("AAA", "BBB")}
-    history["NEW"] = flat_bars("NEW", DAYS[-1])  # listed on the last day only
-    source = FakeHistory({}, {}, history)
-    runs = {s: [tuple(window[-5:])] for s in history}
-    fetch.fetch_minutes(source, cfg(), SETTINGS, runs, tmp_path, quiet)
-    statuses = {s["symbol"]: s for s in fetch.load_statuses(tmp_path)}
-    assert statuses["AAA"]["complete"] and statuses["AAA"]["bars"] == 5 * 390
-    assert not statuses["NEW"]["complete"]
-    assert statuses["NEW"]["cause"].startswith("INCOMPLETE")
-    assert statuses["NEW"]["empty_sessions"] == [d.isoformat() for d in DAYS[:-1]]
-    # One symbol per read, so a read sent again repeats one request.
-    assert {c[1] for c in source.calls} == {("AAA",), ("BBB",), ("NEW",)}
-    lines = (tmp_path / "minutes" / "AAA.jsonl").read_text().splitlines()
-    assert len(lines) == 5 * 390 and json.loads(lines[0])["symbol"] == "AAA"
-    # A rerun sends nothing.
-    again = FakeHistory({}, {}, history)
-    fetch.fetch_minutes(again, cfg(), SETTINGS, runs, tmp_path, quiet)
-    assert again.requests == 0
-    # A symbol whose runs changed is read again, and keeps one status per run.
-    runs["AAA"] = [tuple(window[-2:])]
-    fetch.fetch_minutes(again, cfg(), SETTINGS, runs, tmp_path, quiet)
-    assert {c[1] for c in again.calls} == {("AAA",)}
-    assert sorted(s["symbol"] for s in fetch.load_statuses(tmp_path)) == ["AAA", "BBB", "NEW"]
-
-
-def test_a_run_killed_before_the_bar_files_reads_the_changed_symbol_again(tmp_path, monkeypatch):
-    window = fetch.sessions_between(calendar(), date(2026, 11, 9), date(2026, 11, 13))
-    history = {"AAA": [b for d in DAYS for b in flat_bars("AAA", d)]}
-    fetch.fetch_minutes(FakeHistory({}, {}, history), cfg(), SETTINGS,
-                        {"AAA": [tuple(window[-2:])]}, tmp_path, quiet)
-    changed = {"AAA": [tuple(window[-5:])]}
-    write = fetch._write_lines
-
-    def killed(path, records):
-        if path.name == "AAA.jsonl":
-            raise KeyboardInterrupt
-        write(path, records)
-
-    monkeypatch.setattr(fetch, "_write_lines", killed)
-    with pytest.raises(KeyboardInterrupt):
-        fetch.fetch_minutes(FakeHistory({}, {}, history), cfg(), SETTINGS, changed, tmp_path,
-                            quiet)
-    monkeypatch.setattr(fetch, "_write_lines", write)
-    again = FakeHistory({}, {}, history)
-    fetch.fetch_minutes(again, cfg(), SETTINGS, changed, tmp_path, quiet)
-    assert again.requests > 0
-    assert len(fetch.read_lines(tmp_path / "minutes" / "AAA.jsonl")) == 5 * 390
-
-
-def test_minutes_ignore_bars_outside_the_run(tmp_path):
-    window = fetch.sessions_between(calendar(), date(2026, 11, 9), date(2026, 11, 13))
-    bars = [b for d in DAYS for b in flat_bars("AAA", d)]
-    source = FakeHistory({}, {}, {"AAA": bars})
-    runs = {"AAA": [tuple(window[1:3])]}  # 10th and 11th only
-    fetch.fetch_minutes(source, cfg(), SETTINGS, runs, tmp_path, quiet)
-    lines = (tmp_path / "minutes" / "AAA.jsonl").read_text().splitlines()
-    starts = {json.loads(x)["start"][:10] for x in lines}
-    assert starts == {"2026-11-10", "2026-11-11"} and len(lines) == 2 * 390
-
-
-def test_pool_cap_records_dropped_candidates():
-    rows = []
-    for name, high in (("A", "12"), ("B", "11"), ("C", "10.6")):
-        rows.append({"symbol": name, "date": "2026-11-12", "open": "10", "high": "10",
-                     "low": "10", "close": "10", "volume": "1000000"})
-        rows.append({"symbol": name, "date": "2026-11-13", "open": "10", "high": high,
-                     "low": "10", "close": "10", "volume": "1000000"})
-    pool, caps = select_pool(rows, [date(2026, 11, 12), date(2026, 11, 13)], Decimal(5),
-                             Floor(1), 2)
-    assert [e.symbol for e in pool] == ["A", "B"]
-    assert (caps[0].candidates, caps[0].kept, caps[0].dropped) == (3, 2, 1)
-
-
-def test_previous_close_on_minute_scale_undoes_split_and_dividend_adjustment():
-    from tickr.backtest.universe import PoolEntry
-    day = date(2026, 8, 17)
-    # 2:1 split overnight: adjusted daily previous close 80 (raw 160), day close 82 adjusted = raw
-    split = PoolEntry(day, 1, "APH", Decimal(80), Decimal(82), Decimal(3), Decimal(10**8))
-    assert split.previous_close_on_minute_scale(Decimal(82)) == Decimal(80)
-    # forward-adjusted series before a later dividend: daily 99.9 / 100.8, raw M1 close 101
-    dividend = PoolEntry(day, 1, "D", Decimal("99.9"), Decimal("100.8"), Decimal(1), Decimal(10**8))
-    scaled = dividend.previous_close_on_minute_scale(Decimal(101))
-    assert abs(scaled / Decimal(101) - Decimal("99.9") / Decimal("100.8")) < Decimal("1e-12")
-    with pytest.raises(BacktestError):
-        dividend.previous_close_on_minute_scale(Decimal(0))
-
-
-def test_pool_uses_the_strategy_floor_on_the_whole_day():
-    """Day dollar volume = typical price x volume; the floor is the strategy's, not a copy."""
-    rows = []
-    for name, volume in (("AT", "500000"), ("UNDER", "499999")):
-        rows.append({"symbol": name, "date": "2026-11-12", "open": "10", "high": "10",
-                     "low": "10", "close": "10", "volume": volume})
-        rows.append({"symbol": name, "date": "2026-11-13", "open": "10", "high": "11",
-                     "low": "9", "close": "10", "volume": volume})
-    days = [date(2026, 11, 12), date(2026, 11, 13)]
-    pool, _ = select_pool(rows, days, Decimal(5), Floor(5_000_000), 10)
-    assert [e.symbol for e in pool] == ["AT"]
-    pool, _ = select_pool(rows, days, Decimal(5), Floor(4_000_000), 10)
-    assert [e.symbol for e in pool] == ["AT", "UNDER"]

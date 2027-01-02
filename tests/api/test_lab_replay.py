@@ -8,7 +8,6 @@ import shutil
 import threading
 from dataclasses import replace
 from datetime import timedelta
-from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -17,7 +16,15 @@ from tickr import config
 from tickr.api import contract, lab_replay
 from tickr.api.lab_replay import LabReplay, LabReplayRefused
 from tickr.api.server import make_remote_server, make_server, settings_from_config
-from tickr.backtest.universe import PoolEntry, write_pool
+from tickr.backtest.days import (
+    BACKTEST_DAYS,
+    FORMAT,
+    Bar,
+    DayHeader,
+    Stock,
+    write_before,
+    write_day,
+)
 from tickr.config import ConfigError
 
 from .samples import T0
@@ -25,7 +32,7 @@ from .schema_check import errors
 from .test_server import Clock, doc, request
 
 ROOT = Path(__file__).resolve().parents[2]
-TODAY = T0.date() - timedelta(days=3)  # the last fetched pool day: Friday 2026-11-13
+TODAY = T0.date() - timedelta(days=3)  # the last past day: Friday 2026-11-13
 SATURDAY = T0 + timedelta(days=5)  # T0 is 10:00 New York on Monday 2026-11-16
 DEAD_PID = 2 ** 22 + 7  # above Linux's and macOS's pid limits: no such process
 
@@ -88,11 +95,14 @@ def _lab(cfg, now, spawn, config_path=ROOT / "config" / "bot.toml"):
     return LabReplay(settings_from_config(cfg, config_path).lab, Clock(now), spawn)
 
 
-def _pool(cfg):
-    lab = settings_from_config(cfg).lab
-    lab.data.mkdir(parents=True)
-    write_pool([PoolEntry(TODAY, 1, "ABCD", Decimal(20), Decimal(29), Decimal(50),
-                          Decimal(10**8))], lab.data / "pool.csv")
+def _past_day(cfg):
+    """One past day a strategy can be replayed on: its own file and the sessions before it."""
+    folder = settings_from_config(cfg).lab.data / BACKTEST_DAYS
+    bars = (Bar(570, 20.0, 29.0, 20.0, 29.0, 100_000),)
+    write_before(folder, TODAY, [("ABCD", {})])
+    write_day(folder, DayHeader(FORMAT, TODAY.isoformat(), (TODAY - timedelta(days=1)).isoformat(),
+                                570, 960, 1, 0, 0, 0, 5.0, 1.0, 1e6, True, 1),
+              [Stock("ABCD", 20.0, 29.0, bars)])
 
 
 def _wait_for_exit(lab):
@@ -126,7 +136,7 @@ def test_idle_get_and_refusals_answer_409_with_one_cause(cfg):
         clock.now = SATURDAY
         assert doc(request(server, "GET", "/lab/replay")[1])["available_at"] is None
         resp, payload = request(server, "POST", "/lab/replay", {})
-        assert resp.status == 409 and "pool.csv is missing" in doc(payload)["cause"]
+        assert resp.status == 409 and "no fetched backtest data" in doc(payload)["cause"]
         assert doc(payload)["cause_codes"] == [{"code": "no_backtest_data", "params": {}}]
         assert request(server, "POST", "/lab/replay", {"sessions": 5})[0].status == 400
         assert request(server, "POST", "/lab/replay")[0].status == 415
@@ -145,7 +155,7 @@ def test_the_replay_child_never_gets_a_credential_variable(cfg, spawner, monkeyp
     for name in names:
         monkeypatch.setenv(name, "dummy-not-a-secret")
     monkeypatch.setenv("TICKR_TEST_PLAIN", "kept")
-    _pool(cfg)
+    _past_day(cfg)
     spawn = spawner()
     _lab(cfg, SATURDAY, spawn).start()
     child_env = spawn.envs[0]
@@ -155,7 +165,7 @@ def test_the_replay_child_never_gets_a_credential_variable(cfg, spawner, monkeyp
 
 
 def test_start_runs_the_niced_backtest_then_reports_done(cfg, spawner):
-    _pool(cfg)
+    _past_day(cfg)
     spawn = spawner()
     lab = _lab(cfg, SATURDAY, spawn)
     started = lab.start()
@@ -184,20 +194,20 @@ def test_start_runs_the_niced_backtest_then_reports_done(cfg, spawner):
 
 
 def test_a_refused_backtest_fails_with_its_cause_without_the_home_folder(cfg, spawner):
-    _pool(cfg)
+    _past_day(cfg)
     spawn = spawner()
     lab = _lab(cfg, SATURDAY, spawn)
     lab.start()
     command, _ = spawn.calls[0]
     results = Path(command[command.index("--results") + 1])
     (results / "log.txt").write_text(
-        f"fetching nothing\nbacktest refused: {cfg.root}/data/backtest/minutes is missing\n")
+        f"fetching nothing\nbacktest refused: {cfg.root}/data/backtest/days is missing\n")
     spawn.child.code = 2
     spawn.child.done.set()
     _wait_for_exit(lab)
     failed = lab.state()
     assert failed.state is contract.LabReplayState.FAILED
-    assert failed.cause == "backtest refused: data/backtest/minutes is missing"
+    assert failed.cause == "backtest refused: data/backtest/days is missing"
     # The next start keeps only its own run folder (and never touches other folders).
     keep = results.parent.parent / "notes"
     keep.mkdir()
@@ -210,7 +220,7 @@ def test_a_finished_run_never_reads_finished_while_a_start_is_still_refused(cfg,
     """The last exit.json and the end of the waiter land under one hold of the lock: at the
     moment the run first reads finished, the lock is held, so no state() or start() runs
     between the two; once state() says FAILED, the next start is not refused."""
-    _pool(cfg)
+    _past_day(cfg)
     spawn = spawner()
     lab = _lab(cfg, SATURDAY, spawn)
     held: list[bool] = []
@@ -236,7 +246,7 @@ def _results(command):
 
 
 def test_compare_runs_the_second_version_after_the_first_over_the_same_window(cfg, spawner):
-    _pool(cfg)
+    _past_day(cfg)
     spawn = spawner()
     lab = _lab(cfg, SATURDAY, spawn)
     started = lab.start(None, "price-action-v2")
@@ -276,7 +286,7 @@ def test_compare_runs_the_second_version_after_the_first_over_the_same_window(cf
 def test_the_moment_between_the_two_versions_still_reads_running(cfg, spawner):
     """The first child has exited and the second is not started yet: the run is running, and
     a start is refused instead of deleting the folder the second version is about to use."""
-    _pool(cfg)
+    _past_day(cfg)
     spawn = spawner()
     lab = _lab(cfg, SATURDAY, spawn)
     gate, release = threading.Event(), threading.Event()
@@ -313,7 +323,7 @@ def test_the_moment_between_the_two_versions_still_reads_running(cfg, spawner):
 
 
 def test_an_unreadable_current_file_fails_and_the_next_start_replaces_it(cfg, spawner):
-    _pool(cfg)
+    _past_day(cfg)
     lab = _lab(cfg, SATURDAY, spawner())
     lab.settings.results.mkdir(parents=True)
     for text in ("{not json", json.dumps({"run_id": "0" * 32, "legs": []})):
@@ -325,7 +335,7 @@ def test_an_unreadable_current_file_fails_and_the_next_start_replaces_it(cfg, sp
 
 
 def test_one_day_replays_a_single_session_ending_at_that_day(cfg, spawner):
-    _pool(cfg)
+    _past_day(cfg)
     spawn = spawner()
     lab = _lab(cfg, SATURDAY, spawn)
     started = lab.start("volume-shock-v1", None, TODAY)
@@ -336,8 +346,8 @@ def test_one_day_replays_a_single_session_ending_at_that_day(cfg, spawner):
     assert command[command.index("--end-day") + 1] == TODAY.isoformat()
 
 
-def test_choices_list_every_version_and_the_pool_days(cfg, spawner):
-    _pool(cfg)
+def test_choices_list_every_version_and_the_past_days(cfg, spawner):
+    _past_day(cfg)
     lab = _lab(cfg, SATURDAY, spawner())
     idle = lab.state()
     assert idle.days == (TODAY,)
@@ -360,7 +370,7 @@ def test_choices_list_every_version_and_the_pool_days(cfg, spawner):
     ((None, None, TODAY - timedelta(days=1)), "not a day of the fetched data"),
 ])
 def test_start_refuses_a_bad_choice(cfg, spawner, args, match):
-    _pool(cfg)
+    _past_day(cfg)
     spawn = spawner()
     with pytest.raises(LabReplayRefused, match=match):
         _lab(cfg, SATURDAY, spawn).start(*args)
@@ -391,14 +401,14 @@ def test_post_body_shapes(cfg):
         for body in ({"day": "13-11-2026"}, {"version": 1}, {"other": "x"}, {"version": ""}):
             assert request(server, "POST", "/lab/replay", body)[0].status == 400
         resp, payload = request(server, "POST", "/lab/replay", {"compare": "price-action-v2"})
-        assert resp.status == 409 and "pool.csv is missing" in doc(payload)["cause"]
+        assert resp.status == 409 and "no fetched backtest data" in doc(payload)["cause"]
     finally:
         server.shutdown()
         server.server_close()
 
 
 def test_refused_without_config_path_or_strategy_module(cfg, spawner):
-    _pool(cfg)
+    _past_day(cfg)
     with pytest.raises(LabReplayRefused, match="config file path"):
         _lab(cfg, SATURDAY, spawner(), None).start()
     no_module = replace(cfg, observers=replace(cfg.observers, strategy_modules=()))
@@ -407,7 +417,7 @@ def test_refused_without_config_path_or_strategy_module(cfg, spawner):
 
 
 def test_in_session_allowed_when_the_switch_is_off(cfg, spawner):
-    _pool(cfg)
+    _past_day(cfg)
     anytime = replace(cfg, api=replace(cfg.api, lab_replay_outside_session_only=False))
     lab = _lab(anytime, T0, spawner())
     assert lab.state().available_at is None
@@ -427,12 +437,12 @@ def test_both_listeners_share_one_replay(cfg):
 
 @pytest.mark.parametrize("key,value", [("lab_replay_sessions", 0),
                                        ("lab_replay_niceness", 20),
-                                       ("lab_replay_results_dir", "nightly/current"),
+                                       ("lab_replay_results_dir", "backtest"),
                                        ("lab_replay_results_dir", "."),
                                        ("lab_replay_results_dir", ""),
                                        ("lab_replay_results_dir", "../lab"),
                                        ("lab_replay_results_dir", "/tmp/lab"),
-                                       ("lab_replay_data_dir", "a/../b")])
+                                       ("backtest_dir", "a/../b")])
 def test_config_refuses_bad_lab_replay_values(cfg, key, value):
     with pytest.raises(ConfigError):
         settings_from_config(replace(cfg, api=replace(cfg.api, **{key: value})))
@@ -461,7 +471,7 @@ HALF_DAY_CLOSE = "2026-11-27T22:00:00.000Z"  # 17:00 New York, the half day's ex
     (timedelta(days=11, hours=7), None),  # 17:00 that day, its extended close
 ])
 def test_a_start_is_refused_through_the_whole_trading_day(cfg, spawner, offset, until):
-    _pool(cfg)
+    _past_day(cfg)
     lab = _lab(cfg, T0 + offset, spawner())
     found = lab.state().available_at
     assert (None if found is None else contract.format_time(found)) == until

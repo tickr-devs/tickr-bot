@@ -55,14 +55,15 @@ All are long unless marked short. Values are mean net return per trade.
 | Screener rank and source vs outcome (backlog R7, was B4, pre-registered 2026-11-15, `tickr/b4b5/`). Gainers list rebuilt at 09:45 / 10:00 / 10:30 / 11:00 from the minute bars without look-ahead: change >= 5% and 5M USD traded so far, rank 1 = biggest change. Lists: gainers, losers and actives top 20 inside the liquid universe | Outcome = entry at the next open, held to 15:55 without a stop, 0.15% per side; exploration A-S / hold-out T-Z gainer symbols (lists always built from all symbols); price-action-v1's 148 backtest trades by rank | Rank predicts, inversely at the top: Spearman(rank, outcome) +0.25 [+0.21,+0.30] in exploration (positive in fit, validation and test) and +0.12 [+0.04,+0.22] on the hold-out. Rank 1-5 lose about 5-9% to the close (median too), rank 21+ about 0 to +0.8%. With a -3% stop and the 202 rows that gap more than 50% removed (not pre-registered), the top 5 still lose 0.6-4.1% net. The list source (gainers, losers, actives) predicts nothing on liquid stocks: every excess-return interval spans 0. price-action-v1's R does not differ by rank (-0.31 / -0.29 / -0.29) | Rank is real information: the top of the gainers list fades. It argues for treating the top ranks as a warning, not a buy signal. Rank 21+ at 09:45-10:00 with a -3% stop was +0.5..+0.8% in both samples, but that was found after looking, so it is pre-registered as R21 for May to August only |
 | Acceleration check (backlog R7, was B5, pre-registered 2026-11-15): VEL = last-5-minute return above the 5 minutes before (and above 0); DVA = per-minute dollar volume of the last 5 minutes at least 1.5x the 10 before; ACC = both | Filter on gainer gate entries (09:44-11:00, stop -3%, to 15:55, 0.15% per side) and on price-action-v1's trades; exploration A-S, hold-out T-Z | All gate entries: -0.75% (hold-out -0.36%). VEL in minus out: +0.68 [+0.18,+1.17] points in exploration, +0.74 [-0.23,+1.75] on the hold-out. DVA hurts: -0.66 [-1.21,-0.18] and -1.06 [-1.98,-0.17]. ACC: -0.37 and -0.13, both spanning 0. On v1's 80 matched trades nothing is distinguishable | Not a rule. The combined check does not help; volume acceleration at entry is a bad sign, not a good one. Even the filtered entries stay negative after costs |
 
-**Data caveat found 2026-11-15** (`PoolEntry.previous_close_on_minute_scale` converts): `previous_close` in a pool file comes from forward-adjusted daily
+**Data caveat found 2026-11-15**: `previous_close` in a pool file comes from forward-adjusted daily
 bars while M1 bars are raw. On 27% of liquid rows the two scales differ by more than 0.05%
 (dividends) and on 0.7% by more than 5% (splits, for example APH 2:1 showed as +100% gaps). The splits caused almost all of the gap bias: without rows whose gap exceeds 30%, the raw value already gives -0.01%. The
 research scripts before `edge-research-2/` used the raw `previous_close`; `nfam.py` rescales it with
 the day's adjusted close (`pc * minute close / daily close`). With the fix, the liquid universe's
-mean overnight gap is -0.02%, not the +0.22% the raw value suggests. The bot's backtest already
-skips split days (`SPLIT_BETWEEN_SESSIONS` in `tickr.backtest.run`); its small dividend bias on
-the gate is unchanged.
+mean overnight gap is -0.02%, not the +0.22% the raw value suggests. The bot's backtest leaves a
+stock out of a day on which it split: the nightly job does so when it chooses the day's stocks
+(`nightly.choose`, `[backtest] split_tolerance_percent`, counted as `split_skipped`). Its small
+dividend bias on the gate is unchanged.
 
 Break-even cost per side, meaning the gross mean divided by two: about 0 or negative for every
 gainer and loser family above; on the biased actives proxy, L2 0.17%, L4 0.21%, L5 0.13% and

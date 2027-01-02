@@ -10,21 +10,19 @@ from decimal import Decimal
 
 import pytest
 
-from tickr.backtest import fetch
+from tickr.backtest.errors import BacktestError
 from tickr.backtest.gate import RULE_GAINER, RULE_POOL, RULE_PREVIOUS, GainerGate
 from tickr.backtest.replay.clock import calendar_clock
 from tickr.backtest.replay.settings import load_settings as load_replay
 from tickr.backtest.report import bootstrap_interval, bot_view, price_bucket, stats
-from tickr.backtest.run import run_backtest
+from tickr.backtest.run import last_sessions, run_backtest
 from tickr.backtest.settings import load_settings
-from tickr.backtest.universe import CapRecord, PoolEntry, write_caps, write_pool
-from tickr.calendar import ny_date_of
-from tickr.data.capture import bar_record
+from tickr.calendar import SessionCalendar, ny_date_of
 from tickr.strategy.base import Decision, SymbolContext, Verdict
 from tickr.strategy.price_action_v1 import dollar_volume_check
 from tickr.types import Bar
 
-from .helpers import ROOT, calendar, cfg, flat_bars, minute
+from .helpers import ROOT, calendar, cfg, flat_bars, minute, write_strategy_day
 
 PRIOR = [date(2026, 11, d) for d in (6, 9, 10, 11, 12)]
 TODAY = date(2026, 11, 13)
@@ -141,41 +139,67 @@ def test_holdout_start_is_the_last_share_of_sessions():
     assert [price_bucket(Decimal(p), edges) for p in ("1", "5", "25")] == ["<5", "5-20", ">=20"]
 
 
-def write_symbol(out, symbol, bars):
-    path = out / fetch.MINUTES_DIR / f"{symbol}.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(bar_record(b)) + "\n" for b in bars))
+STRATEGY = ("tickr.strategy.price_action_v1",
+            ROOT / "strategies" / "price-action-v1" / "strategy.toml")
+
+
+def history_of(symbol: str, days: list[date] = PRIOR) -> list[Bar]:
+    return [b for d in days for b in flat_bars(symbol, d, "20", "3000")]
+
+
+def riser(symbol: str, day: date = TODAY) -> list[Bar]:
+    return rising(symbol, "20", "0.30", 30, "300000", day)
+
+
+def rows(path) -> list[dict[str, str]]:
+    with open(path) as handle:
+        return list(csv.DictReader(handle))
 
 
 def test_run_end_to_end(tmp_path):
     out, results = tmp_path / "data", tmp_path / "results"
-    prior = [b for d in PRIOR for b in flat_bars("ABCD", d, "20", "3000")]
     collapse = [Bar("ABCD", minute(TODAY, 30 + i), Decimal(29), Decimal(29), Decimal(15),
                     Decimal(15), Decimal(30000)) for i in range(5)]
-    write_symbol(out, "ABCD", prior + rising("ABCD", "20", "0.30", 30, "300000") + collapse)
-    write_symbol(out, "GAP", flat_bars("GAP", TODAY))  # no history sessions
-    write_symbol(out, "SPLIT", [b for d in PRIOR for b in flat_bars("SPLIT", d, "2", "3000")]
-                 + flat_bars("SPLIT", TODAY, "20"))  # 1:10 reverse split overnight
-    pool = [PoolEntry(TODAY, 1, "ABCD", Decimal(20), Decimal(15), Decimal(50), Decimal(10**8)),
-            PoolEntry(TODAY, 2, "GAP", Decimal(20), Decimal(10), Decimal(50), Decimal(10**8)),
-            PoolEntry(TODAY, 3, "NONE", Decimal(20), Decimal(20), Decimal(50), Decimal(10**8)),
-            PoolEntry(TODAY, 4, "SPLIT", Decimal(20), Decimal(20), Decimal(50), Decimal(10**8))]
-    write_pool(pool, out / "pool.csv")
-    write_caps([CapRecord(TODAY, 4, 4)], out / "pool_cap.csv")
-    run_backtest(cfg(), SETTINGS, _replay_settings(), out, results,
-                 "tickr.strategy.price_action_v1",
-                 ROOT / "strategies" / "price-action-v1" / "strategy.toml")
-    with open(results / "trades.csv") as handle:
-        trades = list(csv.DictReader(handle))
+    write_strategy_day(out, TODAY, {
+        "ABCD": history_of("ABCD") + riser("ABCD") + collapse,
+        "GAP": history_of("GAP", PRIOR[:-1]) + riser("GAP"),  # one session before it is missing
+        "FELL": history_of("FELL") + flat_bars("FELL", TODAY, "15")})  # kept in the file as a loser
+    run_backtest(cfg(), SETTINGS, _replay_settings(), out, results, *STRATEGY)
+    trades = rows(results / "trades.csv")
     assert trades and trades[0]["symbol"] == "ABCD" and trades[0]["quantity"]
-    with open(results / "skipped.csv") as handle:
-        causes = {r["symbol"]: r["cause"] for r in csv.DictReader(handle)}
-    assert causes["NONE"] == "NO_MINUTE_FILE"
-    assert causes["GAP"].startswith("SESSION_WITHOUT_BARS")
-    assert causes["SPLIT"].startswith("SPLIT_BETWEEN_SESSIONS")
+    assert rows(results / "skipped.csv") == [{
+        "symbol": "GAP", "session_date": TODAY.isoformat(),
+        "cause": f"SESSION_WITHOUT_BARS: {PRIOR[-1].isoformat()}"}]
     report = json.loads((results / "report.json").read_text())
     assert report["label"] == "simulated" and report["bot"]["trades"] == len(trades)
+    assert report["pool"]["symbol_days"] == 2 and report["pool"]["replayed_symbol_days"] == 1
     assert (results / "report.md").read_text().startswith("# SIMULATED backtest")
+
+
+def test_two_days_in_processes_of_their_own_give_the_same_as_one_worker(tmp_path):
+    out = tmp_path / "data"
+    earlier = [date(2026, 11, 5), *PRIOR[:-1]]
+    write_strategy_day(out, PRIOR[-1], {"ABCD": history_of("ABCD", earlier)
+                                        + riser("ABCD", PRIOR[-1])})
+    write_strategy_day(out, TODAY, {"WXYZ": history_of("WXYZ") + riser("WXYZ")})
+    for workers in (1, 2):
+        run_backtest(cfg(), replace(SETTINGS, workers=workers), _replay_settings(), out,
+                     tmp_path / str(workers), *STRATEGY)
+    one, two = ({p.name: p.read_bytes() for p in (tmp_path / w).iterdir()} for w in "12")
+    assert one == two and {t["symbol"] for t in rows(tmp_path / "1" / "trades.csv")} == {
+        "ABCD", "WXYZ"}
+
+
+def test_a_day_chosen_by_a_higher_rise_than_asked_refuses_the_run(tmp_path):
+    write_strategy_day(tmp_path, TODAY, {"ABCD": history_of("ABCD") + riser("ABCD")},
+                       min_high_percent=10.0)
+    with pytest.raises(BacktestError, match="holds only stocks up 10.0%"):
+        run_backtest(cfg(), SETTINGS, _replay_settings(), tmp_path, tmp_path / "r", *STRATEGY)
+
+
+def test_a_folder_without_a_day_is_refused(tmp_path):
+    with pytest.raises(BacktestError, match="no day of the backtest can be replayed"):
+        run_backtest(cfg(), SETTINGS, _replay_settings(), tmp_path, tmp_path / "r", *STRATEGY)
 
 
 def test_bot_view_applies_live_sizing_positions_and_the_daily_ceiling():
@@ -204,87 +228,45 @@ def test_bot_view_applies_live_sizing_positions_and_the_daily_ceiling():
                                "PLANNED_LOSS_OVER_LIMIT": 1, "POSITION_OPEN": 1}
 
 
-def test_last_sessions_cuts_the_pool_to_the_latest_calendar_sessions():
-    from tickr.backtest.errors import BacktestError
-    from tickr.backtest.run import last_sessions
-    from tickr.calendar import SessionCalendar
-
+def test_last_sessions_are_calendar_sessions_ending_at_a_day_of_the_backtest():
     calendar = SessionCalendar.load(ROOT / "config" / "calendar")
-
-    def entry(day, symbol="ABCD"):
-        return PoolEntry(day, 1, symbol, Decimal(20), Decimal(21), Decimal(50), Decimal(10**8))
-
-    pool = [entry(date(2026, 10, 30)), entry(date(2026, 11, 6)), entry(TODAY),
-            entry(TODAY, "WXYZ")]
-    kept, window = last_sessions(calendar, pool, 5, 30)
+    days = [date(2026, 10, 30), date(2026, 11, 6), TODAY]
     # Friday 11-13 back to Monday 11-09: five sessions, 11-06 is the sixth.
-    assert window == [date(2026, 11, d) for d in (9, 10, 11, 12, 13)]
-    assert kept == pool[2:]
-    kept, window = last_sessions(calendar, pool, 1, 30)  # only the pool's last day
-    assert window == [TODAY] and kept == pool[2:]
-    kept, window = last_sessions(calendar, pool, 6, 30)
-    assert window[0] == date(2026, 11, 6) and kept == pool[1:]
-    kept, window = last_sessions(calendar, pool, 1, 30, date(2026, 11, 6))  # one chosen day
-    assert window == [date(2026, 11, 6)] and kept == pool[1:2]
-    try:
-        last_sessions(calendar, pool, 1, 30, date(2026, 11, 5))
-    except BacktestError as exc:
-        assert "not a pool day" in str(exc)
-    else:
-        raise AssertionError("an end day outside the pool must be refused")
+    assert last_sessions(calendar, days, 5, 30) == [date(2026, 11, d) for d in range(9, 14)]
+    assert last_sessions(calendar, days, 1, 30) == [TODAY]
+    assert last_sessions(calendar, days, 6, 30)[0] == date(2026, 11, 6)
+    assert last_sessions(calendar, days, 1, 30, date(2026, 11, 6)) == [date(2026, 11, 6)]
+    with pytest.raises(BacktestError, match="not a day of the backtest"):
+        last_sessions(calendar, days, 1, 30, date(2026, 11, 5))
     for bad in (0, -1):
-        try:
-            last_sessions(calendar, pool, bad, 30)
-        except BacktestError as exc:
-            assert "positive" in str(exc)
-        else:
-            raise AssertionError("a count below 1 must be refused")
+        with pytest.raises(BacktestError, match="positive"):
+            last_sessions(calendar, days, bad, 30)
 
 
 def test_a_bar_the_engine_refuses_skips_only_its_day(tmp_path):
     out, results = tmp_path / "data", tmp_path / "results"
-    first = PRIOR[-1]  # BAD is a pool symbol on two days; only TODAY has the bad print
-    history = [date(2026, 11, 5), *PRIOR]
-    for symbol in ("ABCD", "BAD"):
-        prior = [b for d in history[:-1] for b in flat_bars(symbol, d, "20", "3000")]
-        earlier = [replace(b, start=minute(first, i)) for i, b in
-                   enumerate(rising(symbol, "20", "0.30", 30, "300000"))]
-        today = rising(symbol, "20", "0.30", 30, "300000")
-        if symbol == "BAD":  # one 0.01 USD print: its synthetic bid is not positive
-            cent = Decimal("0.01")
-            today[10] = Bar(symbol, today[10].start, cent, cent, cent, cent, Decimal(100))
-        write_symbol(out, symbol, prior + earlier + today)
-    write_pool([PoolEntry(first, 1, "BAD", Decimal(20), Decimal(29), Decimal(50), Decimal(10**8)),
-                PoolEntry(TODAY, 1, "ABCD", Decimal(29), Decimal(29), Decimal(50), Decimal(10**8)),
-                PoolEntry(TODAY, 2, "BAD", Decimal(29), Decimal(29), Decimal(50), Decimal(10**8))],
-               out / "pool.csv")
-    write_caps([CapRecord(first, 1, 1), CapRecord(TODAY, 2, 2)], out / "pool_cap.csv")
-    run_backtest(cfg(), SETTINGS, _replay_settings(), out, results,
-                 "tickr.strategy.price_action_v1",
-                 ROOT / "strategies" / "price-action-v1" / "strategy.toml")
-    with open(results / "skipped.csv") as handle:
-        rows = list(csv.DictReader(handle))
-    assert [(r["symbol"], r["session_date"]) for r in rows] == [("BAD", TODAY.isoformat())]
-    assert rows[0]["cause"].startswith("REPLAY_REFUSED") and "synthetic bid" in rows[0]["cause"]
-    with open(results / "trades.csv") as handle:
-        traded = {(t["symbol"], t["session_date"]) for t in csv.DictReader(handle)}
+    first = PRIOR[-1]  # BAD rises on two days; only TODAY has the bad print
+    earlier = [date(2026, 11, 5), *PRIOR[:-1]]
+    write_strategy_day(out, first, {"BAD": history_of("BAD", earlier) + riser("BAD", first)})
+    bad = riser("BAD")
+    cent = Decimal("0.01")  # its synthetic bid is not positive
+    bad[10] = Bar("BAD", bad[10].start, cent, cent, cent, cent, Decimal(100))
+    write_strategy_day(out, TODAY, {"ABCD": history_of("ABCD") + riser("ABCD"),
+                                    "BAD": history_of("BAD") + bad})
+    run_backtest(cfg(), SETTINGS, _replay_settings(), out, results, *STRATEGY)
+    (skipped,) = rows(results / "skipped.csv")
+    assert (skipped["symbol"], skipped["session_date"]) == ("BAD", TODAY.isoformat())
+    assert skipped["cause"].startswith("REPLAY_REFUSED") and "synthetic bid" in skipped["cause"]
+    traded = {(t["symbol"], t["session_date"]) for t in rows(results / "trades.csv")}
     assert ("BAD", first.isoformat()) in traded and ("BAD", TODAY.isoformat()) not in traded
-    summary = json.loads((results / "summary.json").read_text())
-    assert summary["sessions"] == 2 * (len(history) + 1)  # each file once: history + TODAY
 
 
 def test_run_last_sessions_reports_its_window(tmp_path):
     out, results = tmp_path / "data", tmp_path / "results"
-    prior = [b for d in PRIOR for b in flat_bars("ABCD", d, "20", "3000")]
-    write_symbol(out, "ABCD", prior + rising("ABCD", "20", "0.30", 30, "300000"))
     old = date(2026, 10, 1)  # outside the window: never replayed, never reported as skipped
-    write_pool([PoolEntry(old, 1, "OLD", Decimal(20), Decimal(21), Decimal(50), Decimal(10**8)),
-                PoolEntry(TODAY, 1, "ABCD", Decimal(20), Decimal(29), Decimal(50),
-                          Decimal(10**8))], out / "pool.csv")
-    write_caps([CapRecord(old, 1, 1), CapRecord(TODAY, 1, 1)], out / "pool_cap.csv")
-    run_backtest(cfg(), SETTINGS, _replay_settings(), out, results,
-                 "tickr.strategy.price_action_v1",
-                 ROOT / "strategies" / "price-action-v1" / "strategy.toml", 3)
+    write_strategy_day(out, old, {"OLD": riser("OLD", old)})
+    write_strategy_day(out, TODAY, {"ABCD": history_of("ABCD") + riser("ABCD")})
+    run_backtest(cfg(), SETTINGS, _replay_settings(), out, results, *STRATEGY, 3)
     report = json.loads((results / "report.json").read_text())
     assert report["last_sessions"] == {"requested": 3, "first": "2026-11-11",
                                        "last": TODAY.isoformat(),
@@ -304,81 +286,31 @@ def test_run_last_sessions_reports_its_window(tmp_path):
     assert summary.bot_trades == report["bot"]["trades"] <= summary.trades
 
 
-def test_an_incomplete_warm_up_or_target_session_refuses_the_symbol(tmp_path):
-    from tickr.backtest.run import tradable_days
-    from tickr.calendar import SessionCalendar
-
-    out = tmp_path / "data"
-    warm = PRIOR[-1]  # PAGE_LIMIT kept one bar of the 12th; later nights fetch only the 13th
-    for symbol in ("WARM", "LAST", "GOOD"):
-        history = [b for d in PRIOR for b in flat_bars(
-            symbol, d, "20", "3000", 1 if symbol == "WARM" and d == warm else 390)]
-        write_symbol(out, symbol, history + flat_bars(symbol, TODAY, "20"))
-    statuses = [{"symbol": "WARM", "first_session": warm.isoformat(),
-                 "last_session": warm.isoformat(), "complete": False,
-                 "cause": "PAGE_LIMIT: 1 pages"},
-                {"symbol": "WARM", "first_session": TODAY.isoformat(),
-                 "last_session": TODAY.isoformat(), "complete": True, "cause": ""},
-                {"symbol": "LAST", "first_session": PRIOR[0].isoformat(),
-                 "last_session": TODAY.isoformat(), "complete": False,
-                 "cause": "PAGE_LIMIT: 3 pages"}]
-    fetch._write_lines(out / fetch.MINUTES_STATUS_FILE, statuses)
-    pool = [PoolEntry(TODAY, i, s, Decimal(20), Decimal(20), Decimal(50), Decimal(10**8))
-            for i, s in enumerate(("WARM", "LAST", "GOOD"), start=1)]
-    days, skipped = tradable_days(cfg(), SessionCalendar.load(ROOT / "config" / "calendar"),
-                                  pool, out, len(PRIOR), Decimal(1))
-    assert days == {"GOOD": [TODAY]}
-    causes = {r["symbol"]: r["cause"] for r in skipped}
-    assert causes["WARM"] == "FETCH_INCOMPLETE: 2026-11-12 PAGE_LIMIT: 1 pages"
-    assert causes["LAST"].startswith("FETCH_INCOMPLETE: 2026-11-06 PAGE_LIMIT")
-    assert causes["LAST"].endswith("2026-11-13 PAGE_LIMIT: 3 pages")
-
-
-def test_the_holdout_splits_on_every_session_not_only_those_with_candidates(tmp_path):
+def test_the_holdout_splits_on_every_session_not_only_those_with_a_file(tmp_path):
     out, results = tmp_path / "data", tmp_path / "results"
-    prior = [b for d in PRIOR for b in flat_bars("ABCD", d, "20", "3000")]
-    write_symbol(out, "ABCD", prior + rising("ABCD", "20", "0.30", 30, "300000"))
-    write_pool([PoolEntry(PRIOR[0], 1, "OLD", Decimal(20), Decimal(21), Decimal(50),
-                          Decimal(10**8)),
-                PoolEntry(TODAY, 1, "ABCD", Decimal(20), Decimal(29), Decimal(50),
-                          Decimal(10**8))], out / "pool.csv")
-    # Ten sessions 11-02 .. 11-13 were selected; only two had a candidate.
-    quiet = [date(2026, 11, d) for d in (2, 3, 4, 5, 9, 10, 11, 12)]
-    write_caps(sorted([CapRecord(d, 0, 0) for d in quiet]
-                      + [CapRecord(PRIOR[0], 1, 1), CapRecord(TODAY, 1, 1)],
-                      key=lambda c: c.session_date), out / "pool_cap.csv")
-    run_backtest(cfg(), SETTINGS, _replay_settings(), out, results,
-                 "tickr.strategy.price_action_v1",
-                 ROOT / "strategies" / "price-action-v1" / "strategy.toml")
+    first = date(2026, 11, 2)
+    write_strategy_day(out, first, {"OLD": riser("OLD", first)})
+    write_strategy_day(out, TODAY, {"ABCD": history_of("ABCD") + riser("ABCD")})
+    run_backtest(cfg(), SETTINGS, _replay_settings(), out, results, *STRATEGY)
     holdout = json.loads((results / "report.json").read_text())["holdout"]
-    # The last 33% of ten sessions is three: 11-11 .. 11-13, whatever days had candidates.
+    # The last 33% of the ten sessions 11-02 .. 11-13 is three: 11-11 .. 11-13.
     assert holdout["starts"] == "2026-11-11" and holdout["calendar_sessions"] == 10
 
 
-def _sealed_data(out, day, prior):
-    write_symbol(out, "ABCD", [b for d in prior for b in flat_bars("ABCD", d, "20", "3000")]
-                 + rising("ABCD", "20", "0.30", 30, "300000", day))
-    write_pool([PoolEntry(day, 1, "ABCD", Decimal(20), Decimal(29), Decimal(50),
-                          Decimal(10**8))], out / "pool.csv")
-    write_caps([CapRecord(day, 1, 1)], out / "pool_cap.csv")
-
-
-@pytest.mark.parametrize(("day", "prior", "what"), [
+@pytest.mark.parametrize(("day", "prior", "cause"), [
     (date(2026, 7, 2), [date(2026, 6, d) for d in (25, 26, 29, 30)] + [date(2026, 7, 1)],
-     "the replayed window"),
+     "no day of the backtest"),  # a sealed day is not even listed
     (date(2026, 8, 17), [date(2026, 8, d) for d in (10, 11, 12, 13, 14)],
-     "ABCD.jsonl"),  # only its history sessions are sealed
+     "sealed_window: 2026-08-10"),  # only its sessions before are sealed
 ])
-def test_a_sealed_day_refuses_the_run_but_not_the_lab(tmp_path, capsys, day, prior, what):
+def test_a_sealed_day_refuses_the_run_but_not_the_lab(tmp_path, capsys, day, prior, cause):
     from tickr.backtest.__main__ import main
 
     out = tmp_path / "data"
-    _sealed_data(out, day, prior)
+    write_strategy_day(out, day, {"ABCD": history_of("ABCD", prior) + riser("ABCD", day)})
     for step, code in (("run", 2), ("lab", 0)):
         assert main(["--config", str(ROOT / "config" / "bot.toml"), step, "--out", str(out),
-                     "--results", str(tmp_path / step), "--strategy",
-                     "tickr.strategy.price_action_v1", "--values",
-                     str(ROOT / "strategies" / "price-action-v1" / "strategy.toml")]) == code
+                     "--results", str(tmp_path / step), "--strategy", STRATEGY[0], "--values",
+                     str(STRATEGY[1])]) == code
         assert (tmp_path / step).exists() is (code == 0)
-    err = capsys.readouterr().err
-    assert "backtest refused: sealed_window: " in err and what in err
+    assert f"backtest refused: {cause}" in capsys.readouterr().err

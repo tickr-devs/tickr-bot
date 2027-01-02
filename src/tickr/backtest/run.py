@@ -1,18 +1,15 @@
-"""The backtest run: every pool (symbol, session) whose history is complete is replayed through
-the replay engine with the strategy behind the gainer gate (gate.py), one process per symbol.
+"""The run of a strategy over past days: every stock of the backtest's days (`days`) that rose
+enough, each replayed on its own day through the replay engine with the strategy behind the gainer
+gate (gate.py), one process per day.
 
-A pool day is skipped, with its cause in `skipped.csv`, when the symbol's M1 file lacks the day
-or one of the `history_sessions` sessions before it, or the fetch recorded a run holding the day
-or one of those sessions incomplete (`FETCH_INCOMPLETE`, for example a PAGE_LIMIT run that kept
-one bar of a session: a later night only fetches sessions without bars, so its truncated
-history would otherwise be replayed as complete). Live, the bot refuses a symbol whose
-prior-session history is incomplete, so it never trades it.
-A symbol whose replay the engine refuses (a bad bar, such as a 0.01 USD print that makes the
-synthetic bid non-positive) is replayed again one pool day at a time on only that day's bars,
-and only the days that are still refused are skipped (`REPLAY_REFUSED`), never the whole run.
+A stock-day is skipped, with its cause in `skipped.csv`, when one of the `history_sessions`
+sessions before the day has no bars of it (`SESSION_WITHOUT_BARS`): live, the bot refuses a symbol
+whose prior-session history is incomplete, so it never trades it. One whose replay the engine
+refuses (a bad bar, such as a 0.01 USD print that makes the synthetic bid non-positive) is skipped
+as `REPLAY_REFUSED`; the run never stops for one bar.
 
-The sealed exam window (research/sealed.py) refuses the whole run: a sealed day in the window, the
-pool or a minute file that is read, history sessions included. Only `live=True` (the Lab) reads it.
+The sealed exam window (research/sealed.py) refuses the whole run: a sealed day in the window or a
+sealed session before one of its days. Only `live=True` (the Lab) reads it.
 """
 
 from __future__ import annotations
@@ -20,15 +17,23 @@ from __future__ import annotations
 import csv
 import importlib
 import tomllib
-from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, replace
-from datetime import date
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 
-from tickr.backtest import fetch, report
+from tickr.backtest import report
+from tickr.backtest.days import (
+    BACKTEST_DAYS,
+    Bar,
+    Sessions,
+    Stock,
+    each_with_before,
+    read_header,
+    strategy_days,
+)
 from tickr.backtest.errors import BacktestError
 from tickr.backtest.gate import GainerGate
 from tickr.backtest.replay.clock import calendar_clock
@@ -36,36 +41,37 @@ from tickr.backtest.replay.engine import ReplayResult, replay
 from tickr.backtest.replay.errors import ReplayError
 from tickr.backtest.replay.report import write_all
 from tickr.backtest.replay.settings import ReplaySettings
-from tickr.backtest.sessions import sessions_before
+from tickr.backtest.sessions import sessions_before, sessions_between
 from tickr.backtest.settings import BacktestSettings
-from tickr.backtest.universe import (
-    CAP_FILE,
-    POOL_FILE,
-    CapRecord,
-    PoolEntry,
-    read_caps,
-    read_pool,
-)
-from tickr.calendar import SessionCalendar, ny_date_of
+from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import Config
-from tickr.data.barfile import load_bars
 from tickr.research.sealed import refuse_sealed
 from tickr.strategy.base import SizingLimits, Strategy
+from tickr.types import Bar as MinuteBar
 
 SKIPPED_FILE = "skipped.csv"
+MINUTES_PER_HOUR = 60
+PERCENT = Decimal(100)
 
 
 @dataclass(frozen=True)
 class Task:
-    symbol: str
-    bars_file: Path
-    pool_days: tuple[date, ...]
+    day: date
+    folder: Path
+    live: bool
     strategy_module: str
     values: dict
     change_percent: Decimal
     calendar_dir: Path
     cfg: Config
     settings: ReplaySettings
+
+
+@dataclass(frozen=True)
+class DayOutcome:
+    symbols: tuple[str, ...]  # the stocks that rose enough, replayed or skipped
+    parts: tuple[ReplayResult, ...]  # one per replayed stock
+    skipped: tuple[dict[str, str], ...]
 
 
 def factory(module_name: str, values: dict) -> Callable[[], Strategy]:
@@ -83,183 +89,115 @@ def factory(module_name: str, values: dict) -> Callable[[], Strategy]:
     return lambda: create(values)
 
 
-def run_symbol(task: Task) -> tuple[ReplayResult | None, list[dict[str, str]]]:
-    """The symbol's replay and the pool days it had to skip (see the module docstring)."""
+def replay_bars(symbol: str, day: date, bars: tuple[Bar, ...]) -> Iterator[MinuteBar]:
+    """A day file's bars as the replay engine reads them."""
+    for b in bars:
+        start = datetime.combine(day, time(*divmod(b.minute, MINUTES_PER_HOUR)), NEW_YORK)
+        o, h, low, c = (Decimal(repr(p)) for p in (b.open, b.high, b.low, b.close))
+        yield MinuteBar(symbol, start.astimezone(UTC), o, h, low, c, Decimal(b.volume))
+
+
+def rose_enough(stock: Stock, change_percent: Decimal) -> bool:
+    high = Decimal(repr(max(b.high for b in stock.bars)))
+    return (high / Decimal(repr(stock.previous_close)) - 1) * PERCENT >= change_percent
+
+
+def run_day(task: Task) -> DayOutcome:
+    """The day's stocks, one replay each (see the module docstring)."""
     create = factory(task.strategy_module, task.values)
-    bars = load_bars([task.bars_file])
-    if set(bars) != {task.symbol}:
-        raise BacktestError(f"{task.bars_file}: holds {sorted(bars)}, not {task.symbol}")
     calendar = SessionCalendar.load(task.calendar_dir)
     clock = calendar_clock(calendar, task.cfg.session,
                            task.cfg.strategy.extended_hours_strategies)
-
-    def one(days: tuple[date, ...], series: tuple) -> ReplayResult:
-        pool = [(task.symbol, d) for d in days]
-        return replay(lambda: GainerGate(create(), pool, task.change_percent, clock),
-                      {task.symbol: series}, task.settings, clock, SizingLimits.of(task.cfg.risk))
-
-    try:
-        return one(task.pool_days, bars[task.symbol]), []
-    except ReplayError:
-        pass
+    count = task.settings.history_sessions
+    wanted = [d.ny_date for d in sessions_before(
+        calendar, task.day, count, task.cfg.market_data.history_max_lookback_days)] \
+        if count else []
+    symbols: list[str] = []
     parts: list[ReplayResult] = []
     skipped: list[dict[str, str]] = []
-    lookback = task.cfg.market_data.history_max_lookback_days
-    for day in task.pool_days:
-        wanted = {d.ny_date for d in sessions_before(calendar, day, task.settings.history_sessions,
-                                                      lookback)} | {day}
-        series = tuple(b for b in bars[task.symbol] if ny_date_of(b.start) in wanted)
-        try:
-            parts.append(one((day,), series))
-        except ReplayError as exc:
-            skipped.append({"symbol": task.symbol, "session_date": day.isoformat(),
-                            "cause": f"REPLAY_REFUSED: {exc}"})
-    if not parts:
-        return None, skipped
-    # The per-day replays overlap in their history sessions: count the symbol's file once.
-    series = bars[task.symbol]
-    return replace(merge(parts), sessions=len({ny_date_of(b.start) for b in series}),
-                   bars=len(series)), skipped
 
+    def one(stock: Stock, before: Sessions) -> ReplayResult:
+        series = tuple(b for day, bars in [*((d, before[d]) for d in wanted),
+                                           (task.day, stock.bars)]
+                       for b in replay_bars(stock.symbol, day, bars))
+        return replay(lambda: GainerGate(create(), [(stock.symbol, task.day)],
+                                         task.change_percent, clock),
+                      {stock.symbol: series}, task.settings, clock, SizingLimits.of(task.cfg.risk))
 
-def tradable_days(cfg: Config, calendar: SessionCalendar, pool: list[PoolEntry], out: Path,
-                  history_sessions: int, tolerance_percent: Decimal,
-                  check: Callable[[str, Iterable[date]], None] = lambda _what, _days: None,
-                  ) -> tuple[dict[str, list[date]], list[dict[str, str]]]:
-    """Pool days per symbol that can be replayed as live would see them, and the skipped ones.
-    `check(file, its session dates)` sees every minute file that is read, and may refuse it."""
-    incomplete: dict[str, dict[date, str]] = defaultdict(dict)
-    for status in fetch.load_statuses(out):
-        if not status["complete"]:
-            first = date.fromisoformat(status["first_session"])
-            last = date.fromisoformat(status["last_session"])
-            for d in fetch.sessions_between(calendar, first, last):
-                incomplete[status["symbol"]].setdefault(d.ny_date, status["cause"])
-    session_days: dict[str, dict[date, Decimal]] = {}
-    days: dict[str, list[date]] = defaultdict(list)
-    skipped: list[dict[str, str]] = []
-    lookback = cfg.market_data.history_max_lookback_days
-    for entry in pool:
-        symbol, day = entry.symbol, entry.session_date
-        path = out / fetch.MINUTES_DIR / f"{symbol}.jsonl"
-        if not path.exists():
-            skipped.append({"symbol": symbol, "session_date": day.isoformat(),
-                            "cause": "NO_MINUTE_FILE"})
+    held = read_header(task.folder, task.day, live=task.live).min_high_percent
+    if task.change_percent < Decimal(repr(held)):
+        raise BacktestError(f"{task.day}: its file holds only stocks up {held}%, [backtest] "
+                            f"gainer_change_percent asks for {task.change_percent}")
+    for stock, before in each_with_before(task.folder, task.day, live=task.live):
+        if not rose_enough(stock, task.change_percent):
             continue
-        wanted = [d.ny_date for d in sessions_before(calendar, day, history_sessions, lookback)]
-        cut = incomplete.get(symbol, {})
-        short = [f"{d.isoformat()} {cut[d]}" for d in [*wanted, day] if d in cut]
-        if short:
-            skipped.append({"symbol": symbol, "session_date": day.isoformat(),
-                            "cause": "FETCH_INCOMPLETE: " + ", ".join(short)})
-            continue
-        if symbol not in session_days:
-            session_days[symbol] = _last_closes(path)
-            check(str(path), session_days[symbol])
-        closes = session_days[symbol]
-        missing = [d for d in [*wanted, day] if d not in closes]
-        if missing:
-            skipped.append({"symbol": symbol, "session_date": day.isoformat(),
-                            "cause": "SESSION_WITHOUT_BARS: "
-                            + " ".join(d.isoformat() for d in missing)})
-            continue
-        # Daily bars are forward-adjusted, M1 bars are not: on the day's M1 scale the pool's
-        # previous close matches the previous session's last M1 close unless a split (or a
-        # dividend above the tolerance) falls between them.
-        if wanted:
-            expected = entry.previous_close_on_minute_scale(closes[day])
-            raw = closes[wanted[-1]]
-            if abs(expected / raw - 1) * 100 > tolerance_percent:
-                skipped.append({"symbol": symbol, "session_date": day.isoformat(),
-                                "cause": f"SPLIT_BETWEEN_SESSIONS: previous close {raw} on M1, "
-                                f"{expected:.4f} on the day's M1 scale"})
-                continue
-        days[symbol].append(day)
-    return dict(days), skipped
+        symbols.append(stock.symbol)
+        missing = [d.isoformat() for d in wanted if d not in before]
+        cause = f"SESSION_WITHOUT_BARS: {' '.join(missing)}" if missing else None
+        if cause is None:
+            try:
+                parts.append(one(stock, before))
+            except ReplayError as exc:
+                cause = f"REPLAY_REFUSED: {exc}"
+        if cause is not None:
+            skipped.append({"symbol": stock.symbol, "session_date": task.day.isoformat(),
+                            "cause": cause})
+    return DayOutcome(tuple(symbols), tuple(parts), tuple(skipped))
 
 
-def _last_closes(path: Path) -> dict[date, Decimal]:
-    """Last M1 close of every session date in the file (bars are oldest first)."""
-    closes: dict[date, Decimal] = {}
-    for series in load_bars([path]).values():
-        for bar in series:
-            closes[ny_date_of(bar.start)] = bar.close
-    return closes
-
-
-def last_sessions(calendar: SessionCalendar, pool: list[PoolEntry], count: int,
-                  max_lookback_days: int, end: date | None = None,
-                  ) -> tuple[list[PoolEntry], list[date]]:
-    """The pool cut to the `count` latest open sessions that end at its last day (or at `end`,
-    which must be a pool day), and those sessions (oldest first). Sessions without a pool day
-    stay counted: the window is calendar sessions, not days that happened to have gainers."""
+def last_sessions(calendar: SessionCalendar, days: list[date], count: int,
+                  max_lookback_days: int, end: date | None = None) -> list[date]:
+    """The `count` latest open sessions that end at the last of `days` (or at `end`, which must be
+    one of them), oldest first. Sessions without a file stay counted: the window is calendar
+    sessions."""
     if count <= 0:
         raise BacktestError(f"--last-sessions must be positive, got {count}")
-    if not pool:
-        raise BacktestError("the pool is empty")
-    days = {e.session_date for e in pool}
     if end is not None and end not in days:
-        raise BacktestError(f"--end-day {end.isoformat()} is not a pool day")
+        raise BacktestError(f"--end-day {end.isoformat()} is not a day of the backtest")
     last = max(days) if end is None else end
     before = sessions_before(calendar, last, count - 1, max_lookback_days) if count > 1 else []
-    sessions = [d.ny_date for d in before] + [last]
-    kept = set(sessions)
-    return [e for e in pool if e.session_date in kept], sessions
-
-
-def data_sessions(calendar: SessionCalendar, pool: list[PoolEntry],
-                  caps: list[CapRecord]) -> list[date]:
-    """Every calendar session from the data's first selected session to its last, oldest first.
-    `pool_cap.csv` holds a row for every session selection ran on, also those without a
-    candidate, so a quiet stretch at either end still counts."""
-    selected = [c.session_date for c in caps] + [e.session_date for e in pool]
-    if not selected:
-        raise BacktestError("the pool and pool_cap.csv are empty")
-    return [d.ny_date for d in fetch.sessions_between(calendar, min(selected), max(selected))]
+    return [d.ny_date for d in before] + [last]
 
 
 def run_backtest(cfg: Config, settings: BacktestSettings, replay_settings: ReplaySettings,
-                 out: Path, results: Path, strategy_module: str, values_path: Path,
+                 root: Path, results: Path, strategy_module: str, values_path: Path,
                  last_session_count: int | None = None, end_day: date | None = None,
                  live: bool = False) -> None:
-    def check(what: str, dates: Iterable[date]) -> None:
-        if not live:
-            refuse_sealed(what, days=dates)
-
+    """`root`: the backtest's folder, as the nightly job keeps it."""
     calendar_dir = (cfg.root / cfg.session.calendar_file).parent
     calendar = SessionCalendar.load(calendar_dir)
     with open(values_path, "rb") as handle:
         values = tomllib.load(handle)
     factory(strategy_module, values)  # refuse bad values before any work
-    pool = read_pool(out / POOL_FILE)
-    caps = read_caps(out / CAP_FILE)
-    window: list[date] | None = None
+    folder = root / BACKTEST_DAYS
     if end_day is not None and last_session_count is None:
         raise BacktestError("--end-day needs --last-sessions")
+    if end_day is not None and not live:
+        refuse_sealed("--end-day", days=[end_day])
+    days = strategy_days(folder, live=live)
+    if not days:
+        raise BacktestError(f"no day of the backtest can be replayed in {root.name}/"
+                            f"{BACKTEST_DAYS}")
+    window: list[date] | None = None
     if last_session_count is not None:
-        pool, window = last_sessions(calendar, pool, last_session_count,
-                                     cfg.market_data.history_max_lookback_days, end_day)
-        caps = [c for c in caps if c.session_date in set(window)]
+        window = last_sessions(calendar, days, last_session_count,
+                               cfg.market_data.history_max_lookback_days, end_day)
+        days = [d for d in days if d in set(window)]
     # The hold-out splits on these dates, fixed before any symbol is chosen or refused.
-    sessions = window if window is not None else data_sessions(calendar, pool, caps)
-    check("the replayed window", [*sessions, *(e.session_date for e in pool),
-                                  *(c.session_date for c in caps)])
-    days, skipped = tradable_days(cfg, calendar, pool, out, replay_settings.history_sessions,
-                                  settings.split_tolerance_percent, check)
-    tasks = [Task(symbol, out / fetch.MINUTES_DIR / f"{symbol}.jsonl", tuple(sorted(d)),
-                  strategy_module, values, settings.gainer_change_percent, calendar_dir,
-                  cfg, replay_settings) for symbol, d in sorted(days.items())]
-    if not tasks:
-        raise BacktestError("no pool day has complete history")
-    print(f"run: {sum(len(t.pool_days) for t in tasks)} symbol-days over {len(tasks)} symbols, "
-          f"{len(skipped)} skipped, {settings.workers} workers")
-    with ProcessPoolExecutor(max_workers=settings.workers) as pool_executor:
-        outcomes = list(pool_executor.map(run_symbol, tasks))
-    parts = [part for part, _ in outcomes if part is not None]
-    refused = [row for _, rows in outcomes for row in rows]
-    skipped = skipped + refused
+    sessions = window if window is not None else [
+        d.ny_date for d in sessions_between(calendar, days[0], days[-1])]
+    if not live:
+        refuse_sealed("the replayed window", days=sessions)
+    tasks = [Task(day, folder, live, strategy_module, values, settings.gainer_change_percent,
+                  calendar_dir, cfg, replay_settings) for day in days]
+    print(f"run: {len(tasks)} days, {settings.workers} workers")
+    with ProcessPoolExecutor(max_workers=settings.workers) as executor:
+        outcomes = list(executor.map(run_day, tasks))
+    parts = [part for o in outcomes for part in o.parts]
+    skipped = [row for o in outcomes for row in o.skipped]
     if not parts:
-        raise BacktestError("every pool day was refused by the replay engine")
+        raise BacktestError(f"none of {sum(len(o.symbols) for o in outcomes)} stock-days could be "
+                            "replayed")
     merged = merge(parts)
     results.mkdir(parents=True, exist_ok=True)
     write_all(merged, results, replay_settings.output_decimal_places)
@@ -267,14 +205,13 @@ def run_backtest(cfg: Config, settings: BacktestSettings, replay_settings: Repla
         writer = csv.DictWriter(handle, fieldnames=("symbol", "session_date", "cause"))
         writer.writeheader()
         writer.writerows(skipped)
-    traded_days = sum(len(t.pool_days) for t in tasks) - len(refused)
     recent = None
     if window is not None:
-        gone = {(r["symbol"], r["session_date"]) for r in refused}
-        replayed = {d for s, ds in days.items() for d in ds if (s, d.isoformat()) not in gone}
-        recent = report.LastSessions(last_session_count, window[0], window[-1],
-                                     sum(1 for d in window if d not in replayed))
-    text = report.write_report(merged, pool, caps, traded_days, skipped, cfg, settings,
+        replayed = sum(1 for o in outcomes if o.parts)
+        recent = report.LastSessions(len(window), window[0], window[-1], len(window) - replayed)
+    stock_days = [(task.day, symbol) for task, o in zip(tasks, outcomes, strict=True)
+                  for symbol in o.symbols]
+    text = report.write_report(merged, stock_days, len(parts), skipped, cfg, settings,
                                replay_settings, results, sessions, recent)
     print(text)
 

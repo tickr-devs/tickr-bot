@@ -414,7 +414,7 @@ class ApiConfig:
     price_after_minutes: tuple[int, ...]
     after_r_decimal_places: int
     lab_replay_sessions: int
-    lab_replay_data_dir: str
+    backtest_dir: str
     lab_replay_results_dir: str
     lab_replay_niceness: int
     lab_replay_outside_session_only: bool

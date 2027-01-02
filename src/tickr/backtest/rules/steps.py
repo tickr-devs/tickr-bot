@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from tickr import config
+from tickr.backtest.days import list_days
 from tickr.backtest.errors import BacktestRefused
 from tickr.backtest.rules.book import RuleBook, load_book, parse_rules
-from tickr.backtest.rules.days import list_days
 from tickr.backtest.rules.importer import Inputs, import_days
 from tickr.backtest.rules.settings import Settings, load_settings
 from tickr.backtest.rules.store import ResultStore, backtest

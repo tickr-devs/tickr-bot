@@ -749,8 +749,7 @@ def documents() -> dict[str, object]:
             # Friday night stopped before the 429 window cleared: the data still ends Thursday.
             NightlyFetchJobV1(T0 + timedelta(days=4, hours=21), None, 0,
                               "stopped at 2026-11-23T12:30:00+00:00, before the next session "
-                              "([backtest] nightly_stop_minutes_before_open); current is "
-                              "unchanged"),
+                              "([backtest] nightly_stop_minutes_before_open)"),
             next_session=NextSessionV1(DAY + timedelta(days=7),
                                        datetime(2026, 11, 23, 14, 30, tzinfo=UTC),
                                        datetime(2026, 11, 23, 21, 0, tzinfo=UTC),

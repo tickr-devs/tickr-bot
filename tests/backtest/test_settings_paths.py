@@ -88,7 +88,7 @@ def test_research_reads_the_replay_settings_beside_its_config(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize(("line", "unfit", "cause"), [
-    ("nightly_start_sessions = 20", "nightly_start_sessions = 1", "lab_replay_sessions"),
+    ("nightly_sessions = 20", "nightly_sessions = 1", "lab_replay_sessions"),
     ("nightly_min_free_disk_mb = 5000", "nightly_min_free_disk_mb = 1", "min_free_disk_mb"),
 ])
 def test_nightly_refuses_settings_that_do_not_fit_the_bot_before_any_source(

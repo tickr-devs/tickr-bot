@@ -6,7 +6,7 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass, fields
 from datetime import date, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from tickr.backtest.errors import BacktestRefused
@@ -42,7 +42,6 @@ class DaySettings:
 class RunSettings:
     """Each field is the key of the same name in [runs]; its comment there says what it is."""
 
-    folder: str
     run_niceness: int
     backtest_outside_session_only: bool
     line_points: int
@@ -121,10 +120,8 @@ def _runs(table: dict[str, Any]) -> RunSettings:
         value = table[f.name]
         if type(value).__name__ != f.type or (f.type == "int" and value <= 0):
             raise BacktestRefused("settings_invalid", f"[runs] {f.name}")
-    folder = PurePosixPath(table["folder"])
-    if folder.is_absolute() or ".." in folder.parts or not folder.parts \
-            or table["run_niceness"] > MAX_NICENESS or table["line_points"] < MIN_LINE_POINTS:
-        raise BacktestRefused("settings_invalid", "[runs] folder, run_niceness or line_points")
+    if table["run_niceness"] > MAX_NICENESS or table["line_points"] < MIN_LINE_POINTS:
+        raise BacktestRefused("settings_invalid", "[runs] run_niceness or line_points")
     return RunSettings(**table)
 
 
