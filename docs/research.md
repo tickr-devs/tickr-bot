@@ -62,7 +62,7 @@ that does not exist) is refused:
 - `live_commands`: the `backtest` downloads (`fetch-universe`, `fetch-daily`, `fetch-minutes`,
   `fetch-all`, `nightly`), which store data, choose the pool the Lab replays and report no result,
   and `backtest lab`, the replay the API starts for the app's Lab. They run on any day; the
-  commands above and the advisor refuse their files by date.
+  commands above refuse their files by date.
 
 The API shows the operator the bot's recent days (observers, what-if) through the Python functions,
 not these commands, so the checks sit in the command entry points.
@@ -84,8 +84,6 @@ output written); a sealed day is never dropped while the rest is reported.
 | `backtest run` | every session of the window, every pool day, every bar of a minute file it reads | - |
 | `backtest select` | `--first..--last` and the earlier session it compares with | - |
 | the replay's `measured_slippage_file` (every command that simulates fills) | every day in its `days`; a file without them | - |
-| `tickr.advisor --days` | every day named (before a file is opened), every decision and bar in their files | - |
-| `tickr.advisor --backtest`, `tickr.advisor.judge` | the report's window; the advisor also every trade, signal and minute bar | - |
 | `diff` | every decision of each record set | - |
 | `calibration`, `sizing` | every answer's `day` (the answers file must carry the column) | - |
 | `latency` | every captured quote (`--quotes` is market data and required, so in practice the whole command) | - |
@@ -223,7 +221,7 @@ check. Outputs: `diff.csv` and `diff_summary.json`.
 Known gap: live decisions see real L1 quotes, replayed ones a synthetic quote around the bar
 close, so quote-dependent checks (spread, cost rule) can differ for that reason alone.
 
-Hold-out rule (`docs/advisor.md`): when the candidate version was tuned on some days, a `diff`
+Hold-out rule: when the candidate version was tuned on some days, a `diff`
 or `whatif` over those days says nothing about the change; run it on other days.
 
 ## latency: quote latency from capture files
@@ -265,8 +263,8 @@ python -m tickr.research refusals --decisions decisions.jsonl \
 Counts recorded decisions per session date (in `session_timezone`), strategy, version, role
 and setup; nothing is replayed. Each row has a `kind`, a `name` and a `count`:
 
-- `first_failed_check`: IGNORE and WATCH decisions whose first failed check is `name` (the
-  same count as the advisor evidence; decisions where every check passed are not counted);
+- `first_failed_check`: IGNORE and WATCH decisions whose first failed check is `name`
+  (decisions where every check passed are not counted);
 - `platform_refusal`: ENTERs refused at admission, `name` = `refusal_cause`;
 - `enter`: ENTERs by admission, `name` = `taken`, `refused` or `not_evaluated`.
 

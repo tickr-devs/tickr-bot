@@ -406,7 +406,6 @@ class ApiConfig:
     journal_rows: int
     start_bot_command: tuple[str, ...]
     start_bot_timeout_seconds: Decimal
-    advisor_runs: int
     watching_closeness_decimal_places: int
     check_decimal_places: int
     flow_change_pct_decimal_places: int
@@ -489,23 +488,6 @@ class ObserversConfig:
     decisions_dir: str
     forget_symbol_seconds: Decimal
     history_sends_per_pass: int
-
-
-@dataclass(frozen=True)
-class AdvisorConfig:
-    api_key_variable: str
-    model: str
-    effort: str
-    max_output_tokens: int
-    request_timeout_seconds: int
-    min_days: int
-    max_changes: int
-    max_evidence_bytes: int
-    proposals_dir: str
-    backtest_min_fitting_trades: int
-    backtest_price_edges_usd: tuple[Decimal, ...]
-    backtest_stop_distance_edges_percent: tuple[Decimal, ...]
-    backtest_excursion_edges_r: tuple[Decimal, ...]
 
 
 @dataclass(frozen=True)
@@ -855,7 +837,6 @@ class Config:
     market_data: MarketDataConfig
     chart: ChartConfig
     observers: ObserversConfig
-    advisor: AdvisorConfig
     model: ModelConfig
     confidence_sizing: SizingConfig
     massive: MassiveConfig
@@ -911,7 +892,6 @@ _SECTIONS: dict[str, type] = {
     "market_data": MarketDataConfig,
     "chart": ChartConfig,
     "observers": ObserversConfig,
-    "advisor": AdvisorConfig,
     "model": ModelConfig,
     "confidence_sizing": SizingConfig,
     "massive": MassiveConfig,
@@ -1919,7 +1899,7 @@ def key_variables(config: Config, environment: str) -> tuple[str, str, str, str,
 def credential_variables(config: Config) -> frozenset[str]:
     """The NAMES of every environment variable the configuration says holds a credential or a
     private detail (rule 4): processes that need none of them are started without them."""
-    names = {config.advisor.api_key_variable, config.massive.api_key_variable,
+    names = {config.massive.api_key_variable,
              config.massive.files_key_id_variable, config.massive.files_secret_variable}
     names |= {name for name in (config.alerts.bot_token_variable,
                                 config.alerts.chat_id_variable,

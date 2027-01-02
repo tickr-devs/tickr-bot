@@ -1010,9 +1010,6 @@ journal_rows = 40
 start_bot_command = ["python", "-m", "tickr.runtime", "--config", "/app/config/bot.toml", "request-start", "--cause", "start-bot"]
 # Seconds POST /commands/start-bot waits for start_bot_command to return before answering 503; read by the api server.
 start_bot_timeout_seconds = 10
-# Newest AI advisor runs GET /advisor returns (folders under [advisor] proposals_dir, newest first; its
-# `awaiting_review` counts them all); count; read by the api server.
-advisor_runs = 20
 # Decimal places of GET /watching `closeness` (0..1, rounded down); read by the api server.
 watching_closeness_decimal_places = 4
 # Decimal places of check measured and threshold values in /watching, /explain, /decisions and
@@ -1189,39 +1186,6 @@ forget_symbol_seconds = 600
 # at once. Not counted: a symbol whose running series serves every observer (a copy of it is sent, no history read);
 # count; read by observers.runner.
 history_sends_per_pass = 30
-
-[advisor]
-# NAME of the environment variable holding the Anthropic API key (the SDK reads it itself; only ANTHROPIC_API_KEY works);
-# presence is checked, the value is never read, printed or stored; read by advisor.client.
-api_key_variable = "ANTHROPIC_API_KEY"
-# Claude model that writes proposals (Anthropic model id); read by advisor.client.
-model = "claude-opus-5-5"
-# Effort level for the proposal request: low, medium, high, xhigh or max; read by advisor.client.
-effort = "high"
-# Maximum output tokens of one proposal response (streamed); read by advisor.client.
-max_output_tokens = 64000
-# Seconds one proposal request may take before it fails (no retry of a failed proposal run); read by advisor.client.
-request_timeout_seconds = 900
-# Fewest recorded trading days the advisor accepts as evidence; fewer = refused; read by advisor.run.
-min_days = 5
-# Most strategy.toml values one proposal may change; more = the proposal is refused; read by advisor.proposal.
-max_changes = 3
-# Largest evidence bundle sent to the model, bytes of JSON; larger = refused, never cut; read by advisor.run.
-max_evidence_bytes = 400000
-# Proposals folder relative to [run] data_dir; one sub-folder per run; read by advisor.run.
-proposals_dir = "proposals"
-# Backtest mode (--backtest): fewest simulated trades in the fitting period (before the report's hold-out) the advisor
-# accepts as evidence; fewer = refused; count; read by advisor.backtest_evidence.
-backtest_min_fitting_trades = 30
-# Backtest mode: entry-price bucket edges of the evidence breakdown, USD, increasing (below the first, between edges,
-# at or above the last); read by advisor.backtest_evidence.
-backtest_price_edges_usd = [5, 20, 50]
-# Backtest mode: bucket edges of the stop distance (entry - stop) / entry, percent, increasing; read by
-# advisor.backtest_evidence.
-backtest_stop_distance_edges_percent = [1, 2, 4, 8]
-# Backtest mode: bucket edges, in R, of the best price reached while a trade was open and of the best price after a
-# stop exit until the session end, both measured from the entry, increasing; read by advisor.backtest_evidence.
-backtest_excursion_edges_r = [0, 0.5, 1, 2, 3]
 
 [model]
 # Trained model switch (backlog R24..R26): true = the trained model decides entries; false = it is not loaded and the

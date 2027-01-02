@@ -60,27 +60,6 @@ def _stop_at_load(monkeypatch, module, name: str, error: type[Exception]) -> lis
     return seen
 
 
-def test_the_advisor_reads_both_settings_beside_its_config(tmp_path, monkeypatch, capsys):
-    from tickr.advisor import __main__ as advisor_cli
-    from tickr.replay.errors import ReplayError
-    from tickr.research.errors import ResearchError
-
-    research = _stop_at_load(monkeypatch, advisor_cli, "load_research_settings", ResearchError)
-    replay = _stop_at_load(monkeypatch, advisor_cli, "load_settings", ReplayError)
-    monkeypatch.chdir(tmp_path)
-    bot = str(ROOT / "config" / "bot.toml")
-    def client(_settings):  # no model is reached: the loader refuses first
-        return object()
-
-    assert advisor_cli.main(["--config", bot, "--days", "2026-12-04"], client) == 2
-    assert research == [ROOT / "config" / "research.toml"]
-    assert advisor_cli.main(["--config", bot, "--backtest", str(tmp_path / "results"),
-                             "--backtest-data", str(tmp_path / "data")], client) == 2
-    assert replay == [ROOT / "config" / "replay.toml"]
-    assert all(p.is_file() for p in research + replay)
-    assert capsys.readouterr().err.count("stop here") == 2
-
-
 def test_the_replay_reads_its_settings_beside_its_config(tmp_path, monkeypatch, capsys):
     from tickr.replay import __main__ as replay_cli
     from tickr.replay.errors import ReplayError

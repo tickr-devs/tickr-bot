@@ -1,5 +1,5 @@
 """The nightly backtest data (data/nightly, the Lab's replay folder) holds sessions of the model's
-sealed exam period. Only the old strategy's Lab and what-if read it: no model, advisor, research,
+sealed exam period. Only the old strategy's Lab and what-if read it: no model, research,
 replay or training code may name that folder or the settings that point at it."""
 
 from __future__ import annotations
@@ -8,8 +8,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-GUARDED = [ROOT / "src" / "tickr" / "model", ROOT / "src" / "tickr" / "advisor",
-           ROOT / "src" / "tickr" / "advisor_files.py", ROOT / "src" / "tickr" / "research",
+GUARDED = [ROOT / "src" / "tickr" / "model",
+           ROOT / "src" / "tickr" / "research",
            ROOT / "src" / "tickr" / "replay", ROOT / "ops" / "aws" / "training"]
 # The folder's settings and names: [api] lab_replay_data_dir, [runtime] nightly_fetch_out and
 # nightly_fetch_seed, the job's folder constants, and the folder name itself.
@@ -25,7 +25,7 @@ def _files():
                     (p for p in sorted(root.rglob("*")) if p.suffix in SUFFIXES))
 
 
-def test_no_model_advisor_research_replay_or_training_code_reads_the_nightly_folder():
+def test_no_model_research_replay_or_training_code_reads_the_nightly_folder():
     hits = [f"{path.relative_to(ROOT)}:{number}"
             for path in _files()
             for number, line in enumerate(path.read_text("utf-8").splitlines(), 1)

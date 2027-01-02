@@ -24,8 +24,6 @@ REFUSALS = frozenset({
     "tickr.runtime.push_tokens.StoreError",
     "tickr.runtime.push_tokens.OldSchema",
     "tickr.api.devices.ReservedName",
-    "tickr.api.advisor.Unreadable",
-    "tickr.api.advisor.DecisionRefused",
     "tickr.api.cleanday._Unreadable",
     "tickr.api.history.HistoryUnavailable",
     "tickr.api.settled.PastDayBuildFailed",

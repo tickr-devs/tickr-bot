@@ -557,39 +557,6 @@ FIELD_SAMPLES = {
     "flow binding_cause": (
         "not proven by the record: the planned loss, the notional cap or the daily room",),
     "chart cause": ("no 5m bars from massive for ABCD in range 1d",),
-    "advisor runs cause": (
-        "no advisor run yet: the proposals folder does not exist",
-        "proposals folder unreadable (PermissionError)",
-    ),
-    "advisor unreadable run cause": (
-        "the folder name is not <UTC time>-<strategy name>",
-        "folder unreadable (PermissionError)",
-        "no run.json (a run written before the apps read runs, or an interrupted one)",
-        "run.json: KeyError: 'summary'",
-        "judge-a.json: JSONDecodeError",
-        "decision.json is not tickr-advisor-decision-v1",
-    ),
-    "advisor run cause": (
-        "answer is not JSON: Expecting value",
-        "answer does not match the proposal schema",
-        "changes is not a list",
-        "5 changes proposed, at most 3 allowed",
-        "malformed change: {'key': 'x'}",
-        "[entry] min_volume changed twice",
-        "[strategy] version: [strategy] name and version are not the model's to change",
-        "[entry] nope: no such key in the base strategy.toml",
-        "[entry] min_volume: not a TOML value: 'abc'",
-        "[entry] min_volume: new value 'x' is a string, current is integer",
-        "[entry] min_volume: new value equals the current value 100",
-        "no changes, no idea and no no_change_reason",
-        "new_strategy_idea does not match the schema",
-        "new_strategy_idea lacks hypothesis, entry_rule",
-        "new_strategy_idea name 'Idea' is not like 'name-v1'",
-        "/repo/strategies/x/strategy.toml: version 'v2' is not a whole number",
-        "no strategy folder named price-action under /repo/strategies",
-        "[entry] min_volume changed twice; [entry] nope: no such key in the base strategy.toml",
-        "my-idea-v2: no module for strategy 'my-idea' in strategy_modules",
-    ),
     "command record cause": (
         "read after stop-bot 7c1e: the bot is stopping",
         "expired: requested 400 s ago (limit 300 s); steps done: entry-stop-on, "
@@ -659,14 +626,15 @@ def test_an_emergency_step_carries_its_own_code():
 
 
 def test_a_quoted_refusal_in_no_known_shape_reads_as_the_fields_fallback():
-    """A nightly fetch or an advisor run can quote any refusal of a deeper layer: the whole
-    text becomes the fallback's `detail`, so the apps still put it in a sentence."""
+    """A nightly fetch can quote any refusal of a deeper layer: the whole text becomes the
+    fallback's `detail`, so the apps still put it in a sentence."""
     deep = "fetch: the history source answered 503"
     assert reasons.prose_reasons_or(deep, reasons.NIGHTLY_REFUSED) == (
         reasons.Reason(reasons.NIGHTLY_REFUSED, {"detail": deep}),)
-    assert reasons.prose_reasons_or("", reasons.ADVISOR_REFUSED) == ()
-    assert reasons.prose_reasons_or("nothing open", reasons.ADVISOR_REFUSED) == (
+    assert reasons.prose_reasons_or("nothing open", reasons.NIGHTLY_REFUSED) == (
         reasons.Reason("nothing_open"),)
+    assert reasons.prose_reasons_or("", reasons.NIGHTLY_REFUSED) == ()
+    assert reasons.prose_reasons_or(None, reasons.NIGHTLY_REFUSED) == ()
     run = contract.to_jsonable(contract.NightlyFetchJobV1(None, None, None, deep))
     assert run["cause_codes"] == [{"code": reasons.NIGHTLY_REFUSED, "params": {"detail": deep}}]
 
@@ -706,11 +674,6 @@ CAUSE_WRITERS = (
     ("chartfeed.py", "FEED_SILENT", ()),
     ("chartfeed.py", "CHART_OFF", ()),
     ("chartfeed.py", "run", ("=cause", "write_state")),
-    ("api/advisor.py", "NO_FOLDER", ()), ("api/advisor.py", "advisor_document", ("AdvisorRunsV1",)),
-    ("api/advisor.py", "read_run", ("Unreadable",)), ("api/advisor.py", "_json", ("Unreadable",)),
-    ("advisor/proposal.py", "parse_reply", ("AdvisorError", "append")),
-    ("advisor/proposal.py", "_idea", ("append",)),
-    ("advisor/proposal.py", "next_version", ("AdvisorError",)),
     ("runtime/service.py", "CLOSE_IN_PROGRESS", ()),
     ("runtime/service.py", "process_commands", ("_record",)),
     ("runtime/service.py", "_close_interrupted", ("_record",)),

@@ -29,7 +29,7 @@ CALENDAR = SessionCalendar.load((ROOT / CFG.session.calendar_file).parent)
 OPEN = datetime(2026, 11, 17, 4, 0, tzinfo=NEW_YORK)
 START = OPEN - timedelta(minutes=CFG.model.process_lead_minutes)
 WAIT = 30.0  # seconds a test waits for a child before it fails (a spawned one imports first)
-CANARY = CFG.alerts.bot_token_variable or CFG.advisor.api_key_variable
+CANARY = CFG.alerts.bot_token_variable
 MASSIVE = CFG.massive.api_key_variable
 CHILD = (sys.executable, str(Path(__file__).with_name("model_child.py")))
 

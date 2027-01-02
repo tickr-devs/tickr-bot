@@ -388,8 +388,6 @@ _WIRE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"
 _ERROR = r"[A-Z][A-Za-z]*(?:Error|Exception|Refused|Unavailable|Journal)"
 # The Start button's note that it cleared the operator stop (api/botstart.py).
 _STOP_CLEARED = r" \(the operator stop was cleared, so the next scheduled start runs\)"
-# A strategy.toml key an advisor answer names: `[section] key` (advisor/proposal.py).
-_KEY = r"\[(?P<section>[^\]]*)\] (?P<key>\S+)"
 
 # Causes the API writes itself (api/history, after, observer_results, cleanday, performance,
 # contract closeness). Wire times in them are given as HH:MM New York.
@@ -701,35 +699,6 @@ _PROSE = _shapes(
     ("query_parameter_twice", r"query parameter '(?P<name>[^']*)' given twice"),
     ("query_parameter_empty", r"query parameter '(?P<name>[^']*)' is empty"),
     ("query_parameters_missing", r"missing query parameters: (?P<names>.+)"),
-    # the AI advisor's folder and an answer it refused (api/advisor.py, advisor/proposal.py);
-    # any other refusal of a run is `advisor_refused`
-    ("no_advisor_runs", r"no advisor run yet: the proposals folder does not exist"),
-    ("proposals_unreadable", r"proposals folder unreadable \((?P<error>\w+)\)"),
-    ("run_folder_misnamed", r"the folder name is not <UTC time>-<strategy name>"),
-    ("run_folder_unreadable", r"folder unreadable \((?P<error>\w+)\)"),
-    ("run_file_missing", r"no (?P<file>[\w.-]+\.json) \(a run written before the apps read runs, "
-                         r"or an interrupted one\)"),
-    ("run_file_invalid", r"(?P<file>[\w.-]+\.json): (?P<error>\w+)(?:: .*)?"),
-    ("run_file_wrong_schema", r"(?P<file>[\w.-]+\.json) is not (?P<schema>\S+)"),
-    ("answer_not_json", r"answer is not JSON: (?P<detail>.+)"),
-    ("answer_off_schema", r"answer does not match the proposal schema"),
-    ("changes_not_list", r"changes is not a list"),
-    ("too_many_changes", r"(?P<count>[0-9]+) changes proposed, at most (?P<max>[0-9]+) allowed"),
-    ("change_malformed", r"malformed change: (?P<detail>.+)"),
-    ("change_twice", _KEY + r" changed twice"),
-    ("change_fixed_section",
-     _KEY + r": \[strategy\] name and version are not the model's to change"),
-    ("change_unknown_key", _KEY + r": no such key in the base strategy\.toml"),
-    ("change_not_toml", _KEY + r": not a TOML value: (?P<value>.+)"),
-    ("change_other_kind",
-     _KEY + r": new value (?P<value>.+) is a (?P<kind>\w+), current is (?P<current_kind>\w+)"),
-    ("change_same_value", _KEY + r": new value equals the current value (?P<value>.+)"),
-    ("answer_empty", r"no changes, no idea and no no_change_reason"),
-    ("idea_off_schema", r"new_strategy_idea does not match the schema"),
-    ("idea_incomplete", r"new_strategy_idea lacks (?P<fields>.+)"),
-    ("idea_name_wrong", r"new_strategy_idea name (?P<name>.+) is not like 'name-v1'"),
-    ("version_not_whole", r"(?P<file>.+): version (?P<version>.+) is not a whole number"),
-    ("no_strategy_named", r"no strategy folder named (?P<strategy>\S+) under (?P<folder>.+)"),
     # an operator command's outcome (runtime/service.py) and a command file the bot refused
     # (api/contract.read_inbox); an emergency's steps are `command_step`
     ("command_after_stop", r"read after stop-bot (?P<command>\S+): the bot is stopping"),
@@ -890,16 +859,15 @@ def prose_reasons(text: str | None) -> tuple[Reason, ...]:
     return tuple(found)
 
 
-# Causes whose writer can quote any refusal of a deeper layer (a nightly fetch's BacktestError,
-# an advisor run's AdvisorError): a text in no known shape reads as one of these, the whole text
-# its `detail`, so the apps always have a sentence to put it in.
+# Causes whose writer can quote any refusal of a deeper layer (a nightly fetch's BacktestError): a
+# text in no known shape reads as one of these, the whole text its `detail`, so the apps always have
+# a sentence to put it in.
 NIGHTLY_REFUSED = "nightly_refused"
-ADVISOR_REFUSED = "advisor_refused"
 
 
 def prose_reasons_or(text: str | None, otherwise: str) -> tuple[Reason, ...]:
     """`prose_reasons`, or one `otherwise` reason with the whole text as `detail` when any part
-    is in no known shape; none for an empty text (an advisor run that was not refused)."""
+    is in no known shape; none for an empty text."""
     if not text:
         return ()
     found = prose_reasons(text)

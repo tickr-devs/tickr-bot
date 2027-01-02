@@ -1,6 +1,6 @@
 # Planned API for backlog screens
 
-The design canvas draws four screens that the bot cannot serve yet (boards marked BACKLOG in the
+The design canvas draws three screens that the bot cannot serve yet (boards marked BACKLOG in the
 backlog row: macOS and iOS each). This file says what each one needs from the local API, so the
 work that builds it starts from the screen. Nothing here exists yet; `docs/api.md` stays the
 contract of what does. When an item is built, its section moves to `docs/api.md` with its schema,
@@ -11,28 +11,7 @@ Nothing here sends anything to the broker from the API process, and nothing here
 change the trading configuration: Sandbox/Production, limits and strategies stay in
 `config/bot.toml` (rules 5 and 6).
 
-## 1. AI advisor proposal
-
-Screens: Strategy lab › Advisor proposal (Mac), Lab › proposal (iOS). The list of runs, a
-pipeline (proposed, judged on the hold-out, your decision, observer by config edit, active by
-config edit), the parameter diff with the advisor's reason per change, the hold-out check (mean R
-of base and candidate with their intervals around 0, total R, win rate, profit factor), the fitting
-period struck through as "no evidence", the new-strategy idea as text, and Report / Reject /
-Accept.
-
-Contract: owned by the advisor-in-the-apps work (`GET /advisor` → `advisor-runs-v1`,
-`POST /advisor/decision`), not defined here. The design relies on these properties of it:
-
-- **Accept and Reject record the owner's decision only.** They never copy, start or activate a
-  strategy. The screen says so; running a version as an observer or as the active strategy stays an
-  edit of `config/bot.toml` on the Mac (rule 8).
-- Every number is simulated and is labelled so on screen.
-- Per change: section, key, current value, proposed value, reason. Direction (up/down) is derived.
-- Per judge: candidate and base verdict codes (`edge`, `negative_edge`, `no_evidence`, `too_few`),
-  hold-out stats including `mean_r_interval`, and the fitting stats shown as no evidence.
-- On iOS, Accept asks for Face ID first (client-side only, as for other commands).
-
-## 2. Trailing stop
+## 1. Trailing stop
 
 Screens: the position card and its risk band (Mac Overview, iOS Positions › position). A dashed
 stepped stop line on the price chart that only moves up, a dot at each replace, the band from
@@ -76,14 +55,14 @@ Journal rows: `stop-replace-intent` before the send, `order-attempted` around it
 when a read confirms it, exactly as for other orders (rule 3). An alert kind `stop-replaced`
 (info) is added for the notification settings below.
 
-## 3. Production gate
+## 2. Production gate
 
 Built: `GET /readiness` (`readiness-v1`), see `docs/api.md`. Not built yet: the
 checklist item `backtest_verdict` (the latest `judge` verdict of the active strategy) and the
 apps' screens. There is no route that writes the authorization file: the owner writes it on the
 server (`tickr authorize-environment`).
 
-## 4. Notification settings
+## 3. Notification settings
 
 Screens: Settings › Notifications (Mac), Settings › Safety (iOS). Channels (Mac notification,
 iMessage, iPhone push), a matrix of alert kinds by channel with switches, critical kinds locked on,
@@ -100,7 +79,7 @@ Built so far (bot and API side): `GET /alerts` without `recent`, and `PUT /alert
 | Key | Type | Meaning |
 |---|---|---|
 | `channels` | list | `{kind: mac \| imessage \| push, configured, cause}`; `configured` comes from preflight's checks (Tickr.app present, the iMessage variable set: name only). |
-| `kinds` | list | Every `AlertKind` (`runtime/alerts.py`) plus `fill`, `stop-replaced`, `advisor-proposal`: `{kind, group: critical \| trading \| day \| lab, locked, channels: {mac, imessage, push}}`. |
+| `kinds` | list | Every `AlertKind` (`runtime/alerts.py`) plus `fill`, `stop-replaced`: `{kind, group: critical \| trading \| day \| lab, locked, channels: {mac, imessage, push}}`. |
 | `recent` | list | The latest `[api] alerts_recent_rows` (new config key) alerts from the journal: `{at, kind, text, code, params, deliveries: [{channel, outcome: shown \| sent \| failed \| suppressed}]}`. |
 
 `locked` is true for kinds that need the owner now (`unprotected-position`, `stop-rejected`,
@@ -127,4 +106,4 @@ deliveries. `202`. Rate-limited by the existing `[alerts] dedupe_window_seconds`
 
 Trailing stop first (backlog T1, trading-critical, needs the probe and an independent
 review). Then notifications (helps unattended running), then the Production readiness view (before
-the enabling day). The advisor endpoints are already in progress in their own work.
+the enabling day).

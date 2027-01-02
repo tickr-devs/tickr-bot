@@ -21,7 +21,7 @@ In v1:
 - Recording of every decision and all market inputs for later analysis.
 - A small local API with state and operator commands, and a minimal status screen on top of it.
 
-Not in v1 (see backlog): trailing stop and stop tightening, extended hours, shorts, several positions enabled, observers running live, replay of other strategy versions, reports, AI advisor, the macOS/iOS app, Production enablement.
+Not in v1 (see backlog): trailing stop and stop tightening, extended hours, shorts, several positions enabled, observers running live, replay of other strategy versions, reports, the macOS/iOS app, Production enablement.
 
 ## 3. Architecture
 

@@ -557,23 +557,7 @@
     "trades"
    ]
   ],
-  "advisor_refused": [
-   [
-    "detail"
-   ]
-  ],
   "all_checks_passed": [
-   []
-  ],
-  "answer_empty": [
-   []
-  ],
-  "answer_not_json": [
-   [
-    "detail"
-   ]
-  ],
-  "answer_off_schema": [
    []
   ],
   "api_without_config": [
@@ -756,55 +740,6 @@
    [
     "detail"
    ]
-  ],
-  "change_fixed_section": [
-   [
-    "key",
-    "section"
-   ]
-  ],
-  "change_malformed": [
-   [
-    "detail"
-   ]
-  ],
-  "change_not_toml": [
-   [
-    "key",
-    "section",
-    "value"
-   ]
-  ],
-  "change_other_kind": [
-   [
-    "current_kind",
-    "key",
-    "kind",
-    "section",
-    "value"
-   ]
-  ],
-  "change_same_value": [
-   [
-    "key",
-    "section",
-    "value"
-   ]
-  ],
-  "change_twice": [
-   [
-    "key",
-    "section"
-   ]
-  ],
-  "change_unknown_key": [
-   [
-    "key",
-    "section"
-   ]
-  ],
-  "changes_not_list": [
-   []
   ],
   "chart_bar_outside_sessions": [
    [
@@ -1098,19 +1033,6 @@
     "host"
    ]
   ],
-  "idea_incomplete": [
-   [
-    "fields"
-   ]
-  ],
-  "idea_name_wrong": [
-   [
-    "name"
-   ]
-  ],
-  "idea_off_schema": [
-   []
-  ],
   "identity_differs": [
    [
     "folder"
@@ -1237,9 +1159,6 @@
    ]
   ],
   "no_account_file": [
-   []
-  ],
-  "no_advisor_runs": [
    []
   ],
   "no_backtest_data": [
@@ -1388,12 +1307,6 @@
     "folder"
    ]
   ],
-  "no_strategy_named": [
-   [
-    "folder",
-    "strategy"
-   ]
-  ],
   "no_trades": [
    []
   ],
@@ -1488,11 +1401,6 @@
     "value"
    ]
   ],
-  "proposals_unreadable": [
-   [
-    "error"
-   ]
-  ],
   "query_malformed": [
    [
     "detail"
@@ -1580,35 +1488,10 @@
   "row_without_price": [
    []
   ],
-  "run_file_invalid": [
-   [
-    "error",
-    "file"
-   ]
-  ],
-  "run_file_missing": [
-   [
-    "file"
-   ]
-  ],
   "run_file_unreadable": [
    [
     "error",
     "file"
-   ]
-  ],
-  "run_file_wrong_schema": [
-   [
-    "file",
-    "schema"
-   ]
-  ],
-  "run_folder_misnamed": [
-   []
-  ],
-  "run_folder_unreadable": [
-   [
-    "error"
    ]
   ],
   "run_without_report": [
@@ -1797,12 +1680,6 @@
   "token_required": [
    []
   ],
-  "too_many_changes": [
-   [
-    "count",
-    "max"
-   ]
-  ],
   "trades_left_open": [
    [
     "count"
@@ -1862,12 +1739,6 @@
   ],
   "version_never_started": [
    []
-  ],
-  "version_not_whole": [
-   [
-    "file",
-    "version"
-   ]
   ],
   "watchdog_journal_unreadable": [
    [
