@@ -355,7 +355,7 @@ def _run(args: argparse.Namespace) -> dict:
     if args.command == "sizing":
         return _sizing(args, places)
     replay_settings = load_settings(args.replay_settings, _history_sessions(args))
-    clock_for = session_clock(args.config)
+    clock_for = session_clock(args.config, recorded=args.command in ("whatif", "observers"))
     places = replay_settings.output_decimal_places
     if args.command == "whatif":
         quantity = None

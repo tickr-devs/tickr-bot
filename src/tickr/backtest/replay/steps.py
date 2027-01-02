@@ -49,15 +49,18 @@ def platform_sizing(config_path: Path) -> SizingLimits:
     return SizingLimits.of(config.load(config_path).risk)
 
 
-def session_clock(config_path: Path) -> ClockFor:
-    """Each day's clock from bot.toml `[session]` and the calendar it names."""
+def session_clock(config_path: Path, *, recorded: bool = False) -> ClockFor:
+    """Each day's clock from bot.toml `[session]` and the calendar it names. Outside the regular
+    session a strategy is asked only when `[strategy] extended_hours_strategies` names it;
+    `recorded` decisions, which the bot already took, are replayed in every window."""
     cfg = config.load(config_path)
     if cfg.session.timezone != TIMEZONE_NAME:
         raise ReplayError(
             f"[session] timezone {cfg.session.timezone!r} is not the calendar's {TIMEZONE_NAME!r}"
         )
     calendar = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
-    return calendar_clock(calendar, cfg.session)
+    return calendar_clock(calendar, cfg.session,
+                          None if recorded else cfg.strategy.extended_hours_strategies)
 
 
 def add_step(steps: Any) -> None:

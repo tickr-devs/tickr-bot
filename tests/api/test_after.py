@@ -25,6 +25,7 @@ from tickr.observers.log import DecisionLog
 from tickr.research.records import Admission
 from tickr.research.whatif import simulate_one
 from tickr.strategy.base import Role
+from tickr.types import ExitReason
 
 from .schema_check import errors
 from .test_decisions import ACTIVE, BAR, ROOT, _write
@@ -277,20 +278,19 @@ def test_a_pre_market_signal_takes_its_prices_after_from_the_extended_bars(cfg):
     skipped = SkippedAfter(SimulationPaths.from_config(cfg), (1, 5), 4)
     records = log.records(DAY, role=Role.ACTIVE)
     later = DAY + timedelta(days=1)
-    # Only the pre-market's file: the points come from it; the what-if, which replays the
-    # regular session's bars, has none.
+    # Only the pre-market's file: the points and the what-if both come from it.
     extended = _extended_bars(cfg, BAR - 120 * M1, ["12.00", "12.10", "12.10", "12.10",
                                                     "12.10", "12.10", "12.20"])
     first, kept = skipped.document(DAY, later, records, log.path(DAY))
     (signal,) = first.signals
     assert kept and [(p.minutes, p.price, p.change_usd) for p in signal.prices_after] == [
         (1, Decimal("12.10"), Decimal("0.10")), (5, Decimal("12.10"), Decimal("0.10"))]
-    assert signal.what_if.cause == f"no captured bars for {DAY.isoformat()}"
-    # The regular session's file arrives: the what-if replays it, the points stay the
-    # pre-market's; a grown extended file alone also builds the answer again.
+    assert (signal.what_if.cause, signal.what_if.exit_reason) == (None, ExitReason.END_OF_DATA)
+    # The regular session's file arrives: the simulated trade goes on into it, the points stay
+    # the pre-market's; a grown extended file alone also builds the answer again.
     _capture(cfg)
     second = skipped.document(DAY, later, records, log.path(DAY))[0]
-    assert second is not first and second.signals[0].what_if.cause != signal.what_if.cause
+    assert second is not first and second.signals[0].what_if != signal.what_if
     assert second.signals[0].prices_after == signal.prices_after
     with open(extended, "a", encoding="utf-8") as handle:
         handle.write(json.dumps({"symbol": "ABCD", "start": (BAR - 113 * M1).isoformat(),

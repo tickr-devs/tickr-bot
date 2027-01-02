@@ -11,21 +11,24 @@ from decimal import Decimal
 import pytest
 
 from tickr.backtest import fetch
-from tickr.backtest.gate import RULE_GAINER, RULE_POOL, GainerGate
+from tickr.backtest.gate import RULE_GAINER, RULE_POOL, RULE_PREVIOUS, GainerGate
+from tickr.backtest.replay.clock import calendar_clock
 from tickr.backtest.replay.settings import load_settings as load_replay
 from tickr.backtest.report import bootstrap_interval, bot_view, price_bucket, stats
 from tickr.backtest.run import run_backtest
 from tickr.backtest.settings import load_settings
 from tickr.backtest.universe import CapRecord, PoolEntry, write_caps, write_pool
+from tickr.calendar import ny_date_of
 from tickr.data.capture import bar_record
 from tickr.strategy.base import Decision, SymbolContext, Verdict
 from tickr.strategy.price_action_v1 import dollar_volume_check
 from tickr.types import Bar
 
-from .helpers import ROOT, cfg, flat_bars, minute
+from .helpers import ROOT, calendar, cfg, flat_bars, minute
 
 PRIOR = [date(2026, 11, d) for d in (6, 9, 10, 11, 12)]
 TODAY = date(2026, 11, 13)
+CLOCK = calendar_clock(calendar(), replace(cfg().session, postmarket_enabled=True))
 SETTINGS = replace(load_settings(ROOT / "config" / "backtest.toml"), workers=1)
 
 
@@ -60,30 +63,61 @@ def rising(symbol: str, start: str, step: str, count: int, volume: str,
 
 
 def context(bars, prior):
-    return SymbolContext("ABCD", tuple(bars), tuple(tuple(p) for p in prior))
+    return SymbolContext("ABCD", tuple(bars), tuple(tuple(p) for p in prior),
+                         session_open=minute(ny_date_of(bars[-1].start), 0))
 
 
 def test_gate_asks_the_strategy_only_from_the_gainer_minute():
     prior = [flat_bars("ABCD", d, "20") for d in PRIOR]
     today = rising("ABCD", "20", "0.30", 10, "300000")  # +5% is 21.00: reached on bar 3
     spy = Spy()
-    gate = GainerGate(spy, [("ABCD", TODAY)], Decimal(5))
+    gate = GainerGate(spy, [("ABCD", TODAY)], Decimal(5), CLOCK)
     verdicts = [gate.evaluate(context(today[: i + 1], prior)) for i in range(10)]
     assert [d.checks[0].rule for d in verdicts[:3]] == [RULE_GAINER] * 3
     assert all(d.verdict is Verdict.WATCH for d in verdicts[3:]) and spy.asked == 7
     assert verdicts[0].strategy == "spy"
-    other_day = GainerGate(spy, [("ABCD", PRIOR[-1])], Decimal(5))
+    other_day = GainerGate(spy, [("ABCD", PRIOR[-1])], Decimal(5), CLOCK)
     assert other_day.evaluate(context(today, prior)).checks[0].rule == RULE_POOL
+
+
+def test_gate_measures_the_post_market_from_the_day_s_own_close():
+    """The bot's post-market list ranks by the change from today's regular close."""
+    prior = [flat_bars("ABCD", d) for d in PRIOR]
+    spy = Spy()
+    gate = GainerGate(spy, [("ABCD", TODAY)], Decimal(5), CLOCK)
+    regular = rising("ABCD", "10.00", "0.10", 10, "1000000")  # closes at 11.00, up 10%
+    for i in range(len(regular)):
+        gate.evaluate(context(regular[:i + 1], prior))
+    asked = spy.asked
+
+    evening = [replace(regular[-1], start=minute(TODAY, 400 + i), open=close, high=close,
+                       low=close, close=close)
+               for i, close in enumerate((Decimal("11.10"), Decimal("11.60")))]
+
+    def at(count):
+        return replace(context(evening[:count], prior), extended=True,
+                       session_open=minute(TODAY, 390))
+
+    assert gate.evaluate(at(1)).checks[0].rule == RULE_GAINER  # up 11% on the day, 1% since
+    assert spy.asked == asked
+    gate.evaluate(at(2))
+    assert spy.asked == asked + 1
+
+    # Without a regular bar of the day there is no base: refused, never the day before's close.
+    blind = GainerGate(spy, [("ABCD", TODAY)], Decimal(5), CLOCK)
+    (check,) = blind.evaluate(at(2)).checks
+    assert (check.rule, check.note) == (RULE_PREVIOUS, "no regular close of the day")
+    assert spy.asked == asked + 1
 
 
 def test_gate_waits_for_the_dollar_volume_floor():
     prior = [flat_bars("ABCD", d, "20") for d in PRIOR]
     today = rising("ABCD", "20", "0.30", 10, "1000")  # up 15% but tiny volume
-    gate = GainerGate(Spy(), [("ABCD", TODAY)], Decimal(5))
+    gate = GainerGate(Spy(), [("ABCD", TODAY)], Decimal(5), CLOCK)
     assert gate.evaluate(context(today, prior)).verdict is Verdict.IGNORE
     # The floor is the strategy's own: a strategy with a lower one is asked.
     low = Spy(Decimal(1000))
-    assert GainerGate(low, [("ABCD", TODAY)], Decimal(5)).evaluate(
+    assert GainerGate(low, [("ABCD", TODAY)], Decimal(5), CLOCK).evaluate(
         context(today, prior)).verdict is Verdict.WATCH and low.asked == 1
 
 

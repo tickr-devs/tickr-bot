@@ -338,7 +338,8 @@ def _plain(create, *run):
 
 
 def _gated(create, *run):
-    replay(lambda: GainerGate(create(), [(SYMBOL, day) for day in PRIOR_DAYS], d("5")), *run)
+    pool, clock = [(SYMBOL, day) for day in PRIOR_DAYS], run[2]
+    replay(lambda: GainerGate(create(), pool, d("5"), clock), *run)
 
 
 @pytest.mark.parametrize("run", [_plain, _gated, decide])

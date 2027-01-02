@@ -32,7 +32,7 @@ def no_path(text: str, tmp_path: Path) -> None:
 def paths(tmp_path: Path, **overrides) -> SimulationPaths:
     fields = {"capture": tmp_path / "capture", "replay_settings": tmp_path / "replay.toml",
               "calendar": tmp_path / "calendar", "session": SimpleNamespace(),
-              "history_sessions": 1} | overrides
+              "history_sessions": 1, "extended_strategies": ()} | overrides
     return SimulationPaths(**fields)
 
 

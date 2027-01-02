@@ -13,9 +13,14 @@ from .conftest import BOT_TOML, FLAT, NY, enter, series
 
 def test_normal_day_clock_comes_from_bot_toml_and_calendar():
     clock = session_clock(BOT_TOML)(date(2026, 11, 10))
-    assert clock.regular_open == datetime(2026, 11, 10, 9, 30, tzinfo=NY)
-    assert clock.last_entry == datetime(2026, 11, 10, 15, 35, tzinfo=NY)
-    assert clock.flatten == datetime(2026, 11, 10, 15, 45, tzinfo=NY)
+    def at(hour, minute=0):
+        return datetime(2026, 11, 10, hour, minute, tzinfo=NY)
+
+    assert [(w.opens, w.last_entry, w.flatten) for w in clock.windows] == [
+        (at(4), at(9, 30), None), (at(9, 30), at(16), None), (at(16), at(19, 43), at(19, 49))]
+    assert {clock.flatten_of(w) for w in clock.windows} == {at(19, 49)}
+    assert clock.extended_strategies == {"price-action-v3"}
+    assert session_clock(BOT_TOML, recorded=True)(date(2026, 11, 10)).extended_strategies is None
     assert clock.entries_refused is None
 
 
@@ -23,7 +28,7 @@ def test_half_day_refuses_entries_when_disabled(settings, scripted):
     half_day = date(2026, 11, 27)
     clock_for = session_clock(BOT_TOML)
     clock = clock_for(half_day)
-    assert clock.flatten == datetime(2026, 11, 27, 12, 45, tzinfo=NY)
+    assert clock.windows[1].closes == datetime(2026, 11, 27, 13, tzinfo=NY)
     assert clock.entries_refused == "half day: trading disabled"
     strategy = scripted({0: enter("10.00", "10.10", "9.80")})
     bars = series("10:00", [FLAT, FLAT], day=half_day)

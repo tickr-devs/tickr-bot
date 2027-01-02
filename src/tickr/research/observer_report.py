@@ -21,8 +21,9 @@ Per strategy identity (name + version + role):
 - for every simulated trade, the share of the stock's move it captured (a
   setting is judged by the share of the move captured together with its dollars):
   (exit - entry) / (move high - move low), where the move low is the lowest low from the
-  regular open through the signal bar and the move high the highest high from the entry bar
-  through the flatten time (the move the bot could have held). No share (None, with its
+  open of the signal's trading window through the signal bar and the move high the highest high
+  from the entry bar until the trade is flattened: by its window, or by the first later one that
+  does not hand its trades over (the move the bot could have held). No share (None, with its
   cause) when bars are missing or the move has no height. An identity's average is over its
   trades with a share.
 """
@@ -87,14 +88,16 @@ class Move:
 
 
 def move_of(trade: SimulatedTrade, bars: Sequence[Bar], clock_for: ClockFor) -> Move:
-    """Low from the regular open through the signal bar, high from the entry bar through the
-    flatten time, both from the symbol's bars of the trade's session; never a later bar for
-    the low."""
+    """Low from the open of the signal's trading window through the signal bar, high from the entry
+    bar through the time the trade is flattened, both from the symbol's bars of the trade's day;
+    never a later bar for the low."""
     clock = clock_for(trade.session_date)
-    before = [b.low for b in bars
-              if clock.regular_open <= b.start <= trade.signal_bar_start]
-    after = [b.high for b in bars
-             if trade.entry_time < b.start + M1 and b.start < clock.flatten]
+    window = clock.window_at(trade.signal_bar_start)
+    if window is None:
+        return Move(None, None, None, "the signal is outside the bot's trading windows")
+    flatten = clock.flatten_of(window)
+    before = [b.low for b in bars if window.opens <= b.start <= trade.signal_bar_start]
+    after = [b.high for b in bars if trade.entry_time < b.start + M1 and b.start < flatten]
     if not before or not after:
         return Move(None, None, None, "no bars before the signal or after the entry")
     low, high = min(before), max(after)

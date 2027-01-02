@@ -18,7 +18,7 @@ from tickr.archive import compress
 from tickr.backtest.replay.clock import calendar_clock
 from tickr.backtest.replay.settings import load_settings
 from tickr.calendar import SessionCalendar
-from tickr.data.capture import BARS_FILE, read_captured_bars
+from tickr.data.capture import BARS_EXTENDED_FILE, BARS_FILE, read_captured_bars
 from tickr.observers.log import DecisionLog
 from tickr.research import observer_report
 from tickr.research.records import Admission, DecisionRecord
@@ -331,6 +331,27 @@ def test_observer_result_is_the_research_report_simulation(api, cfg):
     places = load_settings(cfg.root / cfg.api.replay_settings_file,
                            cfg.market_data.history_sessions).output_decimal_places
     assert _result(api) == (str(expected.quantize(Decimal(1).scaleb(-places))), None)
+
+
+@pytest.mark.parametrize("opens, session", [(-120, "PRE"), (365, "POST")])
+def test_observer_result_outside_the_regular_session(api, cfg, opens, session):
+    """A recorded ENTER of the pre-market (08:00) or the post-market (16:05) is replayed from the
+    extended bars: filled a minute later, stopped out at 11.75 another minute later."""
+    _write(DecisionLog.from_config(cfg), _enter(minute=opens))
+    path = _bars_file(cfg, DAY).with_name(BARS_EXTENDED_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    start = BAR + opens * M1
+    path.write_text("".join(json.dumps({
+        "symbol": "ABCD", "start": (start + n * M1).isoformat(), "open": p, "high": p, "low": p,
+        "close": p, "volume": "1000", "provider": "test", "session": session,
+        "receipt_time": (start + (n + 1) * M1).isoformat()}) + "\n"
+        for n, p in enumerate(("12.00", "12.05", "11.75"))), "utf-8")
+    (trade,), cause, _ = _trades(api)
+    assert cause is None
+    assert (trade["opened_at"], trade["closed_at"]) == tuple(
+        contract.format_time(start + n * M1) for n in (1, 2))
+    gross, cause = _result(api)
+    assert cause is None and gross == trade["result_gross_usd"] and Decimal(gross) < 0
 
 
 def test_observer_result_of_an_archived_day(api, cfg):

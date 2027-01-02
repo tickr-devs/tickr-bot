@@ -23,8 +23,9 @@ liquidity rules, so observer results are comparable only while the active strate
 
 Every simulated trade of `observers` also records the share of the stock's move it captured
 (settings are judged by that share together with the dollars):
-(exit - entry) / (move high - move low), the low from the regular open through the signal bar,
-the high from the entry bar through the flatten time; 1 is the whole move, below 0 a loss. The
+(exit - entry) / (move high - move low), the low from the open of the signal's trading window (the
+regular open, or the pre-market's or post-market's) through the signal bar, the high from the entry
+bar through the time the trade is flattened; 1 is the whole move, below 0 a loss. The
 report's `average_captured_share` is over the trades that have one; a trade with missing bars or
 a move without height has none, with its cause.
 
@@ -185,7 +186,8 @@ and the calendar, as live): entry at the top of the window plus
 slippage if a following bar trades in the window within `entry_wait_bars` (else `missed`, never
 chased); exit at the stop, at the flatten bar's open, or at the last bar's close, always with
 slippage; when the fill bar also reaches the stop, the stop is taken in that bar. An ENTER
-completing at or after the last entry time (or on a disabled half day) is `rejected`.
+completing at or after its trading window's last entry time, outside every window or on a disabled
+half day is `rejected`.
 
 Result: R per share, and USD = (exit - entry) x quantity, **gross**: slippage is included,
 commissions and fees are not (the config has no commission model), where quantity is `--quantity` or the

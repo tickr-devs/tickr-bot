@@ -145,7 +145,7 @@ may add one step each.
   session's bars so far, as discovery applies them live; then for the rest of the day. Before
   that, and on every non-pool session, the decision is IGNORE with one check. An open simulated
   position is always passed through.
-- Fills, slippage, the synthetic quote, last entry and flatten are the replay's
+- Fills, slippage, the synthetic quote, the trading windows, last entry and flatten are the replay's
   (`config/replay.toml`, bot.toml `[session]`, calendar).
 
 ## Report
@@ -170,6 +170,8 @@ may add one step each.
 
 ## Known limits
 
+- The minute files hold the regular session only, so the pre-market and the post-market are not
+  replayed yet and a position open at the close ends at the session's last bar (`end_of_data`).
 - Gainers only: discovery also reads losers and top actives (relative volume); symbols that were
   candidates only through those lists are not in the pool.
 - The rank on the 200-row gainers list is not reconstructed; the change threshold is a proxy.

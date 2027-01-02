@@ -119,8 +119,8 @@ timezone = "America/New_York"
 calendar_file = "config/calendar/us-equity-2026.json"
 # Last entry this many minutes before the regular close (15:35 ET on a normal day, ten minutes before
 # the flatten) when the regular session flattens its own trades (no post-market, or carry_across_sessions = false;
-# with carry the regular session takes entries until 16:00, risk.timers.trading_windows), and for the operator probes
-# and replays, which always flatten the regular session; read by safety.
+# with carry the regular session takes entries until 16:00, risk.timers.trading_windows), and for the operator probes,
+# which always flatten the regular session; read by safety.
 last_entry_minutes_before_close = 25
 # All positions closed this many minutes before the regular close (15:45 ET on a normal day: room for
 # the flatten of up to 20 slots, one stop at a time, before close_order_cutoff_seconds) when the regular session flattens

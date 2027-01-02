@@ -90,11 +90,12 @@ def run_symbol(task: Task) -> tuple[ReplayResult | None, list[dict[str, str]]]:
     if set(bars) != {task.symbol}:
         raise BacktestError(f"{task.bars_file}: holds {sorted(bars)}, not {task.symbol}")
     calendar = SessionCalendar.load(task.calendar_dir)
-    clock = calendar_clock(calendar, task.cfg.session)
+    clock = calendar_clock(calendar, task.cfg.session,
+                           task.cfg.strategy.extended_hours_strategies)
 
     def one(days: tuple[date, ...], series: tuple) -> ReplayResult:
         pool = [(task.symbol, d) for d in days]
-        return replay(lambda: GainerGate(create(), pool, task.change_percent),
+        return replay(lambda: GainerGate(create(), pool, task.change_percent, clock),
                       {task.symbol: series}, task.settings, clock, SizingLimits.of(task.cfg.risk))
 
     try:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
-from research_helpers import CLOCK, flat, record, replay_settings, series
+from research_helpers import CLOCK, WHOLE_DAY, at, flat, record, replay_settings, series
 
 from tickr.research.errors import ResearchError
 from tickr.research.records import Admission
@@ -66,6 +66,24 @@ def test_enter_completing_at_last_entry_is_rejected():
     bars = series("15:44", [DECISION, flat("10.05")])
     (row,) = run([enter("15:44")], bars)
     assert (row.outcome, row.cause) == (WhatIfOutcome.REJECTED, "after last entry time")
+
+
+def test_a_pre_market_enter_is_carried_to_the_evening_flatten():
+    rows = [DECISION, ("10.05", "10.08", "10.00", "10.06")]
+    bars = (*series("08:00", rows), *series("09:30", [flat("10.50")]),
+            *series("16:00", [flat("10.60")]), *series("19:49", [flat("10.70")]))
+    (row,) = what_if([enter("08:00")], {"ABC": bars}, replay_settings(), WHOLE_DAY)
+    assert row.outcome is WhatIfOutcome.FILLED
+    assert (row.trade.entry_time, row.trade.exit_time) == (at("08:01"), at("19:49"))
+    assert row.trade.exit_reason is ExitReason.FLATTEN
+
+
+def test_an_enter_outside_every_trading_window_is_rejected():
+    bars = series("03:50", [DECISION, ("10.05", "10.08", "10.00", "10.06")])
+    (row,) = what_if([enter("03:50")], {"ABC": bars}, replay_settings(), WHOLE_DAY)
+    assert (row.outcome, row.cause) == (WhatIfOutcome.REJECTED,
+                                        "outside the bot's trading windows")
+    assert row.trade is None
 
 
 def test_only_enters_not_taken_are_simulated():

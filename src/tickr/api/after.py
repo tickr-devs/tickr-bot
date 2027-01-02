@@ -42,14 +42,12 @@ from tickr.api.observer_results import (
     folder_stamp,
     inputs_key,
     replay_inputs,
-    stamp,
-    whole_day_bars,
 )
 from tickr.backtest.replay.clock import ClockFor
 from tickr.backtest.replay.errors import ReplayError
 from tickr.backtest.replay.settings import ReplaySettings
 from tickr.calendar import CalendarRefused, SessionCalendar
-from tickr.data.capture import BARS_EXTENDED_FILE, CapturedBarsDays
+from tickr.data.capture import CapturedBarsDays
 from tickr.research.errors import ResearchError
 from tickr.research.records import DecisionRecord
 from tickr.research.whatif import simulate_one
@@ -203,16 +201,15 @@ def _signal_after(signal: api.SkippedSignalV1, record: DecisionRecord,
                   bars: Mapping[str, tuple[Bar, ...]] | str,
                   close: Callable[[Sequence[_Priced]], Close],
                   replay: tuple[ReplaySettings, ClockFor] | str,
-                  minutes: Sequence[int],
-                  day: Mapping[str, tuple[Bar, ...]] | str) -> api.SkippedSignalV1:
-    """`signal` with its prices after (from `day`, the whole trading day's bars, up to `close`
-    of the symbol's series) and what-if (from `bars`, the regular session's); each is a cause
-    when it could not be read. Display only, as `trade_after`."""
+                  minutes: Sequence[int]) -> api.SkippedSignalV1:
+    """`signal` with its prices after (up to `close` of the symbol's series) and what-if, both from
+    `bars`, the whole trading day's; each is a cause when it could not be read.
+    Display only, as `trade_after`."""
     try:
-        if isinstance(day, str):
-            points, points_cause = (), day
+        if isinstance(bars, str):
+            points, points_cause = (), bars
         else:
-            series = day.get(record.symbol, ())
+            series = bars.get(record.symbol, ())
             decision = next((b for b in series if b.start == record.bar_start), None)
             points, points_cause = prices_after(
                 record.symbol, series, record.bar_start,
@@ -251,15 +248,13 @@ class SkippedAfter:
     def document(self, day: date, today: date, records: tuple[DecisionRecord, ...],
                  decision_file: Path) -> tuple[api.SkippedV1, bool]:
         """(the document, whether it may be kept: False when a transient failure decided it)."""
-        key = (inputs_key(self.paths, day, today, decision_file),
-               stamp(self.paths.capture / day.isoformat() / BARS_EXTENDED_FILE))
+        key = inputs_key(self.paths, day, today, decision_file)
         with self._lock:
             if key == self._key and self._value is not None:
                 return self._value, True
         base = api.skipped_document(day, records, self.check_places)
         transient = False
         bars: Mapping[str, tuple[Bar, ...]] | str = {}
-        whole: Mapping[str, tuple[Bar, ...]] | str = {}
         replay: tuple[ReplaySettings, ClockFor] | str = ""
         close: Close = ""  # the calendar's answer for the day: a cause when it is unreadable
         if base.signals:
@@ -268,10 +263,6 @@ class SkippedAfter:
             except NoInputs as exc:
                 bars, transient = safe_cause(exc), exc.transient
             try:
-                whole = whole_day_bars(self.captured_bars, self.paths, day, today)
-            except NoInputs as exc:
-                whole, transient = safe_cause(exc), transient or exc.transient
-            try:
                 replay = replay_inputs(self.paths)
             except NoInputs as exc:
                 replay, transient = safe_cause(exc), transient or exc.transient
@@ -279,7 +270,7 @@ class SkippedAfter:
             transient = transient or isinstance(close, str)
         value = replace(base, signals=tuple(
             _signal_after(s, r, bars, lambda series: self.closes.close(day, series), replay,
-                          self.minutes, whole)
+                          self.minutes)
             for s, r in zip(base.signals, api.skipped_records(records), strict=True)))
         if not transient:
             with self._lock:
