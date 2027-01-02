@@ -3015,14 +3015,25 @@ class BacktestRefusal(StrEnum):
 
 
 @dataclass(frozen=True)
+class BacktestMarkV1:
+    """Where a trade stands on its stock's `line`: the places of the buy and of the sale in it,
+    counted from 0."""
+
+    bought: int
+    sold: int
+
+
+@dataclass(frozen=True)
 class BacktestStockRowV1:
-    """One stock of a day. `line`: evenly spaced closes of the whole day. With rules: `net_usd` of
-    its trades (null without one) and `refusal` when a buy was signalled and did not happen."""
+    """One stock of a day. `line`: evenly spaced closes of the whole day. With rules: `marks`, one
+    for each trade in its order, `net_usd` of the trades (null without one) and `refusal` when a
+    buy was signalled and did not happen."""
 
     symbol: str
     change_percent: Decimal
     close: Decimal
     line: tuple[Decimal, ...]
+    marks: tuple[BacktestMarkV1, ...]
     buys: int
     net_usd: Decimal | None
     refusal: BacktestRefusal | None

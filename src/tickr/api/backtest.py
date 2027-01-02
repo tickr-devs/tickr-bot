@@ -144,13 +144,25 @@ def _summary(s: Summary, best_left_out: int) -> api.BacktestSummaryV1:
                       s.without_best_usd)), best_left_out)
 
 
-def _line(stock: Stock, points: int) -> tuple[Decimal, ...]:
-    """Evenly spaced closes, the first and the last included."""
-    closes = [b.close for b in stock.bars]
-    last = len(closes) - 1
-    picked = range(len(closes)) if last < points else (
-        round(i * last / (points - 1)) for i in range(points))
-    return tuple(_price(closes[i]) for i in picked)
+def _picked(stock: Stock, points: int) -> Sequence[int]:
+    """Evenly spaced bars of the day, the first and the last included."""
+    last = len(stock.bars) - 1
+    return range(last + 1) if last < points else [
+        round(i * last / (points - 1)) for i in range(points)]
+
+
+def _marks(day: date, stock: Stock, picked: Sequence[int], trades: Sequence[Trade]
+           ) -> tuple[api.BacktestMarkV1, ...]:
+    """The places in `picked` nearest to the bars of each trade's buy and sale. The rules trade only
+    on a minute with a bar, so a minute without one means that the kept result is of other bars."""
+    at = {b.minute: i for i, b in enumerate(stock.bars)} if trades else {}
+
+    def place(minute: int) -> int:
+        if minute not in at:
+            raise BacktestRefused("day_unreadable", f"{day.isoformat()}: a trade without its bar")
+        return min(range(len(picked)), key=lambda i: abs(picked[i] - at[minute]))
+
+    return tuple(api.BacktestMarkV1(place(t.buy_minute), place(t.sell_minute)) for t in trades)
 
 
 def _spans(day: date, minutes: Sequence[int], condition: Condition
@@ -427,18 +439,21 @@ class Backtest:
 
     def day(self, day: date, key: str | None) -> api.BacktestDayV1:
         header, result = self._header(day), self._of_day(key, day)
-        nets: dict[str, list[float]] = defaultdict(list)
+        trades: dict[str, list[Trade]] = defaultdict(list)
         refused: dict[str, str] = {}
         if result is not None:
             for t in result.trades:
-                nets[t.symbol].append(t.net_usd)
+                trades[t.symbol].append(t)
             refused = {n.symbol: n.cause for n in result.not_bought if n.cause}
-        rows = [api.BacktestStockRowV1(
-            s.symbol, _money(s.change_percent), _price(s.close),
-            _line(s, self.settings.runs.line_points), len(nets.get(s.symbol, ())),
-            _money(sum(nets[s.symbol])) if s.symbol in nets else None,
-            api.BacktestRefusal(refused[s.symbol]) if s.symbol in refused else None)
-            for s in each_stock(self.days_folder, day)]
+        rows = []
+        for s in each_stock(self.days_folder, day):
+            picked, own = _picked(s, self.settings.runs.line_points), trades.get(s.symbol, [])
+            rows.append(api.BacktestStockRowV1(
+                s.symbol, _money(s.change_percent), _price(s.close),
+                tuple(_price(s.bars[i].close) for i in picked),
+                _marks(day, s, picked, own), len(own),
+                _money(sum(t.net_usd for t in own)) if own else None,
+                api.BacktestRefusal(refused[s.symbol]) if s.symbol in refused else None))
         rows.sort(key=lambda r: (-r.change_percent, r.symbol))
         return api.BacktestDayV1(
             day, key, result is not None, header.rose, header.fell, tuple(rows),

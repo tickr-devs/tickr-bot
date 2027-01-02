@@ -35,6 +35,7 @@
         "12.2000",
         "12.3000"
       ],
+      "marks": [],
       "buys": 0,
       "net_usd": null,
       "refusal": null
@@ -69,6 +70,7 @@
         "10.2000",
         "10.1000"
       ],
+      "marks": [],
       "buys": 0,
       "net_usd": null,
       "refusal": null
@@ -103,6 +105,7 @@
         "8.9000",
         "8.8500"
       ],
+      "marks": [],
       "buys": 0,
       "net_usd": null,
       "refusal": null

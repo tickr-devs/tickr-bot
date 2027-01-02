@@ -50,6 +50,25 @@
               "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
             }
           },
+          "marks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "bought": {
+                  "type": "integer"
+                },
+                "sold": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "bought",
+                "sold"
+              ],
+              "additionalProperties": false
+            }
+          },
           "buys": {
             "type": "integer"
           },
@@ -88,6 +107,7 @@
           "change_percent",
           "close",
           "line",
+          "marks",
           "buys",
           "net_usd",
           "refusal"
