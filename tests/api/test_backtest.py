@@ -20,7 +20,9 @@ from tickr.api.contract import BacktestOrder, BacktestRunState
 from tickr.api.server import make_remote_server, make_server, settings_from_config
 from tickr.backtest.days import day_path, read_stock
 from tickr.backtest.errors import BacktestRefused
-from tickr.backtest.rules.chat import Answer
+from tickr.backtest.rules import chat
+from tickr.backtest.rules.book import rules_as_mapping
+from tickr.backtest.rules.chat import FORMAT, Answer, Brief, Proposal
 
 from .backtest_samples import (
     CONFIG,
@@ -399,6 +401,9 @@ def test_the_chat_with_the_ai(tmp_path):
         asked = {**BODY, "question": "Why?", "day": FIRST.isoformat(), "symbol": "ABCD"}
         assert ask("GET")[1]["cause_codes"][0]["code"] == "backtest_ai_silent"
         assert ask("POST", asked)[0] == 409 == ask("DELETE")[0]
+        chat.write_state("ai_key_missing")
+        for refused in (ask("POST", asked), ask("DELETE"), ask("POST", {}, "/backtest/ai/stop")):
+            assert refused[0] == 409 and refused[1]["cause"] == "ai_key_missing"
         chat.write_state(None)
         assert ask("GET")[1]["cause"] is None
         code, state = ask("POST", asked)
@@ -442,6 +447,42 @@ def test_a_new_chat_can_be_started_when_the_bot_says_so(tmp_path):
     read = made.ai()
     assert (read.cause, read.renewable, read.answers) == ("chat_unreadable", True, ())
     assert made.new_chat().cause == "chat_unreadable" and len(made.chat.pending()) == 1
+
+
+ASKED = {"id": "0f" * 16, "asked_at": T0.isoformat(), "question": "Why?", "rules": {},
+         "steps": [], "proposals": [], "state": "done"}
+
+
+@pytest.mark.parametrize("wrong", [
+    {"more": 1}, {"state": "asleep"}, {"asked_at": "noon"},
+    {"steps": [{"kind": "fly", "count": 0, "done": False}]}])
+def test_a_chat_that_breaks_while_the_assistant_runs_can_be_renewed(tmp_path, wrong):
+    made = backtest(tmp_path)
+    made.chat.write_state(None)
+    path = made.chat.folder / "chat.json"
+    path.write_text(json.dumps({"format": FORMAT, "answers": [ASKED]}))
+    assert made.ai().cause is None
+    path.write_text(json.dumps({"format": FORMAT, "answers": [{**ASKED, **wrong}]}))
+    for read in (made.ai(), made.new_chat()):
+        assert (read.cause, read.renewable, read.answers) == ("chat_unreadable", True, ())
+
+
+def test_the_chat_and_the_contract_know_the_same_words():
+    assert set(contract.BacktestAiStep) == chat.TOOLS
+    assert set(contract.BacktestAnswerState) == chat.STATES
+    assert set(contract.BacktestVerdict) == chat.VERDICTS
+
+
+def test_rules_of_the_chat_outside_the_limits_are_null(tmp_path):
+    made = backtest(tmp_path)
+    made.chat.write_state(None)
+    sums = Brief(1, 1, 1.0, 1.0)
+    fits = rules_as_mapping(made.settings.book.sets[0].rules, made.settings.book)
+    made.chat.write([Answer("0f" * 16, T0.isoformat(), "Why?", fits, "done", proposals=[
+        Proposal("T", "A", {**fits, "exit": {"stop_percent": 99}}, 0, sums, sums, sums, sums,
+                 "better")])])
+    answer, = made.ai().answers
+    assert answer.rules and answer.proposals[0].rules is None
 
 
 def test_both_listeners_share_the_run(tmp_path):

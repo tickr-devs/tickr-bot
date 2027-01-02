@@ -3028,11 +3028,12 @@ class BacktestBriefV1:
 class BacktestProposalV1:
     """Rules the AI proposes. `worked`: on the days it worked with, `fresh`: on the last days of
     the period, which it never sees; each beside the rules that were on the screen. `tried`:
-    variants calculated before it, since the best of many looks better than it is."""
+    variants calculated before it, since the best of many looks better than it is. `rules` is null
+    when they no longer fit the limits: they can be neither run nor saved."""
 
     title: str
     about: str
-    rules: tuple[BacktestRuleV1, ...]
+    rules: tuple[BacktestRuleV1, ...] | None
     tried: int
     worked: BacktestBriefV1
     worked_now: BacktestBriefV1
@@ -3043,12 +3044,13 @@ class BacktestProposalV1:
 
 @dataclass(frozen=True)
 class BacktestAnswerV1:
-    """One question and its answer so far. `rules`: those on the screen when it was asked."""
+    """One question and its answer so far. `rules`: those on the screen when it was asked, null
+    when they no longer fit the limits."""
 
     id: str
     asked_at: datetime
     question: str
-    rules: tuple[BacktestRuleV1, ...]
+    rules: tuple[BacktestRuleV1, ...] | None
     state: BacktestAnswerState
     cause: str | None
     text: str

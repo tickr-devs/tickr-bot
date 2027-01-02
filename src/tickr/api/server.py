@@ -3764,9 +3764,10 @@ class Handler(BaseHTTPRequestHandler):
         except BacktestUnavailable as exc:
             self._error("conflict", safe_cause(exc))
         except BacktestRefused as exc:
-            self._error("bad_request" if exc.cause in ("rules_invalid", "set_invalid",
-                                                          "question_invalid") else
-                        "not_found" if exc.cause.endswith("_missing") else "conflict",
+            wrong = {"rules_invalid", "set_invalid", "question_invalid"}
+            absent = {"day_missing", "stock_missing", "rules_missing", "set_missing"}
+            self._error("bad_request" if exc.cause in wrong else
+                        "not_found" if exc.cause in absent else "conflict",
                         safe_cause(exc))
 
     def _backtest(self, path: str) -> None:

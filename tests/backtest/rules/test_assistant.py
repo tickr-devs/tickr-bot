@@ -250,6 +250,17 @@ def test_variants_and_proposals_have_a_limit(make):
     assert "proposals_limit" in worker.client.results(4)[0] and len(answer.proposals) == 1
 
 
+def test_a_tool_that_does_not_exist_is_never_shown(make):
+    def then(_):
+        seen.append(worker.chat.read()[-1].steps)
+        return says("Sorry.")
+
+    seen = []
+    worker = make(calls("fly"), then)
+    assert ask(worker).state == "done" and seen == [[]]
+    assert worker.client.results(1) == ["tool_invalid: no such tool"]
+
+
 def test_a_question_open_at_a_crash_is_closed_at_the_start(make):
     worker = make(says("x"))
     answer = ask(worker)

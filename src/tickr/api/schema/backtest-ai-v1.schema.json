@@ -33,32 +33,39 @@
             "type": "string"
           },
           "rules": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "group": {
-                  "type": "string",
-                  "enum": [
-                    "entry",
-                    "exit",
-                    "money"
-                  ]
-                },
-                "rule": {
-                  "type": "string"
-                },
-                "value": {
-                  "type": "string"
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "group": {
+                      "type": "string",
+                      "enum": [
+                        "entry",
+                        "exit",
+                        "money"
+                      ]
+                    },
+                    "rule": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "group",
+                    "rule",
+                    "value"
+                  ],
+                  "additionalProperties": false
                 }
               },
-              "required": [
-                "group",
-                "rule",
-                "value"
-              ],
-              "additionalProperties": false
-            }
+              {
+                "type": "null"
+              }
+            ]
           },
           "state": {
             "type": "string",
@@ -123,32 +130,39 @@
                   "type": "string"
                 },
                 "rules": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "group": {
-                        "type": "string",
-                        "enum": [
-                          "entry",
-                          "exit",
-                          "money"
-                        ]
-                      },
-                      "rule": {
-                        "type": "string"
-                      },
-                      "value": {
-                        "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "group": {
+                            "type": "string",
+                            "enum": [
+                              "entry",
+                              "exit",
+                              "money"
+                            ]
+                          },
+                          "rule": {
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "group",
+                          "rule",
+                          "value"
+                        ],
+                        "additionalProperties": false
                       }
                     },
-                    "required": [
-                      "group",
-                      "rule",
-                      "value"
-                    ],
-                    "additionalProperties": false
-                  }
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "tried": {
                   "type": "integer"

@@ -600,6 +600,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/lab/replay` | Body `{}` or `{"version", "compare", "day"}` (any of them). Starts that replay: `202` `lab-replay-v1` (state `running`), or `409 conflict` with the cause it cannot start now. Not a bot command: nothing goes to the inbox. |
 | GET | `/backtest`, `/backtest/run`, `/backtest/trades`, `/backtest/day`, `/backtest/stock`, `/backtest/ai` | `200`: the backtest of rules, SIMULATED (see Backtest of rules below). |
 | POST, DELETE | `/backtest/run`, `/backtest/sets`, `/backtest/ai` | Starts or cancels a calculation; saves, replaces or deletes a set of rules; asks the AI or starts a new chat. Not a bot command: nothing goes to the inbox. |
+| POST | `/backtest/ai/stop` | Ends the answer the AI is writing. Not a bot command either. |
 | GET | `/trades/whatif?date=<YYYY-MM-DD>&symbol=<ticker>&version=<folder>` | `200` `trade-whatif-v1`: what strategy folder `version` would have done on that symbol and day, SIMULATED from the captured bars (see Another version on one trade below). `409 conflict` during the bot's trading day (pre-market open to extended close). |
 | GET | `/explain?symbol=<ticker>` | `200` `explain-v1`: the latest decision of the active strategy recorded today for one symbol, with every check. `404 not_found` when none is recorded today. |
 | GET | `/observers?date=<YYYY-MM-DD>` | `200` `observers-v1`: every configured observer with its recorded decisions of that date (default today), oldest first, its simulated day result and simulated trades. |
@@ -2062,7 +2063,8 @@ What a set of rules would have bought and sold on past days of the whole market
   back.
 - The AI is a process of its own (`python -m tickr.backtest rules-assistant`), because the API never
   holds its key. A question is answered while the chat is read again and again: `state` `working`,
-  `text` and `steps` grow. A proposal is saved with POST `/backtest/sets` and `from_ai` true.
+  `text` and `steps` grow. A proposal is saved with POST `/backtest/sets` and `from_ai` true;
+  `rules` null = they no longer fit the limits and cannot be saved.
   `409` while another question is open or when nothing answers (`cause`). `renewable`: whether a new
   chat can be started now.
 

@@ -35,6 +35,9 @@ REQUEST_NAME = re.compile(r"[0-9a-f]{32}\.json")
 SYMBOL = re.compile(r"[A-Z0-9]{1,10}([.-][A-Z0-9]{1,5})?")
 STOP, CLEAR = "stop", "clear"
 WORKING, DONE, STOPPED, FAILED = "working", "done", "stopped", "failed"
+STATES = frozenset({WORKING, DONE, STOPPED, FAILED})
+TOOLS = frozenset({"try_rules", "see_trades", "see_stock", "propose_rules"})
+VERDICTS = frozenset({"no_buys", "loses", "lucky", "worse", "better"})
 STARTING, SILENT, UNREADABLE = "ai_starting", "ai_silent", "chat_unreadable"
 
 
@@ -55,7 +58,7 @@ class Question:
 @dataclass
 class Step:
     kind: str
-    """The tool: try_rules, see_trades, see_stock or propose_rules."""
+    """The tool, one of TOOLS."""
     count: int = 0
     """Variants calculated so far; 0 for the other tools."""
     done: bool = False
@@ -107,10 +110,15 @@ class Answer:
 
 
 def _answer(raw: dict[str, Any]) -> Answer:
-    return Answer(**{
+    answer = Answer(**{
         **raw, "steps": [Step(**s) for s in raw["steps"]],
         "proposals": [Proposal(**{**p, **{k: Brief(**p[k]) for k in (
             "worked", "worked_now", "fresh", "fresh_now")}}) for p in raw["proposals"]]})
+    datetime.fromisoformat(answer.asked_at)
+    if answer.state not in STATES or not TOOLS.issuperset(s.kind for s in answer.steps) \
+            or not VERDICTS.issuperset(p.verdict for p in answer.proposals):
+        raise ValueError("unknown word")
+    return answer
 
 
 class Chat:
@@ -156,10 +164,15 @@ class Chat:
         self._listening(UNREADABLE)
         self._request(uuid.uuid4().hex, {"kind": CLEAR})
 
-    def renewable(self) -> bool:
-        """Whether a new chat can be started: there is something to forget, or to get out of."""
+    def view(self) -> tuple[str | None, bool, list[Answer]]:
+        """(why no question is answered now, whether a new chat can be started, the chat). A new
+        chat needs something to forget, or a chat that cannot be read, and someone to take it."""
         cause = self.cause()
-        return cause == UNREADABLE or cause is None and bool(self.shown())
+        try:
+            answers = self.shown()
+        except BacktestRefused as exc:  # broken since the assistant last looked
+            cause, answers = cause or exc.cause, []
+        return cause, cause == UNREADABLE or cause is None and bool(answers), answers
 
     def shown(self) -> list[Answer]:
         """The chat as it will be once the waiting requests are taken. Empty while `cause` says

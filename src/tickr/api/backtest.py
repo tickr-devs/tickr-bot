@@ -269,11 +269,12 @@ class Backtest:
     # ------------------------------------------------------------ the AI
 
     def ai(self) -> api.BacktestAiV1:
-        cause, ai = self.chat.cause(), self.settings.ai
+        ai = self.settings.ai
+        cause, renewable, answers = self.chat.view()
         if cause is None and self.available_at() is not None:
             cause = "trading_day"
         return api.BacktestAiV1(
-            cause, self.chat.renewable(), tuple(self._answer(a) for a in self.chat.shown()),
+            cause, renewable, tuple(map(self._answer, answers)),
             ai.question_characters, ai.worked_percent, ai.ai_min_days)
 
     def ask(self, text: str, words: Iterable[tuple[str, str, str]], first: date, last: date,
@@ -292,12 +293,12 @@ class Backtest:
         self.chat.clear()
         return self.ai()
 
-    def _kept_rules(self, raw: dict[str, Any]) -> tuple[api.BacktestRuleV1, ...]:
-        """Rules the chat holds; none when they are outside today's limits."""
+    def _kept_rules(self, raw: dict[str, Any]) -> tuple[api.BacktestRuleV1, ...] | None:
+        """Rules the chat holds; None when they no longer fit the limits."""
         try:
             return _rules(parse_rules(raw, self.settings.book), self.settings.book)
         except BacktestRefused:
-            return ()
+            return None
 
     def _answer(self, a: Answer) -> api.BacktestAnswerV1:
         def brief(b: Brief) -> api.BacktestBriefV1:

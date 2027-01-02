@@ -385,6 +385,7 @@ REFUSAL_SAMPLES = (
     "ai_restarted", "ai_unreachable", "ai_busy_there", "ai_error", "ai_unusable", "ai_declined",
     "ai_busy", "trading_day", "question_usd", "question_seconds", "ai_day_usd", "too_long",
     "chat_unreadable: KeyError", "spend_unreadable", "result_missing", "calendar",
+    "chat_unreadable", "day_unreadable", "sealed_window",
     "question_invalid: days or stock",
     "a replay is already running",
     "the API was started without its config file path",

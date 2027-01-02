@@ -552,7 +552,7 @@ _PROSE = _shapes(
     ("backtest_ai_day_money", r"ai_day_usd"),
     ("backtest_ai_too_long", r"too_long"),
     ("backtest_ai_failed", r"(?:chat|spend)_unreadable(?:: .+)?|result_missing|calendar|"
-                             r"day_unreadable"),
+                             r"sealed_window|day_unreadable"),
     ("backtest_question_invalid", r"question_invalid: (?P<detail>.+)"),
     ("backtest_cannot_start", r"cannot start \((?P<error>\w+)\)"),
     # the API's guard and pairing refusals (api/server.py)
