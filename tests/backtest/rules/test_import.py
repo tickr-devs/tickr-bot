@@ -11,8 +11,17 @@ from pathlib import Path
 import pytest
 
 from tickr.backtest import __main__ as cli
-from tickr.backtest.days import Bar, each_stock, list_days, read_day, read_header
+from tickr.backtest.days import (
+    Bar,
+    each_stock,
+    each_with_before,
+    list_days,
+    read_day,
+    read_header,
+    strategy_days,
+)
 from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules import importer
 from tickr.backtest.rules.importer import Inputs, import_days, plan
 from tickr.backtest.rules.settings import settings_from_mapping
 from tickr.research.errors import ResearchError
@@ -49,8 +58,9 @@ def market(tmp_path) -> Inputs:
     return Inputs(bars, splits, types)
 
 
-def run(market: Inputs, out: Path, first: date = DAY, last: date = DAY) -> int:
-    return import_days(SETTINGS, market, first, last, out, lambda line: None)
+def run(market: Inputs, out: Path, first: date = DAY, last: date = DAY,
+        sessions: int = 2) -> int:
+    return import_days(SETTINGS, market, first, last, out, sessions, lambda line: None)
 
 
 def test_a_day_keeps_the_risers_and_the_losers_and_counts_the_rest(market, tmp_path):
@@ -92,9 +102,114 @@ def test_a_stock_halted_through_regular_hours_is_kept_with_its_last_trade(market
     assert [s.symbol for s in read_day(tmp_path / "days", NEXT)[1]] == ["CALM"]
 
 
+def test_the_sessions_before_a_day_go_beside_it_in_regular_hours_only(market, tmp_path):
+    first = date(2024, 1, 2)
+    write_bars(market.bars, first, {"UP": [(300, 9.0, 9.0, 9.0, 9.0, 1)] + flat(9.5),
+                                    "WICK": flat(10.0)})
+    out = tmp_path / "days"
+    run(market, out)
+    assert strategy_days(out) == [DAY]
+    found = {stock.symbol: before for stock, before in each_with_before(out, DAY)}
+    assert set(found) == {"UP", "WICK", "DOWN"}
+    assert {d: (len(b), b[-1].close) for d, b in found["UP"].items()} == {
+        first: (5, 9.5), BEFORE: (5, 10.0)}
+    assert set(found["DOWN"]) == {BEFORE}  # it did not trade on the first
+
+
+def test_a_split_hides_the_sessions_before_it(market, tmp_path):
+    first = date(2024, 1, 2)
+    write_bars(market.bars, first, {"UP": flat(100.0)})
+    types, splits = write_lists(tmp_path, ["UP", "DOWN"], [("UP", BEFORE, 1, 10)])
+    run(Inputs(market.bars, splits, types), tmp_path / "days")
+    found = {s.symbol: set(b) for s, b in each_with_before(tmp_path / "days", DAY)}
+    assert found == {"UP": {BEFORE}, "DOWN": {BEFORE}}
+
+
+def test_a_day_without_every_session_before_it_is_for_rules_only(market, tmp_path):
+    out, said = tmp_path / "days", []
+    import_days(SETTINGS, market, DAY, DAY, out, 2, said.append)
+    assert list_days(out) == [DAY] and strategy_days(out) == []
+    assert said[0].endswith("no sessions before it: for rules only")
+
+
+def test_a_sealed_session_before_a_day_is_not_opened(tmp_path):
+    """The Friday before is the last day of a sealed range."""
+    friday, monday, tuesday = date(2026, 8, 14), date(2026, 8, 17), date(2026, 8, 18)
+    for day, price in ((friday, 9.0), (monday, 10.0), (tuesday, 12.0)):
+        write_bars(tmp_path / "bars", day, {"UP": flat(price)})
+    types, splits = write_lists(tmp_path, ["UP"])
+    inputs, out = Inputs(tmp_path / "bars", splits, types), tmp_path / "days"
+    run(inputs, out, tuesday, tuesday)
+    assert list_days(out) == [tuesday] and strategy_days(out) == []
+    run(inputs, out, tuesday, tuesday, sessions=1)
+    assert strategy_days(out) == [tuesday]
+
+
+def test_a_session_older_than_the_list_of_early_closes_is_not_used(market, tmp_path):
+    for day in (date(2023, 12, 29), date(2024, 1, 2)):
+        write_bars(market.bars, day, {"UP": flat(9.5)})
+    run(market, tmp_path / "days", sessions=3)
+    assert list_days(tmp_path / "days") == [DAY] and strategy_days(tmp_path / "days") == []
+
+
+def test_the_next_day_takes_the_sessions_already_read(market, tmp_path):
+    write_bars(market.bars, date(2024, 1, 2), {"WICK": flat(9.5)})
+    write_bars(market.bars, NEXT, {"WICK": flat(11.0), "DOWN": flat(8.0)})
+    out = tmp_path / "days"
+    assert run(market, out, DAY, NEXT) == 2
+    assert strategy_days(out) == [DAY, NEXT]
+    found = {s.symbol: {d: [b.close for b in bars] for d, bars in before.items()}
+             for s, before in each_with_before(out, NEXT)}
+    assert found == {"WICK": {BEFORE: [10.0] * 5, DAY: [10.0] * 6},
+                     "DOWN": {BEFORE: [10.0] * 5, DAY: [9.0] * 5}}
+
+
+def test_without_sessions_asked_for_a_day_still_gets_the_one_before(market, tmp_path):
+    run(market, tmp_path / "days", sessions=0)
+    found = [set(before) for _, before in each_with_before(tmp_path / "days", DAY)]
+    assert found == [{BEFORE}] * 3
+
+
+def test_a_day_built_again_without_its_sessions_keeps_no_old_ones(market, tmp_path):
+    older = write_bars(market.bars, date(2024, 1, 2), {"UP": flat(9.5)})
+    out = tmp_path / "days"
+    run(market, out)
+    (out / f"{DAY}.jsonl.gz").unlink()
+    older.unlink()
+    run(market, out)
+    assert list_days(out) == [DAY] and strategy_days(out) == []
+
+
+def test_a_day_gets_its_sessions_once_they_are_there(market, tmp_path):
+    out = tmp_path / "days"
+    assert (run(market, out), run(market, out)) == (1, 0)
+    write_bars(market.bars, date(2024, 1, 2), {"UP": flat(9.5)})
+    assert (run(market, out), run(market, out)) == (1, 0)
+    assert strategy_days(out) == [DAY]
+
+
+def test_a_stop_between_the_two_files_leaves_the_day_to_be_built_again(
+        market, tmp_path, monkeypatch):
+    out = tmp_path / "days"
+    run(market, out)
+    write_bars(market.bars, date(2024, 1, 2), {"UP": flat(9.5)})
+
+    def full_disk(*_):
+        raise OSError("no space")
+
+    with monkeypatch.context() as broken, pytest.raises(OSError, match="no space"):
+        broken.setattr(importer, "write_day", full_disk)
+        run(market, out)
+    assert list_days(out) == strategy_days(out) == []
+    assert run(market, out) == 1
+    assert strategy_days(out) == [DAY]
+    assert [stock.symbol for stock, _ in each_with_before(out, DAY)] \
+        == [stock.symbol for stock in each_stock(out, DAY)]
+
+
 def test_only_the_deepest_falls_are_kept(market, tmp_path):
     fewer = {**_file(), "days": {**_table(), "losers_kept": 0}}
-    import_days(settings_from_mapping(fewer).days, market, DAY, DAY, tmp_path / "d",
+    import_days(settings_from_mapping(fewer).days, market, DAY, DAY, tmp_path / "d", 1,
                 lambda line: None)
     assert [s.symbol for s in read_day(tmp_path / "d", DAY)[1]] == ["UP", "WICK"]
 
@@ -116,7 +231,7 @@ def test_the_previous_close_after_an_early_close_is_the_thirteen_oclock_one(tmp_
     write_bars(bars, day, {"UP": flat(12.0)})
     types, splits = write_lists(tmp_path, ["UP"])
     assert plan(SETTINGS, early, day) == [(early, day)]
-    import_days(SETTINGS, Inputs(bars, splits, types), early, day, tmp_path / "d",
+    import_days(SETTINGS, Inputs(bars, splits, types), early, day, tmp_path / "d", 1,
                 lambda line: None)
     assert read_day(tmp_path / "d", day)[1][0].previous_close == 10.0
 

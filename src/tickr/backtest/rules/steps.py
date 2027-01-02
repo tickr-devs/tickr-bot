@@ -97,8 +97,9 @@ def main(args: argparse.Namespace) -> int:
                 return 0
             print(f"backtested {_run(args, settings, book)} days")
             return 0
+        sessions = config.load(args.config).market_data.history_sessions
         wrote = import_days(settings.days, Inputs(args.bars, args.splits, args.types), args.first,
-                            args.last, args.out, lambda line: print(line, flush=True))
+                            args.last, args.out, sessions, lambda line: print(line, flush=True))
     except (BacktestRefused, ResearchError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
