@@ -1,0 +1,23 @@
+# Replay settings used by tests/backtest/replay (same keys as config/replay.toml).
+
+[replay]
+# Adverse slippage per simulated fill, percent of the fill price; read by backtest/replay/engine.py.
+slippage_percent = 0.1
+# Minimum adverse slippage per simulated fill, USD per share; read by backtest/replay/engine.py.
+slippage_min_usd = 0.01
+# Bars after an ENTER decision during which the simulated entry may fill; read by backtest/replay/engine.py.
+entry_wait_bars = 2
+# Decimal places for prices, R and percent in CSV and summary outputs; read by backtest/replay/report.py.
+output_decimal_places = 4
+# true = synthetic quote around each completed bar's close; read by backtest/replay/engine.py.
+synthesize_quote = true
+# Synthetic quote spread, percent of the close; read by backtest/replay/engine.py.
+synthetic_spread_percent = 0.1
+# Minimum synthetic quote spread, USD; read by backtest/replay/engine.py.
+synthetic_spread_min_usd = 0.02
+# Bid and ask size of the synthetic quote, shares; read by backtest/replay/engine.py.
+synthetic_quote_size_shares = 100
+# Measured slippage file written by `python -m tickr.research slippage` (its slippage_summary.json), relative to this file's folder; when set, its measured stop slippage replaces slippage_percent; "" = use slippage_percent; read by backtest/replay/settings.py.
+measured_slippage_file = ""
+# Fewest measured stopped trades the selected measured slippage file must hold, else the replay refuses; count; read by backtest/replay/settings.py.
+measured_slippage_min_trades = 20

@@ -5,12 +5,14 @@ from datetime import time, timedelta
 from decimal import Decimal
 
 import pytest
-from conftest import CLOCK, FLATTEN, LAST_ENTRY, NY, REGULAR_OPEN, at, enter, series
 
-from tickr.replay.clock import fixed_clock
-from tickr.replay.engine import ExitReason, SignalOutcome, replay
-from tickr.replay.errors import ReplayError, StrategyContractError
+from tickr.backtest.replay.clock import fixed_clock
+from tickr.backtest.replay.engine import SignalOutcome, replay
+from tickr.backtest.replay.errors import ReplayError, StrategyContractError
 from tickr.strategy.base import Decision, Verdict
+from tickr.types import ExitReason
+
+from .conftest import CLOCK, FLATTEN, LAST_ENTRY, NY, REGULAR_OPEN, at, enter, series
 
 D = Decimal
 FLAT = ("10.00", "10.05", "9.95", "10.00")

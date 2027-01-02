@@ -1,4 +1,4 @@
-"""Builders shared by tests/research (named apart from tests/replay/conftest.py)."""
+"""Builders shared by tests/research (named apart from tests/backtest/replay/conftest.py)."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from tickr.replay.clock import fixed_clock
-from tickr.replay.settings import ReplaySettings, load_settings
+from tickr.backtest.replay.clock import fixed_clock
+from tickr.backtest.replay.settings import ReplaySettings, load_settings
 from tickr.research.records import Admission, DecisionRecord
 from tickr.research.settings import ResearchSettings, load_research_settings
 from tickr.strategy.base import Check, Decision, Role, SymbolContext, Verdict

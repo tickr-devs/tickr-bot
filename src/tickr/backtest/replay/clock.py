@@ -12,9 +12,9 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
+from tickr.backtest.replay.errors import ReplayError
 from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.config import SessionConfig
-from tickr.replay.errors import ReplayError
 
 
 @dataclass(frozen=True)

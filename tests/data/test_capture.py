@@ -9,6 +9,7 @@ import pytest
 from md_helpers import NOW, OPEN, Screen, bars, quote, row, settings
 
 from tickr import config
+from tickr.data.barfile import load_bars
 from tickr.data.base import FakeMarketData, ScreenerKind, StreamTrade
 from tickr.data.capture import (
     DISCOVERY_FILE,
@@ -20,7 +21,6 @@ from tickr.data.capture import (
 )
 from tickr.data.discovery import discover
 from tickr.data.health import FanOut, StreamHealth
-from tickr.replay.bars import load_bars
 from tickr.runtime.market import StreamInbox
 from tickr.types import Bar
 

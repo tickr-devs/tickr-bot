@@ -8,7 +8,7 @@ changes that table.
 
 What is sealed: market data (bars, ticks, quotes, news, earnings),
 feature tables, labels, model scores, decision records with their outcomes, and any P&L or
-return of a decision. Every offline command (`python -m tickr.research`, `tickr.replay`,
+return of a decision. Every offline command (`python -m tickr.research`,
 `tickr.backtest`) passes the dates it was asked for and every date of every record it loaded
 (both times of a quote, the entry and the exit of a trade, the days a cached summary was summed
 over) to `refuse_sealed` before it computes anything. A range or a date set that
@@ -16,8 +16,8 @@ touches the window is refused as a whole with `SealedWindowRefused` (cause `seal
 sealed day is never dropped and the rest reported, since a report that silently skips days would
 look complete.
 
-Every command is named in exactly one of three lists of the table; a command of `tickr.replay` or
-`tickr.backtest` carries its tool's name (`backtest run`). `sealed_commands` refuse every
+Every command is named in exactly one of three lists of the table; a command of `tickr.backtest`
+carries its tool's name (`backtest run`). `sealed_commands` refuse every
 sealed input. `execution_commands` are the platform's execution reports: they may read the bot's
 OWN order, fill and timing records of sealed days (`refuse_sealed_own_records`), still refuse
 every sealed market-data input (a captured quote or bar), and print no P&L of a sealed day

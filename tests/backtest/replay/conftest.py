@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from tickr.replay.clock import fixed_clock
-from tickr.replay.settings import ReplaySettings, load_settings
+from tickr.backtest.replay.clock import fixed_clock
+from tickr.backtest.replay.settings import ReplaySettings, load_settings
 from tickr.strategy.base import Decision, SymbolContext, Verdict
 from tickr.types import Bar
 
@@ -21,7 +21,7 @@ LAST_ENTRY = time(15, 45)
 FLATTEN = time(15, 55)
 REGULAR_OPEN = time(9, 30)
 CLOCK = fixed_clock(NY, REGULAR_OPEN, LAST_ENTRY, FLATTEN)
-BOT_TOML = HERE.parent.parent / "config" / "bot.toml"
+BOT_TOML = HERE.parents[2] / "config" / "bot.toml"
 FLAT = ("10.00", "10.05", "9.95", "10.00")
 
 

@@ -1,7 +1,7 @@
 """"What if another strategy version": record a version's decisions over captured bars and diff
 them against recorded decisions.
 
-`decide` runs any strategy through the replay engine of `tickr.replay` (same history,
+`decide` runs any strategy through the replay engine of `tickr.backtest.replay` (same history,
 synthetic quote and no-look-ahead rules as a replay; docs/replay.md) and records EVERY decision
 it returns as a `DecisionRecord` with role `observer` and admission `not_evaluated` for ENTER.
 While the replay holds a simulated position the strategy is asked with that position, as a
@@ -25,9 +25,9 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 
-from tickr.replay.clock import ClockFor
-from tickr.replay.engine import M1, replay
-from tickr.replay.settings import ReplaySettings
+from tickr.backtest.replay.clock import ClockFor
+from tickr.backtest.replay.engine import M1, replay
+from tickr.backtest.replay.settings import ReplaySettings
 from tickr.research.errors import ResearchError
 from tickr.research.records import Admission, DecisionRecord
 from tickr.strategy.base import (

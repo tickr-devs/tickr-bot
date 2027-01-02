@@ -6,11 +6,12 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from conftest import HERE
 
-from tickr.replay.bars import load_bars
-from tickr.replay.errors import BarFileError, SettingsError
-from tickr.replay.settings import KEYS, load_settings, settings_from_mapping
+from tickr.backtest.replay.errors import SettingsError
+from tickr.backtest.replay.settings import KEYS, load_settings, settings_from_mapping
+from tickr.data.barfile import BarFileError, load_bars
+
+from .conftest import HERE
 
 GOOD = {
     "symbol": "ABC",
@@ -135,7 +136,7 @@ def test_test_settings_every_key_commented():
 
 
 def test_config_replay_toml_is_valid_and_every_key_commented():
-    path = HERE.parent.parent / "config" / "replay.toml"
+    path = HERE.parents[2] / "config" / "replay.toml"
     keys, commented = _commented_keys(path.read_text())
     assert keys == commented == KEYS
     load_settings(path, 2)

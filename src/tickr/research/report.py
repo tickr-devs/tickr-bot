@@ -15,8 +15,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from tickr.replay.measured import FORMAT as MEASURED_FORMAT
-from tickr.replay.measured import OPERATIONS_FORMAT
+from tickr.backtest.replay.measured import FORMAT as MEASURED_FORMAT
+from tickr.backtest.replay.measured import OPERATIONS_FORMAT
 from tickr.research import calibration as cal
 from tickr.research import fill_quality as fq
 from tickr.research import gate as gt
@@ -267,7 +267,7 @@ SLIPPAGE_DAY_SHOWN_COLUMNS = frozenset({
     "day", "stopped_trades", "measured_trades", "planned_loss_usd", "stop_slippage_usd",
     "stop_slippage_percent"})
 # The operations summary of every day, sealed days included: NOT a replay input (the replay
-# refuses its format, `tickr.replay.measured`).
+# refuses its format, `tickr.backtest.replay.measured`).
 OPERATIONS_NOTE = ("operations evidence over every live day, sealed days included; never a "
                    "replay input: the replay reads slippage_summary.json")
 
@@ -291,7 +291,7 @@ def _sealed_rows(rows: Sequence[Any], columns: Sequence[str], withheld: frozense
 def write_slippage(trades: Sequence[sl.StoppedTrade], environment: str | None, out_dir: Path,
                    places: int, withhold: Callable[[date, date], bool]) -> dict[str, Any]:
     """`slippage_trades.csv`, `slippage_days.csv`, `slippage_summary.json` (the file the
-    replay's `measured_slippage_file` selects, `tickr.replay.measured`) and
+    replay's `measured_slippage_file` selects, `tickr.backtest.replay.measured`) and
     `slippage_operations.json`.
 
     `withhold(first, last)` is true when a day of first..last is in the sealed exam window

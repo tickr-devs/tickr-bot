@@ -162,3 +162,12 @@ class Position:
     market_value: Decimal | None = None
     unrealized_profit_loss: Decimal | None = None
     day_profit_loss: Decimal | None = None
+
+
+class ExitReason(StrEnum):
+    """Why a simulated position ended (backtest/replay/engine.py)."""
+
+    STOP = "stop"
+    STRATEGY_EXIT = "strategy_exit"
+    FLATTEN = "flatten"
+    END_OF_DATA = "end_of_data"

@@ -421,7 +421,7 @@ _PROSE = _shapes(
     ("skipped_same_signal", r"skipped_same_signal: the same signal \(setup (?P<setup>\S+), "
                             r"trigger (?P<trigger>\S+)\) already made a simulated trade of "
                             r"(?P<symbol>\S+) that day"),
-    # the replay engine's own fixed outcomes (replay/engine.py, replay/clock.py), before the
+    # the replay engine's own fixed outcomes (backtest/replay), before the
     # general shape so the apps can put them in words
     ("replay_before_open", r"rejected: before regular open"),
     ("replay_after_last_entry", r"rejected: after last entry time|missed: last entry time"),

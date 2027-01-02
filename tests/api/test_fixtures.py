@@ -128,12 +128,12 @@ from tickr.api.history import NO_ENTRY, NOT_READ
 from tickr.api.performance import performance
 from tickr.api.schedule import OPERATOR_STOPPED
 from tickr.data.base import ScreenerKind
-from tickr.replay.engine import ExitReason
 from tickr.research.records import Admission
 from tickr.runtime.alert_routing import Routing
 from tickr.runtime.alerts import AlertKind
 from tickr.settings_schema import Applies, Cause, Compare, Kind, Loosens, Unit
 from tickr.strategy.base import Verdict
+from tickr.types import ExitReason
 
 from . import backtest_samples
 from .samples import POSITION, T0, account, entry, run_facts, served, status

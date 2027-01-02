@@ -12,12 +12,12 @@ import pytest
 
 from tickr.backtest import fetch
 from tickr.backtest.gate import RULE_GAINER, RULE_POOL, GainerGate
+from tickr.backtest.replay.settings import load_settings as load_replay
 from tickr.backtest.report import bootstrap_interval, bot_view, price_bucket, stats
 from tickr.backtest.run import run_backtest
 from tickr.backtest.settings import load_settings
 from tickr.backtest.universe import CapRecord, PoolEntry, write_caps, write_pool
 from tickr.data.capture import bar_record
-from tickr.replay.settings import load_settings as load_replay
 from tickr.strategy.base import Decision, SymbolContext, Verdict
 from tickr.strategy.price_action_v1 import dollar_volume_check
 from tickr.types import Bar
@@ -145,7 +145,8 @@ def test_run_end_to_end(tmp_path):
 
 
 def test_bot_view_applies_live_sizing_positions_and_the_daily_ceiling():
-    from tickr.replay.engine import ExitReason, SimulatedTrade
+    from tickr.backtest.replay.engine import SimulatedTrade
+    from tickr.types import ExitReason
 
     def trade(symbol, start, end, entry, exit_, quantity="40"):
         return SimulatedTrade("s", "1", symbol, TODAY, "x", minute(TODAY, start),

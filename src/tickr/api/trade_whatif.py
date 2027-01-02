@@ -8,7 +8,7 @@ Inputs, all already on disk, nothing fetched and nothing written:
 - the strategy folder under `strategies/` (its module from `[observers] strategy_modules`),
   `[api] replay_settings_file` and the session calendar with bot.toml `[session]`.
 
-The version is replayed over those bars by the replay engine (`tickr.replay`, its fill and
+The version is replayed over those bars by the replay engine (`tickr.backtest.replay`, its fill and
 exit rules, docs/replay.md), the prior sessions only as the strategy's history: only signals and
 trades of `day` are answered. R is per share; USD is for the quantity the version itself chose,
 gross (slippage in, commissions and fees out). Refused during the bot's trading day (pre-market
@@ -28,14 +28,14 @@ from pathlib import Path
 from tickr.api import contract as api
 from tickr.api.causes import safe_cause
 from tickr.api.observer_results import NoInputs, SimulationPaths, day_bars, replay_inputs
+from tickr.backtest.replay.engine import SignalOutcome, replay
+from tickr.backtest.replay.errors import ReplayError
 from tickr.calendar import CalendarCause, CalendarRefused, SessionCalendar, ny_date_of
 from tickr.config import Config
+from tickr.data.barfile import BarFileError, load_bars
 from tickr.data.capture import CapturedBarsDays
 from tickr.observers.errors import ObserverError
 from tickr.observers.loader import check_history, load_strategy, parse_modules
-from tickr.replay.bars import load_bars
-from tickr.replay.engine import SignalOutcome, replay
-from tickr.replay.errors import ReplayError
 from tickr.strategy.base import SizingLimits
 
 ZERO = Decimal(0)
@@ -126,7 +126,7 @@ def what_if(settings: TradeWhatIfSettings, folder: str, symbol: str, day: date,
                       name, version)
     try:
         prior = load_bars([cache]).get(symbol, ())
-    except (OSError, ReplayError, UnicodeDecodeError) as exc:
+    except (OSError, BarFileError, UnicodeDecodeError) as exc:
         return failed(f"cached prior sessions refused: {type(exc).__name__}", name, version)
     if not prior:
         return failed(f"cached prior sessions hold no bar of {symbol}", name, version)

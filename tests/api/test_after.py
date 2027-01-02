@@ -16,12 +16,12 @@ from tickr.api.after import AfterSettings, Closes, SkippedAfter, overshoot, pric
 from tickr.api.history import History, HistoryPaths, closed_trades
 from tickr.api.observer_results import SimulationPaths
 from tickr.api.server import settings_from_config
+from tickr.backtest.replay.clock import calendar_clock
+from tickr.backtest.replay.settings import load_settings
 from tickr.calendar import SessionCalendar
 from tickr.config import ConfigError
 from tickr.data.capture import BARS_EXTENDED_FILE, read_captured_bars
 from tickr.observers.log import DecisionLog
-from tickr.replay.clock import calendar_clock
-from tickr.replay.settings import load_settings
 from tickr.research.records import Admission
 from tickr.research.whatif import simulate_one
 from tickr.strategy.base import Role

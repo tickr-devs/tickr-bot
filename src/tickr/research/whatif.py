@@ -2,7 +2,7 @@
 
 Each ENTER record whose admission is not `taken` (refused by the platform, or never evaluated:
 observer and replay decisions) is replayed alone through the replay engine of
-`tickr.replay` with a scripted strategy that returns exactly that decision on its bar and
+`tickr.backtest.replay` with a scripted strategy that returns exactly that decision on its bar and
 IGNORE everywhere else. The fill and exit rules are therefore the replay's rules
 (docs/replay.md), with `config/replay.toml` and each day's session clock (bot.toml
 `[session]` plus the calendar, as live):
@@ -27,9 +27,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 
-from tickr.replay.clock import ClockFor
-from tickr.replay.engine import SignalOutcome, SimulatedTrade, replay, split_sessions
-from tickr.replay.settings import ReplaySettings
+from tickr.backtest.replay.clock import ClockFor
+from tickr.backtest.replay.engine import SignalOutcome, SimulatedTrade, replay, split_sessions
+from tickr.backtest.replay.settings import ReplaySettings
 from tickr.research.errors import ResearchError
 from tickr.research.records import Admission, DecisionRecord
 from tickr.strategy.base import Decision, SymbolContext, Verdict

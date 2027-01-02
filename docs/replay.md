@@ -1,6 +1,6 @@
 # Historical replay (simulated)
 
-`tickr.replay` runs any strategy bar by bar over recorded M1 bars and reports what would
+`tickr.backtest.replay` runs any strategy bar by bar over recorded M1 bars and reports what would
 have happened under conservative fill assumptions. Every output row and the summary carry the
 label `simulated`. A replay is an evaluation tool, never an acceptance gate (decisions.md,
 2026-11-14), and it proves nothing about real fill quality.
@@ -10,19 +10,18 @@ Fetching history is out of scope here; the tool reads files.
 ## Run
 
 ```
-python -m tickr.replay \
+python -m tickr.backtest --config config/bot.toml replay \
   --bars data/history/ABC-2026-11.jsonl data/history/XYZ-2026-11.jsonl \
   --strategy tickr.strategy.price_action_v1 \
   --values strategies/price-action-v1/strategy.toml \
-  --settings config/replay.toml --config config/bot.toml \
   --out out/replay-2026-11
 ```
 
 - `--strategy` is any importable module exposing `create(values) -> Strategy`; `--values` is
   the TOML passed to it. Comparing two strategy versions = two runs with different modules or
   values over the same bars.
-- `--config` defaults to `config/bot.toml`; `--settings` to `replay.toml` in the folder of
-  `--config`, whatever the working folder.
+- `--config` defaults to `config/bot.toml`; `--replay-settings` to `replay.toml` in the folder of
+  `--config`, whatever the working folder. Both come before `replay`.
 - Session clock per day, exactly as live: regular open and close from the calendar named by
   `bot.toml [session] calendar_file`; last entry and flatten = close minus
   `last_entry_minutes_before_close` / `flatten_minutes_before_close`. On a half day the early

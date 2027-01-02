@@ -15,11 +15,20 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from tickr.archive import open_text
-from tickr.replay.errors import BarFileError
 from tickr.types import Bar
 
 BAR_KEYS = frozenset({"symbol", "start", "open", "high", "low", "close", "volume"})
 PRICE_KEYS = ("open", "high", "low", "close")
+
+
+class BarFileError(Exception):
+    """A bar file is malformed. `path` and `line` point at the first offending record."""
+
+    def __init__(self, path: str, line: int, cause: str) -> None:
+        super().__init__(f"{path}:{line}: {cause}")
+        self.path = path
+        self.line = line
+        self.cause = cause
 
 
 class Known:

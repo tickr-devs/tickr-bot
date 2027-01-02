@@ -14,7 +14,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from tickr.replay.errors import MeasuredSlippageError
+from tickr.backtest.replay.errors import MeasuredSlippageError
 from tickr.research.errors import ResearchError
 from tickr.research.sealed import refuse_sealed
 

@@ -1,4 +1,4 @@
-# Values for tests/replay/stub_strategy.py (test-only strategy).
+# Values for tests/backtest/replay/stub_strategy.py (test-only strategy).
 
 [strategy]
 # Strategy name recorded with every decision.

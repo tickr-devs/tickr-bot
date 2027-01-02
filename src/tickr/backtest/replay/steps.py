@@ -1,4 +1,4 @@
-"""Command line: `python -m tickr.replay ...`. See docs/replay.md."""
+"""`python -m tickr.backtest replay`: a strategy over the bar files it is given (docs/replay.md)."""
 
 from __future__ import annotations
 
@@ -6,23 +6,24 @@ import argparse
 import importlib
 import sys
 import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from tickr import config
+from tickr.backtest.replay.clock import ClockFor, calendar_clock
+from tickr.backtest.replay.engine import replay
+from tickr.backtest.replay.errors import ReplayError, SettingsError
+from tickr.backtest.replay.report import render_summary, write_all
+from tickr.backtest.replay.settings import load_settings
 from tickr.calendar import TIMEZONE_NAME, CalendarRefused, SessionCalendar
 from tickr.config import ConfigError
-from tickr.replay.bars import load_bars
-from tickr.replay.clock import ClockFor, calendar_clock
-from tickr.replay.engine import replay
-from tickr.replay.errors import ReplayError, SettingsError
-from tickr.replay.report import render_summary, write_all
-from tickr.replay.settings import load_settings
+from tickr.data.barfile import BarFileError, load_bars
 from tickr.research.errors import ResearchError
-from tickr.research.sealed import check_command, refuse_sealed
+from tickr.research.sealed import refuse_sealed
 from tickr.strategy.base import SizingLimits, Strategy
 
-COMMAND = "replay run"  # its name in the [sealed] lists of config/research.toml
+REPLAY = "replay"
 
 
 def strategy_factory(module_name: str, values_path: Path) -> Callable[[], Strategy]:
@@ -59,35 +60,19 @@ def session_clock(config_path: Path) -> ClockFor:
     return calendar_clock(calendar, cfg.session)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="python -m tickr.replay",
-        description="SIMULATED bar-by-bar replay of a strategy over historical M1 bars.",
-    )
-    parser.add_argument("--bars", type=Path, nargs="+", required=True, help="JSONL bar files")
-    parser.add_argument("--strategy", required=True, help="strategy module exposing create()")
-    parser.add_argument("--values", type=Path, required=True, help="strategy.toml for create()")
-    parser.add_argument(
-        "--settings", type=Path, default=None,
-        help="replay settings TOML (default: replay.toml beside --config)"
-    )
-    parser.add_argument(
-        "--config",
-        type=Path,
-        default=Path("config/bot.toml"),
-        help="bot config: [session] offsets and the calendar give each day's clock; [risk] the "
-        "planned loss and notional cap the strategy sizes on",
-    )
-    parser.add_argument("--out", type=Path, required=True, help="output directory")
-    return parser
+def add_step(steps: Any) -> None:
+    """Adds it to the parser of `python -m tickr.backtest`."""
+    step = steps.add_parser(REPLAY, help="replay a strategy over JSONL bar files")
+    step.add_argument("--bars", type=Path, nargs="+", required=True, help="JSONL bar files")
+    step.add_argument("--strategy", required=True, help="strategy module exposing create()")
+    step.add_argument("--values", type=Path, required=True, help="strategy.toml for create()")
+    step.add_argument("--out", type=Path, required=True, help="output directory")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def main(args: argparse.Namespace) -> int:
     try:
-        check_command(COMMAND, [COMMAND])
         settings = load_settings(
-            config.beside(args.config, args.settings, "replay.toml"),
+            config.beside(args.config, args.replay_settings, "replay.toml"),
             config.load(args.config).market_data.history_sessions,
         )
         clock_for = session_clock(args.config)
@@ -99,6 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (
         ReplayError,
         SettingsError,
+        BarFileError,
         ResearchError,
         ConfigError,
         CalendarRefused,
@@ -110,7 +96,3 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(render_summary(summary, settings.output_decimal_places))
     print(f"outputs in {args.out}")
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

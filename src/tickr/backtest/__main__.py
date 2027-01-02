@@ -7,6 +7,8 @@ api_key_variable`); `run` and `lab` are offline.
 refuses a folder that holds a day of the sealed exam window (research/sealed.py), so it reads only
 folders fetched before that window: `nightly` keeps the newest days, which are sealed.
 
+`replay` is the engine under `run` on bar files named on the command line (replay/steps.py).
+
 The `rules-` steps try a set of rules instead of a strategy (rules/steps.py)."""
 
 from __future__ import annotations
@@ -21,14 +23,16 @@ from pathlib import Path
 from tickr import config
 from tickr.backtest import fetch, massive
 from tickr.backtest.errors import BacktestError
+from tickr.backtest.replay import steps as replay
+from tickr.backtest.replay.errors import ReplayError, SettingsError
+from tickr.backtest.replay.settings import load_settings as load_replay_settings
 from tickr.backtest.rules import steps as rules
 from tickr.backtest.settings import BacktestSettings, load_settings
 from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.config import Config, ConfigError
+from tickr.data.barfile import BarFileError
 from tickr.data.base import MarketDataError
 from tickr.lock import NIGHTLY_LOCK_FILE, AlreadyRunning, SingleInstanceLock
-from tickr.replay.errors import ReplayError, SettingsError
-from tickr.replay.settings import load_settings as load_replay_settings
 from tickr.research.errors import ResearchError
 from tickr.research.sealed import check_command
 
@@ -41,7 +45,6 @@ def _calendar(cfg: Config) -> SessionCalendar:
 
 def _history(cfg: Config, settings: BacktestSettings, raw: Path) -> fetch.HistorySource:
     return massive.history(cfg, settings, _calendar(cfg), raw_dir=raw)
-
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -74,12 +77,14 @@ def build_parser() -> argparse.ArgumentParser:
                          help="with --last-sessions: the window ends at this pool day instead "
                               "of the pool's last day (--last-sessions 1 --end-day D replays "
                               "day D)")
+    replay.add_step(sub)
     rules.add_steps(sub)
     return parser
 
 
 # Every step of the parser; each is named in one [sealed] list of config/research.toml.
-COMMANDS = frozenset(f"{TOOL} {step}" for step in ("nightly", "run", "lab", *rules.STEPS))
+COMMANDS = frozenset(f"{TOOL} {step}" for step in ("nightly", "run", "lab", replay.REPLAY,
+                                                *rules.STEPS))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -88,6 +93,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_command(f"{TOOL} {args.step}", COMMANDS)
         if args.step in rules.STEPS:
             return rules.main(args)
+        if args.step == replay.REPLAY:
+            return replay.main(args)
         cfg = config.load(args.config)
         settings = load_settings(config.beside(args.config, args.settings, "backtest.toml"))
         replay_settings = load_replay_settings(
@@ -117,7 +124,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except AlreadyRunning as exc:
         print(f"backtest refused: another nightly fetch holds {exc}; it goes on", file=sys.stderr)
         return 2
-    except (BacktestError, MarketDataError, ConfigError, CalendarRefused,
+    except (BacktestError, BarFileError, MarketDataError, ConfigError, CalendarRefused,
             ReplayError, SettingsError, ResearchError, OSError, tomllib.TOMLDecodeError) as exc:
         print(f"backtest refused: {exc}", file=sys.stderr)
         return 2

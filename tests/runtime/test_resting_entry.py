@@ -236,7 +236,7 @@ def test_a_fill_racing_the_block_cancel_is_protected(tmp_path):
 
 
 def test_the_simulator_refuses_a_resting_entry():
-    from tickr.replay.engine import _entry_problem
+    from tickr.backtest.replay.engine import _entry_problem
 
     assert _entry_problem(resting()) == "resting limit entries (rest_bars) are not modelled"
     assert _entry_problem(decision()) is None
