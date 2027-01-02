@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import gzip
+import json
 from datetime import date
 from pathlib import Path
 
 import pytest
 
+from tickr.research.errors import ResearchError
 from tickr.simulation import __main__ as cli
 from tickr.simulation.days import Bar, list_days, read_day, read_header
 from tickr.simulation.errors import SimulationRefused
@@ -15,6 +17,8 @@ from tickr.simulation.importer import Inputs, import_days, plan
 from tickr.simulation.settings import settings_from_mapping
 
 from .helpers import BEFORE, DAY, NEXT, ROOT, SETTINGS, flat, write_bars, write_lists
+
+NAN, INF = float("nan"), float("inf")
 
 
 def spike(low: float, high: float) -> list:
@@ -66,6 +70,27 @@ def test_bars_come_back_as_they_were_within_the_hours_of_the_file(market, tmp_pa
     assert [b.minute for b in bars] == [240, *range(570, 575), 1199]
 
 
+def test_prices_are_rounded_once_before_anything_is_computed(market, tmp_path):
+    write_bars(market.bars, BEFORE, {"UP": flat(10.00004)})
+    write_bars(market.bars, DAY, {"UP": flat(10.49996)}, nested=True)
+    run(market, tmp_path / "days")
+    (stock,) = read_day(tmp_path / "days", DAY)[1]
+    assert (stock.previous_close, stock.close) == (10.0, 10.5)
+    assert stock.bars[-1].close == stock.close == stock.bars[-1].high
+
+
+def test_a_stock_halted_through_regular_hours_is_kept_with_its_last_trade(market, tmp_path):
+    write_bars(market.bars, DAY, {"UP": flat(13.0, range(240, 245)), "CALM": flat(10.2)},
+               nested=True)
+    write_bars(market.bars, NEXT, {"UP": flat(14.0), "CALM": flat(11.0)})
+    run(market, tmp_path / "days", DAY, NEXT)
+    header, stocks = read_day(tmp_path / "days", DAY)
+    assert [(s.symbol, s.close) for s in stocks] == [("UP", 13.0)]
+    assert (header.rose, header.fell) == (2, 0)
+    # It had no regular close, so the next day has nothing to measure it from.
+    assert [s.symbol for s in read_day(tmp_path / "days", NEXT)[1]] == ["CALM"]
+
+
 def test_only_the_deepest_falls_are_kept(market, tmp_path):
     fewer = {"days": {**_table(), "losers_kept": 0}}
     import_days(settings_from_mapping(fewer), market, DAY, DAY, tmp_path / "d", lambda line: None)
@@ -106,7 +131,9 @@ def test_a_missing_session_file_stops_the_import(market, tmp_path):
     (575, 10.0, 9.0, 8.0, 10.0, 5), (575, 10.0, 10.0, 0.0, 10.0, 5),
     (575, 10.0, 10.0, 10.0, 10.0, -5), (574, 10.0, 10.0, 10.0, 10.0, 5),
     (1500, 10.0, 10.0, 10.0, 10.0, 5), (575.5, 10.0, 10.0, 10.0, 10.0, 5),
-    (575, float("nan"), 10.0, 10.0, 10.0, 5)])
+    *[(575, *[NAN if i == at else 10.0 for i in range(4)], 5) for at in range(4)],
+    (575, 10.0, INF, 10.0, 10.0, 5), (575, 10.0, 10.0, 10.0, 10.0, INF),
+    (575, 10.0, 10.0, 10.0, 10.0, NAN), (575, 10.0, 10.0, 0.00004, 10.0, 5)])
 def test_a_bar_that_cannot_be_refuses_the_file(market, tmp_path, row):
     if row[0] == 575.5:
         path = write_bars(market.bars, BEFORE, {"UP": flat(10.0)})
@@ -141,6 +168,21 @@ def test_a_damaged_day_file_is_refused_never_read_as_a_smaller_day(market, tmp_p
         path.write_bytes(broken)
         with pytest.raises(SimulationRefused, match="day_unreadable"):
             read_day(out, DAY)
+    def changed(line: int, **values: object) -> bytes:
+        new = {k: v for k, v in {**json.loads(lines[line]), **values}.items() if v is not ...}
+        return gzip.compress("\n".join(
+            [*lines[:line], json.dumps(new), *lines[line + 1:]]).encode())
+    for line, values in [
+            *[(0, {k: v}) for k, v in (("rose", "many"), ("fell", True), ("unchanged", -1),
+                                       ("min_price_usd", NAN), ("previous_day", "x"),
+                                       ("previous_day", DAY.isoformat()))],
+            *[(1, {"close": v}) for v in (None, "x", 0, NAN, INF, True, ...)],
+            (1, {"symbol": ["A"]}), (1, {"symbol": ""}), (1, {"previous_close": True}),
+            (1, {"extra": 1}), (1, {"bars": []}), (1, {"bars": {}}),
+            (1, {"bars": [1500, 100000, 0, 0, 0, 1]}), (1, {"bars": [600, 100000, 5, 0, 0, 1]})]:
+        path.write_bytes(changed(line, **values))
+        with pytest.raises(SimulationRefused, match="day_unreadable"):
+            read_day(out, DAY)
     with pytest.raises(SimulationRefused, match="day_missing"):
         read_day(out, NEXT)
 
@@ -170,6 +212,13 @@ def test_the_command_refuses_a_range_it_may_not_build(market, tmp_path, capsys):
                                ("2024-01-05", "2024-01-04", "range_invalid")):
         assert command(first, last) == 2
         assert cause in capsys.readouterr().err
+
+
+def test_a_day_whose_previous_session_is_sealed_is_refused():
+    after = date(2026, 8, 17)
+    assert plan(SETTINGS, date(2026, 8, 18), date(2026, 8, 18)) == [(after, date(2026, 8, 18))]
+    with pytest.raises(ResearchError, match="sealed_window"):
+        plan(SETTINGS, after, after)
 
 
 def _table() -> dict:

@@ -9,7 +9,8 @@ Inputs, all in the formats of Massive's files:
   warrants and units are not in it.
 
 The previous close is the close of the last regular minute traded on the previous session. It can
-differ by cents from the official auction close, which the minute files do not hold.
+differ by cents from the official auction close, which the minute files do not hold. Prices are
+rounded to the step of the day files when read, before anything is chosen or computed from them.
 
 A session whose file, or whose previous session's file, is missing stops the import: a day is never
 built on the close of an older day. Days that already have a file are skipped, so a stopped
@@ -24,6 +25,7 @@ from __future__ import annotations
 import csv
 import gzip
 import json
+import math
 import zlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -38,6 +40,7 @@ from tickr.simulation.days import (
     Bar,
     DayHeader,
     Stock,
+    on_grid,
     write_day,
 )
 from tickr.simulation.errors import SimulationRefused
@@ -70,8 +73,11 @@ def plan(settings: DaySettings, first: date, last: date) -> list[tuple[date, dat
     known = sessions()
     if last > known[-1]:
         raise SimulationRefused("range_invalid", f"sessions are known up to {known[-1]}")
-    return [(before, day) for before, day in zip(known, known[1:], strict=False)
-            if first <= day <= last and day not in settings.early_closes]
+    pairs = [(before, day) for before, day in zip(known, known[1:], strict=False)
+             if first <= day <= last and day not in settings.early_closes]
+    # The previous session's file is an input too: its closes go into the day file.
+    refuse_sealed("previous session", days=[before for before, _ in pairs])
+    return pairs
 
 
 def _bars_file(folder: Path, day: date) -> Path:
@@ -80,6 +86,16 @@ def _bars_file(folder: Path, day: date) -> Path:
         if path.is_file():
             return path
     raise SimulationRefused("bars_missing", day.isoformat())
+
+
+def _bar(minute: int, prices: list[float], volume: float) -> Bar:
+    """Open, high, low and close on the grid of the day files; ValueError when they are no bar."""
+    if not all(map(math.isfinite, (*prices, volume))):
+        raise ValueError("not finite")
+    o, h, low, c = map(on_grid, prices)
+    if volume < 0 or not 0 < low <= min(o, c) or not max(o, c) <= h:
+        raise ValueError("not a bar")
+    return Bar(minute, o, h, low, c, round(volume))
 
 
 def read_bars(folder: Path, day: date, keep: frozenset[str], first: int,
@@ -101,11 +117,8 @@ def read_bars(folder: Path, day: date, keep: frozenset[str], first: int,
                 if row[t] not in keep:
                     continue
                 minute, rest = divmod(int(row[w]) - midnight, NS_PER_MINUTE)
-                bar = Bar(minute, float(row[o]), float(row[h]), float(row[lo]), float(row[c]),
-                          round(float(row[v])))
-                if rest or not 0 <= minute < 24 * 60 or bar.volume < 0 \
-                        or not 0 < bar.low <= min(bar.open, bar.close) \
-                        or not max(bar.open, bar.close) <= bar.high < float("inf"):
+                bar = _bar(minute, [float(row[k]) for k in (o, h, lo, c)], float(row[v]))
+                if rest or not 0 <= minute < 24 * 60:
                     raise SimulationRefused("bars_unreadable", f"{day}: {row[t]}")
                 if first <= minute < end:
                     found.setdefault(row[t], []).append(bar)
@@ -154,8 +167,8 @@ def closes(settings: DaySettings, day: date, bars: dict[str, list[Bar]]) -> dict
 def build_day(settings: DaySettings, before: date, day: date, previous: dict[str, float],
               bars: dict[str, list[Bar]], split: Iterable[str]) -> tuple[DayHeader, list[Stock]]:
     now, skipped = closes(settings, day, bars), set(split) & set(bars) & set(previous)
-    stocks = [Stock(s, previous[s], now[s], tuple(rows)) for s, rows in bars.items()
-              if s in now and s in previous and s not in skipped]
+    stocks = [Stock(s, previous[s], now.get(s, rows[-1].close), tuple(rows))
+              for s, rows in bars.items() if s in previous and s not in skipped]
     big = [s for s in stocks
            if max(b.high for b in s.bars) >= settings.min_price_usd
            and sum(b.close * b.volume for b in s.bars) >= settings.min_volume_usd]

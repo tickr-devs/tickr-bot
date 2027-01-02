@@ -1,7 +1,7 @@
 # The history simulation (docs/simulation.md): what one day file holds and which days exist.
 
 [days]
-# First day the simulation can open (New York date); the early closes below are listed from it on; read by simulation/importer.py and simulation/days.py.
+# First day that can be imported (New York date); the early closes below are listed from it on; read by simulation/importer.py.
 first_day = 2024-01-01
 # Days the US exchanges closed at 13:00 (New York dates, NYSE Group holiday releases of 2023-11-10 and 2024-11-08): the bot does not trade them, so they have no day file; read by simulation/importer.py.
 early_closes = [2024-07-03, 2024-11-29, 2024-12-24, 2025-07-03, 2025-11-28, 2025-12-24, 2026-11-27, 2026-12-24]
@@ -15,7 +15,7 @@ regular_open = "09:30"
 regular_close = "16:00"
 # End of the regular session on an early close, New York wall time, excluded; read by simulation/importer.py.
 early_close = "13:00"
-# A stock is in the day file when its highest price is at least this many percent above the previous close; a rule asking for less is refused, since the file would not hold every stock it could buy; percent; read by simulation/importer.py.
+# A stock is in the day file when its highest price is at least this many percent above the previous close; written into the file's header, because the file does not hold every stock a rule asking for less could buy; percent; read by simulation/importer.py.
 min_high_percent = 5
 # Stocks with the deepest fall at the regular close that are in the day file too, for the list of losers; count; read by simulation/importer.py.
 losers_kept = 40

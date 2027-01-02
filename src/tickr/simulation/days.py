@@ -7,7 +7,9 @@ reads one line of each file. A minute is six whole numbers, each price in 1/1000
     minutes since the previous bar, close minus the previous close,
     open, high and low minus this close, shares
 
-A minute without a trade has no bar. Times are minutes since midnight in New York.
+Trades can be priced finer than that (a midpoint of two quotes): `on_grid` rounds them, and a price
+written here must already be rounded. A minute without a trade has no bar. Times are minutes since
+midnight in New York.
 
 A day of the sealed exam window (config/research.toml) is refused when written and when read: the
 simulation exists to choose rules, and a day used for choosing can no longer examine anything.
@@ -33,9 +35,10 @@ from tickr.simulation.errors import SimulationRefused
 FORMAT = "tickr-simulation-day-v1"
 SUFFIX = ".jsonl.gz"
 NAME = re.compile(r"(\d{4}-\d{2}-\d{2})\.jsonl\.gz")
-# Prices are kept in 1/10000 dollar, the finest step a US stock price has.
+# Prices are kept in 1/10000 dollar, the finest step of a US stock quote.
 PRICE_UNITS = 10_000
 FIELDS_PER_BAR = 6
+MINUTES_PER_DAY = 24 * 60
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +79,8 @@ class Stock:
     symbol: str
     previous_close: float
     close: float
-    """Close of the last regular minute traded."""
+    """Close of the last regular minute traded; of the last minute of all when the stock did not
+    trade in regular hours (halted through them, say)."""
     bars: tuple[Bar, ...]
 
     @property
@@ -86,6 +90,15 @@ class Stock:
 
 def _units(price: float) -> int:
     return round(price * PRICE_UNITS)
+
+
+def on_grid(price: float) -> float:
+    """The price as a day file keeps it."""
+    return _units(price) / PRICE_UNITS
+
+
+def _is_price(raw: Any) -> bool:
+    return type(raw) in (int, float) and 0 < raw < float("inf")
 
 
 def _packed(stock: Stock) -> str:
@@ -101,20 +114,24 @@ def _packed(stock: Stock) -> str:
 
 
 def _unpacked(raw: Any) -> Stock:
+    if set(raw) != {f.name for f in fields(Stock)} or not isinstance(raw["symbol"], str) \
+            or not raw["symbol"] or not _is_price(raw["previous_close"]) \
+            or not _is_price(raw["close"]):
+        raise ValueError("stock")
     numbers = raw["bars"]
-    if len(numbers) % FIELDS_PER_BAR or not all(type(n) is int for n in numbers):
+    if not isinstance(numbers, list) or not numbers or len(numbers) % FIELDS_PER_BAR \
+            or not all(type(n) is int for n in numbers):
         raise ValueError("bars")
     bars = []
     minute = close = 0
     for at in range(0, len(numbers), FIELDS_PER_BAR):
         step, move, o, h, low, volume = numbers[at:at + FIELDS_PER_BAR]
         minute, close = minute + step, close + move
-        if step <= 0 or close + low <= 0 or volume < 0:
+        if (at and step <= 0) or not 0 <= minute < MINUTES_PER_DAY or volume < 0 \
+                or close + low <= 0 or low > min(o, 0) or h < max(o, 0):
             raise ValueError("bars")
         bars.append(Bar(minute, (close + o) / PRICE_UNITS, (close + h) / PRICE_UNITS,
                         (close + low) / PRICE_UNITS, close / PRICE_UNITS, volume))
-    if not bars or not raw["previous_close"] > 0:
-        raise ValueError("stock")
     return Stock(raw["symbol"], raw["previous_close"], raw["close"], tuple(bars))
 
 
@@ -163,9 +180,13 @@ def _lines(folder: Path, day: date) -> Iterator[str]:
 def _header(line: str, day: date) -> DayHeader:
     try:
         raw = json.loads(line)
-        if set(raw) == {f.name for f in fields(DayHeader)}:
+        if set(raw) == {f.name for f in fields(DayHeader)} and all(
+                type(raw[f.name]).__name__ == f.type
+                and (f.type == "str" or 0 <= raw[f.name] < float("inf"))
+                for f in fields(DayHeader)):
             header = DayHeader(**raw)
-            if header.format == FORMAT and header.day == day.isoformat():
+            if header.format == FORMAT and header.day == day.isoformat() \
+                    and date.fromisoformat(header.previous_day) < day:
                 return header
     except (ValueError, TypeError) as exc:
         raise SimulationRefused("day_unreadable", f"{day.isoformat()}: header") from exc
