@@ -4,7 +4,7 @@ ENTERs, and how ENTERs ended, counted from recorded decisions (docs/research.md)
 One row per (session date, strategy, version, role, setup, kind, name) with its count:
 
 - kind `first_failed_check`: IGNORE/WATCH decisions whose first failed check is `name`
-  (the same count the advisor evidence uses);
+  (decisions where every check passed are not counted);
 - kind `platform_refusal`: ENTERs refused at admission with `refusal_cause` = `name`;
 - kind `enter`: ENTERs by admission `name` (`taken`, `refused`, `not_evaluated`).
 

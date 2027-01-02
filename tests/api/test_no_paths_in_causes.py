@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tickr.api import advisor, cleanday, contract, trade_whatif
+from tickr.api import cleanday, contract, trade_whatif
 from tickr.api.causes import RowRefused, safe_cause
 from tickr.api.history import History, HistoryUnavailable
 from tickr.data import capture
@@ -113,18 +113,6 @@ def test_the_trade_whatif_refuses_an_unreadable_calendar_by_its_type(monkeypatch
     assert str(refused.value) == "calendar unreadable: PermissionError"
 
 
-def test_an_advisor_run_with_an_unreadable_file_names_the_type_only(tmp_path, monkeypatch):
-    run = tmp_path / "20261113T150000Z-demo"
-    run.mkdir()
-    (run / advisor.files.RUN_FILE).write_text("{}", "utf-8")
-
-    def read_text(self, *args, **kwargs):
-        raise leaky()
-
-    monkeypatch.setattr(Path, "read_text", read_text)
-    with pytest.raises(advisor.Unreadable) as refused:
-        advisor.read_run(run)
-    assert str(refused.value) == f"{advisor.files.RUN_FILE}: PermissionError"
     clean(str(refused.value))
 
 

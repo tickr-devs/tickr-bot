@@ -213,7 +213,6 @@ engineering_tables = [
   "api",
   "market_data",
   "observers",
-  "advisor",
   "model",
   "confidence_sizing",
   "massive",
@@ -238,7 +237,6 @@ closed_tables = [
 # environment variables and files that hold secrets or pairing; read by tickr.settings_schema.classify.
 closed_keys = [
   "run.environment",
-  "advisor.api_key_variable",
   "massive.api_key_variable",
   "massive.files_key_id_variable",
   "massive.files_secret_variable",

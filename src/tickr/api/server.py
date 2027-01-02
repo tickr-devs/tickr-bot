@@ -77,7 +77,6 @@ from tickr.api import (
     trade_whatif,
     websession,
 )
-from tickr.api.advisor import DecisionRefused, advisor_document, record_decision
 from tickr.api.after import AfterSettings, SkippedAfter
 from tickr.api.alerts import AlertsSettings, alerts_document, push_token_document
 from tickr.api.backtest import (
@@ -363,8 +362,6 @@ class ApiSettings:
     device_addresses: bool
     places_file: Path | None
     places_attribution: str
-    advisor_dir: Path  # [advisor] proposals_dir: one folder per AI advisor run, GET /advisor
-    advisor_runs: int  # GET /advisor: newest runs served
     closeness_places: int  # decimal places of GET /watching closeness
     check_places: int  # decimal places of check values in every document that shows checks
     change_pct_places: int  # decimal places of GET /flow change_pct
@@ -495,8 +492,6 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         raise ConfigError("[api] journal_rows must be positive")
     if api.start_bot_timeout_seconds <= 0:
         raise ConfigError("[api] start_bot_timeout_seconds must be positive")
-    if api.advisor_runs <= 0:
-        raise ConfigError("[api] advisor_runs must be positive")
     if min(api.watching_closeness_decimal_places, api.flow_change_pct_decimal_places,
            api.check_decimal_places) < 0:
         raise ConfigError("[api] decimal places must not be negative")
@@ -622,8 +617,6 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         device_addresses=api.device_addresses_enabled,
         places_file=cfg.root / api.device_places_file if api.device_places_file else None,
         places_attribution=api.device_places_attribution,
-        advisor_dir=data / cfg.advisor.proposals_dir,
-        advisor_runs=api.advisor_runs,
         closeness_places=api.watching_closeness_decimal_places,
         check_places=api.check_decimal_places,
         change_pct_places=api.flow_change_pct_decimal_places,
@@ -1502,7 +1495,7 @@ GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/d
               BROKER_ACCOUNTS, "/flow",
               "/watching", "/performance", "/chart", CHART_LIVE, "/jobs", "/system", "/journal",
               "/config", "/readiness",
-              "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
+              "/trades/whatif", "/symbols", "/movers", "/quotes", "/events",
               LIVE_ACTIVITY, LAB_REPLAY, DEVICES_ROUTE, ONBOARDING_ROUTE, RECOVERY_ROUTE,
               "/settings/schema", "/settings/values", "/settings/history", "/alerts")
 # The backtest of rules (api/backtest.py): GET reads, POST starts a run or saves a set, DELETE
@@ -1529,7 +1522,6 @@ TRADE_WHATIF = "/trades/whatif"  # GET: another version on one trade's day, simu
 # A strategy folder name: one path segment, never "." or "..".
 FOLDER_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 COUNT_PATTERN = re.compile(r"[1-9][0-9]{0,5}")  # a count in a query
-ADVISOR_DECISION = "/advisor/decision"  # POST only: the owner's note on a run, never a command
 SETTINGS_VALIDATE = "/settings/validate"  # POST only: checks a draft, writes nothing
 SETTINGS_APPLY = "/settings/apply"  # POST only: applies a draft (api/settingsapply.py)
 SETTINGS_ROLLBACK = "/settings/rollback"  # POST only: applies an earlier version's values
@@ -1546,7 +1538,6 @@ LIVE_WRITES = frozenset({("POST", path) for path in COMMAND_ROUTES}
                         | {("POST", START_BOT), ("POST", LAB_REPLAY),
                            ("POST", BACKTEST_RUN), ("POST", BACKTEST_SETS),
                            ("DELETE", BACKTEST_SETS), ("DELETE", BACKTEST_RUN),
-                           ("POST", ADVISOR_DECISION),
                            ("POST", SETTINGS_VALIDATE), ("POST", SETTINGS_APPLY),
                            ("POST", SETTINGS_ROLLBACK), ("POST", CHALLENGE_ROUTE),
                            *(("POST", path) for path in livetrading.ROUTES),
@@ -2155,11 +2146,6 @@ class Handler(BaseHTTPRequestHandler):
                                                  self.server.settings.journal_rows))
             elif path == "/events":
                 self._events()
-            elif path == "/advisor":
-                self._json(200, advisor_document(self.server.settings.advisor_dir,
-                                                 self.server.settings.advisor_runs))
-            elif path == ADVISOR_DECISION:
-                self._error("method_not_allowed", "use POST", {"Allow": "POST"})
             elif path == LAB_REPLAY:
                 self._json(200, self.server.lab.state())
             elif path == TRADE_WHATIF:
@@ -2207,9 +2193,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == START_BOT:
                 self._start_bot()
-                return
-            if path == ADVISOR_DECISION:
-                self._advisor_decision()
                 return
             if path == SETTINGS_VALIDATE:
                 self._validate_settings()
@@ -2403,28 +2386,6 @@ class Handler(BaseHTTPRequestHandler):
                                      f"({body['error']})\n")
         except Exception as exc:  # noqa: BLE001 - a failing alert never undoes the command
             sys.stderr.write(f"api: alert {kind.value} failed ({type(exc).__name__})\n")
-
-    def _advisor_decision(self) -> None:
-        """POST /advisor/decision with {"run": "<id>", "verdict": "accepted"|"rejected"}:
-        record the owner's verdict (a note, nothing is deployed), 200 with advisor-runs-v1;
-        404 without such a run, 409 when the run takes no decision."""
-        body = self._read_json_body()
-        if body is None:
-            return
-        verdicts = {v.value: v for v in contract.OwnerVerdict}
-        if (set(body) != {"run", "verdict"} or not isinstance(body["run"], str)
-                or not isinstance(body["verdict"], str) or body["verdict"] not in verdicts):
-            self._error("bad_request", 'body must be {"run": "<run id>", "verdict": '
-                        '"accepted"} or "rejected"')
-            return
-        settings = self.server.settings
-        try:
-            record_decision(settings.advisor_dir, body["run"], verdicts[body["verdict"]],
-                            self.server.clock())
-        except DecisionRefused as exc:
-            self._error("not_found" if exc.missing else "conflict", safe_cause(exc))
-            return
-        self._json(200, advisor_document(settings.advisor_dir, settings.advisor_runs))
 
     def do_OPTIONS(self) -> None:  # noqa: N802 - stdlib naming
         """A CORS preflight from the site's origin to a route open to it: 204 with the allowed

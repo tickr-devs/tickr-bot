@@ -268,7 +268,7 @@ Items from earlier versions of this file that are built:
 - "What if another strategy" replay: `tickr.replay`, `tickr.research decide` + `diff`
   (`docs/replay.md`), and the historical backtest (`docs/backtest.md`).
 - Live observers (`docs/observers.md`).
-- AI advisor that proposes a strategy version, never applies it (`docs/advisor.md`).
+- An assistant that proposes sets of rules for the backtest, never applies them (`docs/backtest-rules.md`).
 - `explain SYMBOL` command and API read (`explain-v1`).
 - App screens from the old dashboard design: watching closely, size with its binding constraint,
   risk room left today, performance in R, signals not taken.
@@ -444,8 +444,8 @@ as written in November.
 - **R39** Bars-only top-gainer detector: corrected figures and a parity fixture
   against a reference gainer list. Status: proposed, low priority.
 - **R40** Sealed-window guard, second part: the Eastern trading date of every contributing record is
-  checked, range queries and cached summaries included, in `tickr.research`, `tickr.replay`,
-  `tickr.backtest` and `tickr.advisor`; an unclassified command or output column is refused on
+  checked, range queries and cached summaries included, in `tickr.research`, `tickr.replay` and
+  `tickr.backtest`; an unclassified command or output column is refused on
   sealed days (docs/research.md, "Sealed exam window"). The Lab and the app's observer and what-if
   screens keep showing recent days. Status: built.
 

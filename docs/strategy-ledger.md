@@ -69,8 +69,6 @@ gainer and loser family above; on the biased actives proxy, L2 0.17%, L4 0.21%, 
 L3 0.035%. Only L2 and L4 clear the assumed 0.15% per side, and only on the look-ahead sample.
 At realistic wider spreads nothing does.
 
-The backtest thread's own results for price-action-v1 are in `docs/backtest-results.md`.
-
 L2 and L4 now run live as observers (`noise-band-v1`, `volume-shock-v1`, docs/observers.md).
 Their live rules differ from the history test, so forward numbers are not directly comparable:
 the stop is at least `minimum_stop_percent` below the entry window's floor and the bid; the

@@ -162,8 +162,7 @@ with no position, so the recorded cycle loops without a seam (`tests/demo/test_r
 checks it). Over five demo days times six cycles the win and the `busy` refusal showed in every
 cycle and the loss in 28 of 30; no other symbol was bought. The texture still moves an entry by a
 bar or two and decides whether a refusal shows once or twice.
-Wins are bigger than the losses, so the day stays inside its loss ceiling. The AI advisor is not
-part of the loop: it is an offline tool that needs the Anthropic API.
+Wins are bigger than the losses, so the day stays inside its loss ceiling.
 
 ## The "Demo day" switch in the apps
 
@@ -183,14 +182,14 @@ trades), on the phone away from the Mac, with no `tickr demo` running and no net
   afterwards). Through `[recording] cycle` of the live loop (cycle 1: the day's last
   position is closed by then, so the cycle starts and ends flat), every `[api] poll_seconds` of simulated time (3 s, the
   apps' status poll; 200 frames) the bot is held while the demo's own API is asked for everything
-  the apps read: status, account, pending commands, jobs, journal, settings, config, readiness, advisor, Lab
+  the apps read: status, account, pending commands, jobs, journal, settings, config, readiness, Lab
   replay, the day list and the day, flow, watching, observers, skipped, symbols, fast movers, performance over
   `[recording] performance_days`, and per symbol of the day its decisions and bars; once a minute
   its charts in every range and interval the apps offer; once, the past days with their trades'
   bars and decisions. Right after the cycle, every command the apps can send (each kind, flatten
   per symbol of the day) goes to the real bot through the demo's API, one every `[recording]
   command_seconds`, stop-bot last, and the API's answer and the bot's outcome are kept; after the
-  bot stops, start-bot, a Lab replay and an advisor decision are asked once. The file is
+  bot stops, start-bot and a Lab replay are asked once. The file is
   xz-compressed lines (about 0.5 MB; about 16 MB once unpacked in the app): line 1 the index (per
   route its change points), every further line a piece; a route keeps its first answer whole and
   each change as runs copied from the answer before plus new pieces (cut at commas), so a ticking

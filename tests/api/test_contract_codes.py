@@ -40,7 +40,7 @@ REFUSAL_EXTRA_PARAMS = {
 PROSE_IN_BOT_WORDS = {"simulation_outcome", "display_failed"}
 # Codes a cause in no known shape reads as, in a field whose writer quotes a deeper layer's
 # refusals (reasons.prose_reasons_or): the whole text is their `detail`.
-PROSE_FALLBACKS = {reasons.NIGHTLY_REFUSED: [{"detail"}], reasons.ADVISOR_REFUSED: [{"detail"}]}
+PROSE_FALLBACKS = {reasons.NIGHTLY_REFUSED: [{"detail"}]}
 
 
 def literal_block_causes() -> set[str]:

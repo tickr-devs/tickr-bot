@@ -15,8 +15,6 @@ dependencies = ["cryptography==50.0.2", "h2==4.4.1", "maxminddb==3.3.0", "websoc
 dev = ["mmdb-writer==0.2.7", "pytest>=8", "pytest-xdist>=3", "ruff>=0.6"]
 # Webull OpenAPI SDK, imported only by src/tickr/broker/webull/sdk.py and events.py.
 webull = ["webull-openapi-python-sdk==3.1.4"]
-# Anthropic SDK, imported only by src/tickr/advisor/client.py (the offline advisor, never the bot).
-advisor = ["anthropic==2.8.0"]
 # The trained model: LightGBM scoring and the shared feature code, imported only under
 # src/tickr/model/. Versions are the training stack's pins (research boot scripts, 2026-11-25);
 # duckdb runs the pinned tick converter (tickr.model.features.ticks).

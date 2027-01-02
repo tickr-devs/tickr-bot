@@ -193,7 +193,7 @@ def install_fake_webull(monkeypatch: pytest.MonkeyPatch, account: str) -> FakeWe
 
 def plant_canaries(monkeypatch: pytest.MonkeyPatch, cfg: config.Config) -> dict[str, str]:
     """A unique canary value in every credential variable the config names."""
-    names = {cfg.advisor.api_key_variable}
+    names = {cfg.massive.api_key_variable}
     for env in cfg.webull_connections.values():
         names |= {env.app_key_variable, env.app_secret_variable, env.account_variable,
                   env.access_token_variable}
@@ -223,8 +223,6 @@ NETWORK_IMPORTERS = {
                             "allowlist (rule 9)",
     "broker/webull/events.py": "the Webull adapter's gRPC trade events: host from the "
                                "allowlist (rule 9)",
-    "advisor/client.py": "the owner's offline advisor tool calls Anthropic; never imported "
-                         "by the bot (checked below)",
     "model/massive.py": "the model's market data (Massive REST, flat files, stream): every host "
                         "comes from [massive] in config, credentials by variable name only",
     "model/ticks.py": "the model's trades and quotes (Massive stream T/Q and REST backfill): "
@@ -299,7 +297,7 @@ def is_network(name: str) -> bool:
     return any(name == m or name.startswith(m + ".") for m in NETWORK_MODULES)
 
 
-def test_only_the_webull_adapter_and_the_advisor_import_network_libraries():
+def test_only_the_webull_adapter_imports_its_sdk_and_listed_modules_import_network_libraries():
     offenders = {}
     for path in SRC.rglob("*.py"):
         rel = path.relative_to(SRC).as_posix()
@@ -310,14 +308,6 @@ def test_only_the_webull_adapter_and_the_advisor_import_network_libraries():
     sdk = {path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")
            if any(n == "webull" or n.startswith("webull.") for n in imports(path))}
     assert sdk == {"broker/webull/sdk.py", "broker/webull/events.py"}  # hard rule 9
-
-
-def test_the_bot_never_imports_the_advisor():
-    offenders = [path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")
-                 if path.relative_to(SRC).parts[0] != "advisor"
-                 and any(n == "tickr.advisor" or n.startswith("tickr.advisor.")
-                         for n in imports(path))]
-    assert offenders == []
 
 
 def test_the_bot_never_imports_tickr_auth():

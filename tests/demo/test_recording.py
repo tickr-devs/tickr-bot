@@ -52,10 +52,9 @@ GET_SCHEMAS = {
     "/settings": "settings-v1",
     "/config": "config-v1", "/readiness": "readiness-v1",
     "/commands/pending": "pending-commands-v1",
-    "/performance": "performance-v1", "/advisor": "advisor-runs-v1",
+    "/performance": "performance-v1",
     "/lab/replay": "lab-replay-v1"}
-POST_SCHEMAS = {"/commands/start-bot": "bot-start-v1", "/lab/replay": "lab-replay-v1",
-                "/advisor/decision": "advisor-runs-v1"}
+POST_SCHEMAS = {"/commands/start-bot": "bot-start-v1", "/lab/replay": "lab-replay-v1"}
 COMMAND_SCHEMA = "command-accepted-v1"  # every other POST is a /commands/... route
 ERROR_SCHEMA = "error-v1"
 STALE = ("the apps' demo day no longer matches the API contract: run `tickr demo --record` and "

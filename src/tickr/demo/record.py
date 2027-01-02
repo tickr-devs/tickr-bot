@@ -12,12 +12,12 @@ service stopped. The recording is made here, with the real bot on the simulated 
    (the apps' status poll), the bot is held while every API resource the apps read is asked of
    the demo's own API (`api/server.py`, on a free loopback port): status, account, flow,
    watching, observers, skipped, the day and its trades, jobs, journal, settings, config,
-   readiness, performance, advisor, Lab replay, and per symbol of the day its decisions and
+   readiness, performance, Lab replay, and per symbol of the day its decisions and
    bars; once a minute its charts in every range and interval the apps offer; once, the past days.
 3. Right after that cycle, every command the apps can send (each kind, flatten per symbol) is
    POSTed to the demo's API, one every `[recording] command_seconds`, so the real bot acts on it:
    the API's answer and the bot's record of the outcome are kept, stop-bot last. After the bot
-   stops, start-bot, a Lab replay and an advisor decision are asked once (the folder is then
+   stops, start-bot, and a Lab replay are asked once (the folder is then
    deleted, so nothing queued is ever run).
 
 The file (`RECORDING`) is bundled in the apps' TickrKit (`DemoSource`): xz-compressed ASCII lines,
@@ -47,7 +47,6 @@ from urllib.parse import urlencode
 from tickr import config as config_module
 from tickr.api.contract import ChartInterval, ChartRange, CommandKind, read_status
 from tickr.api.server import (
-    ADVISOR_DECISION,
     COMMAND_ROUTES,
     ENTRY_STOP_STATES,
     LAB_REPLAY,
@@ -366,7 +365,7 @@ class Sampler:
         for position in document["positions"] if document else ():
             self.held.setdefault(position["symbol"], second)
         for path in ("/account", "/commands/pending", "/jobs", "/journal",
-                     "/settings", "/config", "/readiness", "/advisor", "/lab/replay", "/days",
+                     "/settings", "/config", "/readiness", "/lab/replay", "/days",
                      f"/days/{self.day}"):
             self.get(frame, path)
         for path in ("/flow", "/watching", "/observers", "/skipped", "/symbols", "/movers",
@@ -459,6 +458,6 @@ class Sampler:
 
     def posts(self) -> None:
         """Every other POST the apps can send, asked once after the bot stopped."""
-        for path, body in ((START_BOT, {}), (LAB_REPLAY, {}), (ADVISOR_DECISION, {})):
+        for path, body in ((START_BOT, {}), (LAB_REPLAY, {})):
             status, answer = self.client.ask("POST", path, body)
             self.tape.posts[post_key(path, body)] = (status, answer)

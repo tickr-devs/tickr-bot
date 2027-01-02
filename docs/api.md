@@ -5,7 +5,7 @@ local API. The API process is separate from the bot and never talks to the broke
 account routes: it serves the status and account files the bot writes and drops operator commands
 into an inbox the bot reads. Its one market-data read, `GET /chart`, is off by default (below).
 
-Planned additions for the backlog screens (advisor, trailing stop, Production gate, notifications)
+Planned additions for the backlog screens (trailing stop, Production gate, notifications)
 are in `docs/api-planned.md`.
 
 Run it: `python -m tickr.api --config config/bot.toml`. Settings are in `config/bot.toml` `[api]`.
@@ -474,7 +474,7 @@ deflated: a day's `/symbols` or `/flow` is a few MB of JSON that deflates about 
 
 Reads served: every GET route but `/` and `/app-support`. Writes served: every command route,
 `/commands/start-bot`, `/commands/challenge`, `/lab/replay`, `/backtest/run` and
-`/backtest/sets` (POST, DELETE), `/advisor/decision`,
+`/backtest/sets` (POST, DELETE),
 `/settings/validate`, `/settings/apply`, `/settings/rollback` (POST) and `/alerts/routing` (PUT).
 Sign-in, refresh, sign-out, pairing and push tokens stay HTTP, and so does `GET /live-activity`
 (the iPhone reads it while it leaves the front). On the remote port a served read or write sent
@@ -596,8 +596,6 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/push-token` | Body `{"token": "<hex>", "environment": "development"\|"production", "bundle_id": "<id>", "platform": "ios"\|"macos"}` and optionally `"kind": "alert"\|"activity_start"\|"activity_update"` (default `alert`). Stores this device's APNs token of that kind, replacing only that kind's earlier one: `200` `push-token-v1` (see Push tokens below); `400 bad_request` for a token that is not hex, another environment, a bundle id not in `[alerts] apns_topics`, an unknown kind or another body; `503` when the token file is unreadable. |
 | DELETE | `/push-token?kind=<kind>` | Removes this device's APNs token of that kind (`kind` optional, default `alert`; none stored is fine): `200` `push-token-v1` with `registered` false; `400` for an unknown kind; `503` as POST. |
 | GET | `/journal` | `200` `journal-v1`: the latest `[api] journal_rows` rows of the bot's journal with their numbers (read-only; see GET /journal below). |
-| GET | `/advisor` | `200` `advisor-runs-v1`: the AI advisor's newest `[api] advisor_runs` runs with their proposals, ideas, hold-out verdicts and the owner's decision (read-only; see GET /advisor below). |
-| POST | `/advisor/decision` | Body `{"run": "<run id>", "verdict": "accepted"\|"rejected"}`. Records the owner's review of a proposal or idea (a note, nothing is deployed): `200` `advisor-runs-v1`; `404 not_found` without that run; `409 conflict` for a refused, no-change or unreadable run. Not a bot command. |
 | GET | `/lab/replay` | `200` `lab-replay-v1`: the Lab's latest SIMULATED replay of a strategy version (and the one compared with it) over the last sessions of fetched data or one day, plus the versions and days a run may ask for (see Lab replay below). |
 | POST | `/lab/replay` | Body `{}` or `{"version", "compare", "day"}` (any of them). Starts that replay: `202` `lab-replay-v1` (state `running`), or `409 conflict` with the cause it cannot start now. Not a bot command: nothing goes to the inbox. |
 | GET | `/backtest`, `/backtest/run`, `/backtest/trades`, `/backtest/day`, `/backtest/stock` | `200`: the backtest of rules, SIMULATED (see Backtest of rules below). |
@@ -742,8 +740,7 @@ way. Siblings: `entry_cause_codes` (positions, `trades_today`, day-v1 `trades`),
 `prices_after_cause_codes`, `overshoot_cause_codes` (day-v1 trades, skipped signals),
 `cause_codes` (each `prices_after` point, `what_if`, observer `trades`, `clean`, performance
 `exclusions`, error-v1, lab-replay-v1 and its `compare` and `versions`, trade-whatif-v1,
-chart-v1, jobs-v1 `backup` and `nightly_fetch`, advisor-runs-v1 and each of its `runs` and
-`unreadable`, each status `recent_commands` record), `text_codes` (`clean.causes[]`),
+chart-v1, jobs-v1 `backup` and `nightly_fetch`, each status `recent_commands` record), `text_codes` (`clean.causes[]`),
 `result_cause_codes` / `trades_cause_codes` (observers), `closeness_cause_codes` /
 `quote_age_cause_codes` and `latest_size.binding_cause_codes` (watching),
 `rules_cause_codes` (movers), `session_cause_codes` (jobs), `unavailable_cause_codes`
@@ -829,17 +826,6 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   `chart_bar_session_differs` {symbol, time, provider, calendar}, `chart_bars_out_of_order`
   {symbol}, `chart_too_few_sessions` {count, days, day}, `chart_request_too_short` {count, day},
   `chart_daily_out_of_order` {symbol, day}, `chart_daily_too_many_bars` {years, count}, `chart_before_invalid` {text}, `chart_before_future` {day}, `chart_before_too_old` {day, oldest}, `chart_live_full` {count}, `chart_live_wants_unwritten` {detail}, `chart_live_none`, `chart_live_invalid` {detail}, `chart_live_stale`;
-- the AI advisor: `no_advisor_runs`, `proposals_unreadable` {error}, an unreadable run's
-  `run_folder_misnamed`, `run_folder_unreadable` {error}, `run_file_missing` {file},
-  `run_file_invalid` {file, error}, `run_file_wrong_schema` {file, schema}; a refused answer's
-  `answer_not_json` {detail}, `answer_off_schema`, `changes_not_list`, `too_many_changes`
-  {count, max}, `change_malformed` {detail}, `change_twice`, `change_fixed_section`,
-  `change_unknown_key` (each {section, key}), `change_not_toml`, `change_same_value` (each
-  {section, key, value}), `change_other_kind` {section, key, value, kind, current_kind},
-  `answer_empty`, `idea_off_schema`, `idea_incomplete` {fields}, `idea_name_wrong` {name},
-  `version_not_whole` {file, version}, `no_strategy_named` {strategy, folder}, the strategy
-  loader's codes above, and any other as `advisor_refused` {detail} (the whole text; also the
-  code of a run that was not refused, whose `cause` repeats the advisor's no-change reason);
 - operator commands: `command_after_stop` {command}, `close_in_progress`, `trades_still_open`
   {count}, a stop-bot's mode `stop_already_running` {command}, `trades_left_open` {count},
   `stop_close_refused` {trades}, `stop_close_not_filled` {trades}, `stop_close_not_sent`
@@ -2044,24 +2030,6 @@ those, one per trade and minute, the minute's last. The `unprotected` fence ever
 sets until its stop is verified is not listed (the stop placed is). `events` is empty with
 `cause` when there is no database yet or it cannot be read.
 
-### GET /advisor (read-only, nothing applied)
-
-The Lab's advisor card and the Overview tag. Code: `src/tickr/api/advisor.py`; the files it
-reads are defined in `src/tickr/advisor_files.py` (see `docs/advisor.md`). One entry per run
-folder under `[advisor] proposals_dir`, newest first, the newest `[api] advisor_runs` of them:
-`status` (`proposed`, `idea`, `no_change`, `refused`), `mode` (`live` or `backtest`), `base` and
-`proposed` versions, the advisor's own texts (`summary`, `changes` with `now` and `proposed`
-values as text, `expected_effect`, `risks`, `no_change_reason`, `cause`, `idea`), the hold-out
-rule (`tuned_on`, `judge_on`), every `judges` result of `python -m tickr.advisor.judge`
-(`verdict` and `base_verdict`: `edge`, `negative_edge`, `no_evidence`, `too_few`; `holdout`,
-`base_holdout` and `fitting` SIMULATED numbers, where only the hold-out rows are evidence) and
-the owner's `decision` (null = awaiting review). `awaiting_review` counts every run (not only the
-listed ones) with status `proposed` or `idea` and no decision. A folder that cannot be read
-exactly (no `run.json`: a run from before this file, or a malformed file) is listed under
-`unreadable` with its cause (one malformed judge or decision file refuses its whole run).
-`cause` is set when the folder does not exist yet or cannot be listed. POST /advisor/decision
-writes the owner's verdict into the run folder as `decision.json`; a later verdict replaces it.
-A decision is a note only: nothing copies, loads or deploys a strategy from it.
 ### Backtest of rules: /backtest (simulated, never the bot)
 
 What a set of rules would have bought and sold on past days of the whole market

@@ -149,8 +149,8 @@ THE_FEEDS_UPSTREAM = ("tickr-feed's side of Massive; a bot's own [massive] key n
                       "instead once it reads through it (docs/feed-share.md)")
 RULE_LIMIT = "structural key of the rule limits in config/backtest-rules.toml, not a setting"
 SAME_NAME_DIFFERENT_MEANING = {
-    "api_key_variable": "different services: [advisor] Anthropic, [massive] Massive",
-    "request_timeout_seconds": "different servers: [advisor] one proposal, [api] one idle client",
+    "api_key_variable": THE_FEEDS_UPSTREAM,
+    "request_timeout_seconds": "idle clients of two servers: [api] and tickr-auth's [server]",
     "history_dir": "different caches: [market_data] live bars, [massive] model minute files",
     "history_max_pages": "different routes: [brokers.webull.probe] probe H2, "
                          "[brokers.webull.<environment>] display read",

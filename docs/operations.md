@@ -324,7 +324,7 @@ hand:
 - Old archives: only when `[run] maintain_archive_max_age_days` is above 0 (shipped 0: never).
   A capture or decision day folder older than that many days and outside the last
   `maintain_keep_sessions` sessions, whose files are all `*.jsonl.gz`, is deleted, under the same guards as archiving (open trade, missing `day-end`). Captured days
-  feed replay, research and the advisor: deleting them loses that evidence for good.
+  feed replay and research: deleting them loses that evidence for good.
 - Both delete steps are planned before anything is archived, so the dry run lists exactly what
   `--apply` deletes, and today is never touched.
 - `--apply` also runs a SQLite WAL checkpoint; it deletes no row and never vacuums.
