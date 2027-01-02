@@ -22,11 +22,15 @@ python -m tickr.backtest --config config/bot.toml replay \
   values over the same bars.
 - `--config` defaults to `config/bot.toml`; `--replay-settings` to `replay.toml` in the folder of
   `--config`, whatever the working folder. Both come before `replay`.
-- Session clock per day, exactly as live: regular open and close from the calendar named by
-  `bot.toml [session] calendar_file`; last entry and flatten = close minus
-  `last_entry_minutes_before_close` / `flatten_minutes_before_close`. On a half day the early
-  close applies, and entries are `rejected` while `half_days_enabled = false`. Bars on a
+- The day's trading windows, exactly as live (`risk.timers.trading_windows`): the pre-market, the
+  regular session and the post-market that `bot.toml [session]` enables, on the calendar named by
+  `calendar_file`. With `carry_across_sessions = true` a window hands its open position to the
+  next one and takes entries until it ends; the day's last window flattens. On a half day the
+  early close applies, and entries are `rejected` while `half_days_enabled = false`. Bars on a
   weekend, a holiday or a day outside the calendar's coverage refuse the whole replay.
+- Outside the regular session a strategy is asked only when `[strategy]
+  extended_hours_strategies` names it, as live. To see another version trade there, add its name
+  in a copy of the config given with `--config`.
 - Exit code 2 and `replay refused: <cause>` on any bad input; nothing is guessed.
 
 ## Input: bars JSONL
@@ -59,8 +63,9 @@ A bar of the sealed exam window refuses the whole replay (`docs/research.md`, "S
 
 **History.** The strategy gets the same shape of input as live: `bars` = the last
 `[market_data] history_sessions` (config/bot.toml, the only place of that number) sessions of
-the symbol plus today's completed bars (oldest first), and the
-same sessions in `prior_sessions`. Indicators therefore warm up as they do live.
+the symbol, their regular hours only, plus the current window's completed bars (oldest first),
+and the same sessions in `prior_sessions`. Indicators therefore warm up as they do live: at 09:30
+and 16:00 the day's bars start again.
 
 **Sizing.** The strategy sizes on the bot's own planned loss and notional cap, read from
 `--config` (`config/bot.toml [risk]`) and given as `SymbolContext.sizing`, as live. A strategy
@@ -79,13 +84,14 @@ results remain `simulated`. With `false` the quote is `None`.
 For bar `i` of a session, in this order:
 
 1. **Open position.** A strategy EXIT decided on bar `i-1` closes at bar `i`'s open. A bar at
-   or after the flatten time closes at its open. Otherwise a bar whose low reaches the stop closes
+   or after the flatten time of the day's last window closes at its open. Otherwise a bar whose low reaches the stop closes
    at the stop, or at the open if the bar opened below the stop (gap).
-2. **Pending entry.** A bar at or after the last-entry time cancels it (missed). A bar whose range
+2. **Pending entry.** A bar at or after the last-entry time, or in the next window, cancels it
+   (missed). A bar whose range
    touches the price window `[entry_low, entry_high]` fills it at **`entry_high` plus
    slippage**, never better. If that bar also reaches the stop, the stop is taken in the same
    bar. After `entry_wait_bars` bars without a touch the entry is missed; it is never chased.
-3. **Strategy.** The strategy is evaluated with history plus bars `0..i` only (no look-ahead;
+3. **Strategy.** The strategy is evaluated with history plus the window's bars up to `i` only (no look-ahead;
    tested by altering later bars) and the synthetic quote of bar `i`. With a position open it
    receives a `PositionView` with quantity 1.
 
@@ -93,7 +99,7 @@ Every exit pays slippage. A position still open on the last bar closes at that b
 (`end_of_data`); positions never cross sessions. Each symbol is replayed independently with a
 fresh strategy instance, so the one-open-position platform limit is not applied across symbols.
 ENTER decisions while a position or an entry is pending are recorded as `ignored`; ENTER
-on a bar starting before the regular open, or completing at or after the last-entry time (live
+on a bar completing before the window's first-entry time or at or after its last-entry time (live
 admission would refuse it), or without `entry_high`/`stop`, or with the stop not below `entry_high`,
 is `rejected` with the cause.
 
@@ -114,5 +120,8 @@ Percent per trade = (exit - entry) / entry x 100.
 
 ## Not yet
 
+- The stop that rises behind the price (`[risk] regular_stop_trails`, `extended_stop_trails`): a
+  simulated stop stays where the decision put it, so a winner gives back more than live would and
+  a position can be held longer.
 - Replaying captured L1 quotes (`data/capture/...`) instead of the synthetic quote.
 - A shared portfolio across symbols (one open position at a time, daily loss ceiling).

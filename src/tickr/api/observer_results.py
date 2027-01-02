@@ -41,7 +41,7 @@ from tickr.backtest.replay.errors import ReplayError
 from tickr.backtest.replay.settings import ReplaySettings, load_settings
 from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.config import Config, SessionConfig
-from tickr.data.capture import BARS_FILE, CapturedBarsDays, CaptureError
+from tickr.data.capture import BARS_EXTENDED_FILE, BARS_FILE, CapturedBarsDays, CaptureError
 from tickr.research import observer_report
 from tickr.research.errors import ResearchError
 from tickr.research.records import DecisionRecord
@@ -71,6 +71,7 @@ class SimulationPaths:
     calendar: Path  # folder of the session calendar files
     session: SessionConfig
     history_sessions: int  # [market_data] history_sessions, the replay history depth
+    extended_strategies: tuple[str, ...]  # [strategy] extended_hours_strategies
 
     @classmethod
     def from_config(cls, config: Config) -> SimulationPaths:
@@ -78,7 +79,8 @@ class SimulationPaths:
         return cls(data / config.market_data.capture_dir / config.environment_name,
                    config.root / config.api.replay_settings_file,
                    (config.root / config.session.calendar_file).parent, config.session,
-                   config.market_data.history_sessions)
+                   config.market_data.history_sessions,
+                   tuple(config.strategy.extended_hours_strategies))
 
 
 def stamp(path: Path) -> _Stamp:
@@ -209,6 +211,7 @@ def inputs_key(paths: SimulationPaths, day: date, today: date,
                decision_file: Path) -> tuple[object, ...]:
     """What a simulated answer of `day` depends on: it differs once any input file changed."""
     return (day, day == today, stamp(decision_file), stamp(bars_file(paths, day)),
+            stamp(paths.capture / day.isoformat() / BARS_EXTENDED_FILE),
             stamp(paths.replay_settings), folder_stamp(paths.calendar))
 
 
@@ -219,7 +222,10 @@ def load_calendar(paths: SimulationPaths) -> SessionCalendar:
         raise NoInputs(f"session calendar unreadable: {safe_cause(exc)}", transient=True) from exc
 
 
-def replay_inputs(paths: SimulationPaths) -> tuple[ReplaySettings, ClockFor]:
+def replay_inputs(paths: SimulationPaths, *,
+                  recorded: bool = True) -> tuple[ReplaySettings, ClockFor]:
+    """The replay's settings and day clock. `recorded` decisions, which the bot already took, are
+    replayed in every trading window; a strategy asked anew only in those the bot runs it in."""
     try:
         settings = load_settings(paths.replay_settings, paths.history_sessions)
     except ReplayError as exc:
@@ -227,13 +233,13 @@ def replay_inputs(paths: SimulationPaths) -> tuple[ReplaySettings, ClockFor]:
     except (OSError, UnicodeDecodeError) as exc:
         raise NoInputs(f"replay settings unreadable: {type(exc).__name__}",
                        transient=True) from exc
-    return settings, calendar_clock(load_calendar(paths), paths.session)
+    return settings, calendar_clock(load_calendar(paths), paths.session,
+                                    None if recorded else paths.extended_strategies)
 
 
-def whole_day_bars(bars: CapturedBarsDays, paths: SimulationPaths, day: date,
-                   today: date) -> dict[str, tuple[Bar, ...]]:
-    """The whole trading day's captured bars (`CapturedBarsDays.whole_day`), for what is shown
-    as it happened; the simulations replay the regular session's (`day_bars`)."""
+def day_bars(bars: CapturedBarsDays, paths: SimulationPaths, day: date,
+             today: date) -> dict[str, tuple[Bar, ...]]:
+    """The whole trading day's captured bars (`CapturedBarsDays.whole_day`)."""
     try:
         found = bars.whole_day(paths.capture / day.isoformat(), open_tail=day == today)
     except CaptureError as exc:
@@ -243,17 +249,3 @@ def whole_day_bars(bars: CapturedBarsDays, paths: SimulationPaths, day: date,
     if found is None:
         raise NoInputs(f"no captured bars for {day.isoformat()}")
     return found
-
-
-def day_bars(bars: CapturedBarsDays, paths: SimulationPaths, day: date,
-             today: date) -> dict[str, tuple[Bar, ...]]:
-    path = existing(bars_file(paths, day))  # plain or archived (.gz)
-    if path is None:
-        raise NoInputs(f"no captured bars for {day.isoformat()}")
-    try:
-        # Today's file may be half way through a line the bot is writing.
-        return bars.by_symbol(path, open_tail=day == today)
-    except CaptureError as exc:
-        raise NoInputs(f"capture file refused: {safe_cause(exc)}") from exc
-    except OSError as exc:
-        raise NoInputs(f"capture file refused: {type(exc).__name__}", transient=True) from exc

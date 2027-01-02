@@ -2,7 +2,8 @@
 day. SIMULATED, read-only, offline (docs/api.md, "What another version would have done").
 
 Inputs, all already on disk, nothing fetched and nothing written:
-- the day's captured M1 bars of the symbol (`<capture_dir>/<environment>/<day>/bars.jsonl`);
+- the day's captured M1 bars of the symbol (`<capture_dir>/<environment>/<day>/bars.jsonl`
+  and `bars-extended.jsonl`, 04:00 to 20:00);
 - the prior sessions the bot cached for the symbol that day
   (`<history_dir>/<environment>/<day>/<symbol>-<[market_data] history_sessions>.jsonl`);
 - the strategy folder under `strategies/` (its module from `[observers] strategy_modules`),
@@ -114,7 +115,7 @@ def what_if(settings: TradeWhatIfSettings, folder: str, symbol: str, day: date,
     name, version = loaded.strategy.name, loaded.strategy.version
     try:
         today_bars = day_bars(bars, settings.paths, day, ny_date_of(now)).get(symbol, ())
-        replay_settings, clock_for = replay_inputs(settings.paths)
+        replay_settings, clock_for = replay_inputs(settings.paths, recorded=False)
     except NoInputs as exc:
         return failed(safe_cause(exc), name, version)
     today_bars = tuple(b for b in today_bars if ny_date_of(b.start) == day)

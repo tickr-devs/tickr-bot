@@ -1,15 +1,21 @@
 """Bar-by-bar replay of a strategy over completed M1 bars. Every result is SIMULATED.
 
-Timeline per symbol and NY session. Bar `i` is processed in three steps:
+Timeline per symbol and NY day, through the bot's trading windows of that day (clock.py: the
+pre-market, the regular session and the post-market as `config/bot.toml [session]` sets them).
+Bar `i` is processed in three steps:
 
 1. An open simulated position is managed on bar `i`: a pending strategy EXIT or the flatten
    time closes it at the bar's open; otherwise a bar whose low reaches the stop closes it at
    the stop, or at the open when the bar opens through the stop (gap).
 2. A pending entry may fill on bar `i` if the bar trades inside the decision's price window.
    The fill price is always the TOP of the window plus slippage, never better. If the same
-   bar also reaches the stop, the stop is assumed hit after the fill (worst case).
-3. The strategy is evaluated with the last `history_sessions` sessions plus bars `0..i` of
-   this session in `bars` (bar `i` is now complete), the same sessions in `prior_sessions`,
+   bar also reaches the stop, the stop is assumed hit after the fill (worst case). An entry
+   still pending when its window ends is cancelled, as the bot does at a hand-over; an open
+   position goes on into the next window unless its window flattens itself.
+3. The strategy is evaluated, in the windows the bot runs it in, with the last
+   `history_sessions` regular sessions plus the window's own bars up to `i` in `bars` (bar `i`
+   is now complete; a window never sees another window's bars of the day, as live), the same
+   sessions in `prior_sessions`,
    and, if enabled, a synthetic quote around bar `i`'s close stamped at the bar's end, and
    the platform's sizing limits (`config/bot.toml [risk]`, the bot's own values). An
    ENTER becomes a pending entry for the following bars; an EXIT is executed on bar `i + 1`.
@@ -31,6 +37,7 @@ from tickr.backtest.replay.clock import ClockFor, SessionClock
 from tickr.backtest.replay.errors import ReplayError, StrategyContractError
 from tickr.backtest.replay.settings import ReplaySettings
 from tickr.calendar import ny_date_of
+from tickr.risk.timers import TradingWindow, WindowKind
 from tickr.strategy.base import (
     Decision,
     PositionView,
@@ -127,6 +134,7 @@ class _Pending:
     decision: Decision
     bar_start: datetime
     bars_left: int
+    window: TradingWindow
 
 
 @dataclass
@@ -136,6 +144,7 @@ class _Open:
     entry_time: datetime
     entry_price: Decimal
     entry_index: int
+    flatten: datetime
     exit_requested: bool = False
 
 
@@ -202,11 +211,18 @@ class _SessionReplay:
         self.trades: list[SimulatedTrade] = []
         self.signals: list[Signal] = []
         self.verdicts: dict[str, int] = {}
-        # Kept between bars as the bot keeps it, for a strategy that reads one: built once from
-        # the prior sessions, then each session bar folded in once (`_evaluate`).
-        needs = getattr(strategy, "series_needs", None)
-        self.series = (None if needs is None
-                       else SymbolSeries.of(symbol, self.history, prior, needs))
+        self.window: TradingWindow | None = None
+        self.window_start = 0  # index of the first bar of `window`
+        self.series: SymbolSeries | None = None
+
+    def _turn(self, index: int, window: TradingWindow | None) -> None:
+        """Bar `index` is the first of another window. The series of a strategy that reads one is
+        kept between bars as the bot keeps it: built once a window from the prior sessions, then
+        each of the window's bars folded in once (`_evaluate`)."""
+        self.window, self.window_start = window, index
+        needs = getattr(self.strategy, "series_needs", None)
+        self.series = (None if needs is None or window is None
+                       else SymbolSeries.of(self.symbol, self.history, self.prior, needs))
 
     def _signal(
         self, decision: Decision, bar_start: datetime, outcome: SignalOutcome, cause: str
@@ -264,7 +280,7 @@ class _SessionReplay:
         assert stop is not None
         if position.exit_requested:
             self._close(index, bar.open, bar.start, ExitReason.STRATEGY_EXIT)
-        elif bar.start >= self.session_clock.flatten:
+        elif bar.start >= position.flatten:
             self._close(index, bar.open, bar.start, ExitReason.FLATTEN)
         elif bar.low <= stop:
             self._close(index, min(bar.open, stop), bar.start, ExitReason.STOP)
@@ -277,7 +293,11 @@ class _SessionReplay:
         top = decision.entry_high
         stop = decision.stop
         assert top is not None and stop is not None
-        if bar.start >= self.session_clock.last_entry:
+        if self.window is not pending.window:
+            self.pending = None
+            self._signal(decision, pending.bar_start, SignalOutcome.MISSED, "the session ended")
+            return
+        if bar.start >= pending.window.last_entry:
             self.pending = None
             self._signal(decision, pending.bar_start, SignalOutcome.MISSED, "last entry time")
             return
@@ -290,6 +310,7 @@ class _SessionReplay:
                 entry_time=bar.start,
                 entry_price=top + self.settings.slippage(top),
                 entry_index=index,
+                flatten=self.session_clock.flatten_of(pending.window),
             )
             self._signal(decision, pending.bar_start, SignalOutcome.FILLED, "")
             if bar.low <= stop:
@@ -315,7 +336,7 @@ class _SessionReplay:
         size = settings.synthetic_quote_size_shares
         return Quote(self.symbol, bid, ask, size, size, end, end)
 
-    def _evaluate(self, index: int, bar: Bar) -> None:
+    def _evaluate(self, index: int, bar: Bar, window: TradingWindow) -> None:
         view = None
         if self.open is not None:
             assert self.open.decision.stop is not None
@@ -328,13 +349,14 @@ class _SessionReplay:
             self.series.append(bar)
         context = SymbolContext(
             symbol=self.symbol,
-            bars=self.history + self.bars[: index + 1],
+            bars=self.history + self.bars[self.window_start : index + 1],
             prior_sessions=self.prior,
             quote=self._quote(bar),
             position=view,
-            # Replay input is the recorded session itself: its bars are the whole session.
-            session_open=self.session_clock.regular_open,
+            # Replay input is the recorded day itself: its bars are the whole window.
+            session_open=window.opens,
             sizing=self.sizing,
+            extended=window.kind is not WindowKind.REGULAR,
             series=self.series,
         )
         decision = self.strategy.evaluate(context)
@@ -343,9 +365,9 @@ class _SessionReplay:
         if decision.verdict is Verdict.EXIT and self.open is not None:
             self.open.exit_requested = True
         elif decision.verdict is Verdict.ENTER:
-            self._enter(decision, bar)
+            self._enter(decision, bar, window)
 
-    def _enter(self, decision: Decision, bar: Bar) -> None:
+    def _enter(self, decision: Decision, bar: Bar, window: TradingWindow) -> None:
         if self.open is not None:
             self._signal(decision, bar.start, SignalOutcome.IGNORED, "position open")
             return
@@ -356,23 +378,28 @@ class _SessionReplay:
         if refused is not None:
             self._signal(decision, bar.start, SignalOutcome.REJECTED, refused)
             return
-        if bar.start < self.session_clock.regular_open:
-            self._signal(decision, bar.start, SignalOutcome.REJECTED, "before regular open")
+        if bar.start + M1 < window.first_entry:
+            self._signal(decision, bar.start, SignalOutcome.REJECTED, "before first entry time")
             return
-        if bar.start + M1 >= self.session_clock.last_entry:
+        if bar.start + M1 >= window.last_entry:
             self._signal(decision, bar.start, SignalOutcome.REJECTED, "after last entry time")
             return
         problem = _entry_problem(decision)
         if problem is not None:
             self._signal(decision, bar.start, SignalOutcome.REJECTED, problem)
             return
-        self.pending = _Pending(decision, bar.start, self.settings.entry_wait_bars)
+        self.pending = _Pending(decision, bar.start, self.settings.entry_wait_bars, window)
 
     def run(self) -> None:
         for index, bar in enumerate(self.bars):
+            window = self.session_clock.window_at(bar.start)
+            if index == 0 or window is not self.window:
+                self._turn(index, window)
             self._manage_position(index, bar)
             self._try_fill(index, bar)
-            self._evaluate(index, bar)
+            # Outside its windows, and in one it does not run the strategy in, the bot asks nothing.
+            if window is not None and self.session_clock.asks(self.strategy.name, window):
+                self._evaluate(index, bar, window)
         last = len(self.bars) - 1
         if self.open is not None:
             self._close(last, self.bars[last].close, self.bars[last].start, ExitReason.END_OF_DATA)
@@ -420,15 +447,18 @@ def replay(
             raise StrategyContractError("strategy factory returned different name/version")
         prior: list[tuple[Bar, ...]] = []
         for day, day_bars in split_sessions(bars_by_symbol[symbol]):
+            clock = clock_for(day)
             session = _SessionReplay(
-                strategy, symbol, day, day_bars, tuple(prior), settings, clock_for(day), sizing
+                strategy, symbol, day, day_bars, tuple(prior), settings, clock, sizing
             )
             session.run()
             trades.extend(session.trades)
             signals.extend(session.signals)
             for verdict, count in session.verdicts.items():
                 verdicts[verdict] = verdicts.get(verdict, 0) + count
-            prior.append(day_bars)
+            # The bot's history holds regular sessions only (data/history.py).
+            if regular := clock.regular(day_bars):
+                prior.append(regular)
             if len(prior) > settings.history_sessions:
                 prior.pop(0)
             session_count += 1

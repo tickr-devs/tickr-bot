@@ -129,11 +129,11 @@ def test_pending_entry_is_missed_at_last_entry_time(settings, scripted):
     assert (signal.outcome, signal.cause) == (SignalOutcome.MISSED, "last entry time")
 
 
-def test_enter_before_regular_open_is_rejected(settings, scripted):
+def test_before_the_first_window_opens_the_strategy_is_not_asked(settings, scripted):
     bars = series("09:28", [FLAT, FLAT, FLAT])
-    result = run(settings, scripted({0: enter("10.00", "10.10", "9.80")}), bars)
-    assert result.signals[0].outcome is SignalOutcome.REJECTED
-    assert result.trades == ()
+    strategy = scripted({})
+    run(settings, strategy, bars)
+    assert [c.bars for c in strategy.contexts] == [bars[2:]]
 
 
 @pytest.mark.parametrize(

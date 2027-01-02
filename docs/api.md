@@ -1321,9 +1321,8 @@ Computed by the reader from what the bot already records; `null` means unknown, 
 #### Prices after, overshoot and what if
 
 Display only (`day-v1` trades and `skipped-v1` rows): computed by the API from the captured M1
-bars of the whole trading day (`bars.jsonl` and `bars-extended.jsonl`, or their `.gz`; the
-what-if replays `bars.jsonl` only, the regular session the replay engine runs) and the session
-calendar; never read by the bot, the risk
+bars of the whole trading day (`bars.jsonl` and `bars-extended.jsonl`, or their `.gz`),
+which the what-if replays too, and the session calendar; never read by the bot, the risk
 checks or the daily-loss path (`closed_trades` fills them with `prices_after: []` and the
 cause `not read on this path`). `null` means unknown, never zero; every `null` has a cause.
 Code: `src/tickr/api/after.py`.
@@ -2373,7 +2372,7 @@ in the order evaluated (empty when every check passed); the full checks are in `
 of the offline report `python -m tickr.research observers` (every ENTER replayed alone like
 `whatif`, an ENTER inside an earlier simulated trade of the same symbol skipped, slippage in,
 commissions out, for the recorded quantity), run on that day's captured bars
-(`bars.jsonl`, or its archived `.gz`) with `[api] replay_settings_file` and the session
+(`bars.jsonl` and `bars-extended.jsonl`, or their archived `.gz`) with `[api] replay_settings_file` and the session
 calendar, rounded to its `output_decimal_places`. An observer that recorded no ENTER that day
 simulates no trade: `"0"`. When it cannot be computed it is `null` and `result_cause` says why
 (otherwise `result_cause` is `null`); it is never guessed or set to 0:

@@ -127,6 +127,9 @@ def simulate_one(
     result = replay(
         lambda: _OneDecision(record), {record.symbol: session}, settings, clock_for, None
     )
+    if not result.signals:
+        return WhatIf(record, qty, WhatIfOutcome.REJECTED, "outside the bot's trading windows",
+                      None)
     if len(result.signals) != 1 or len(result.trades) > 1:
         raise ResearchError(
             f"{record.symbol} {record.bar_start.isoformat()}: replay produced "
