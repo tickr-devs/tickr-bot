@@ -12,7 +12,7 @@ import pytest
 
 from tickr.backtest import __main__ as cli
 from tickr.backtest.errors import BacktestRefused
-from tickr.backtest.rules.days import Bar, list_days, read_day, read_header
+from tickr.backtest.rules.days import Bar, each_stock, list_days, read_day, read_header
 from tickr.backtest.rules.importer import Inputs, import_days, plan
 from tickr.backtest.rules.settings import settings_from_mapping
 from tickr.research.errors import ResearchError
@@ -166,10 +166,14 @@ def test_a_damaged_day_file_is_refused_never_read_as_a_smaller_day(market, tmp_p
     for broken in (whole[:-12], gzip.compress("\n".join(lines[:-1]).encode()),
                    gzip.compress(b""), gzip.compress(b"{}\n"), b"text",
                    gzip.compress("\n".join([*lines[:-1], lines[-2]]).encode()),
+                   gzip.compress("\n".join([*lines, lines[-1]]).encode()),
                    gzip.compress("\n".join(lines).replace('"bars":[', '"bars":[1,').encode())):
         path.write_bytes(broken)
         with pytest.raises(BacktestRefused, match="day_unreadable"):
             read_day(out, DAY)
+        with pytest.raises(BacktestRefused, match="day_unreadable"):
+            list(each_stock(out, DAY))
+
     def changed(line: int, **values: object) -> bytes:
         new = {k: v for k, v in {**json.loads(lines[line]), **values}.items() if v is not ...}
         return gzip.compress("\n".join(
@@ -242,7 +246,9 @@ def test_wrong_settings_are_refused(change):
 
 @pytest.mark.parametrize("change", [
     {"results_mb": 0}, {"results_mb": -1}, {"results_mb": 1.5}, {"results_mb": True},
-    {"results_mb": "1"}, {"surprise": 1}])
+    {"results_mb": "1"}, {"surprise": 1}, {"folder": "/data"}, {"folder": "../data"},
+    {"folder": "a/../b"}, {"folder": ""}, {"folder": "."}, {"folder": 1}, {"run_niceness": 20},
+    {"run_niceness": 0}, {"line_points": 1}, {"backtest_outside_session_only": 1}])
 def test_wrong_settings_of_runs_are_refused(change):
     with pytest.raises(BacktestRefused, match="settings_invalid"):
         settings_from_mapping({**_file(), "runs": {**_file()["runs"], **change}})

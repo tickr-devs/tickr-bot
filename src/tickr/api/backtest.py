@@ -260,7 +260,10 @@ class Backtest:
             raw = json.loads((self.store.folder / key / RULES).read_text("utf-8"))
         except (OSError, ValueError) as exc:
             raise BacktestRefused("rules_missing") from exc
-        rules = parse_rules(raw, self.settings.book)
+        try:
+            rules = parse_rules(raw, self.settings.book)
+        except BacktestRefused as exc:  # kept under other limits
+            raise BacktestRefused("rules_missing") from exc
         if rules_key(rules, self.settings.book) != key:  # from another version of the engine
             raise BacktestRefused("rules_missing")
         return rules

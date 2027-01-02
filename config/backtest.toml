@@ -116,7 +116,7 @@ min_volume_usd = 1000000
 [runs]
 # Folder of the backtest under [run] data_dir: days/ (day files), results/ (kept results) and sets.json (saved sets); read by api/backtest.py.
 folder = "backtest-rules"
-# `nice` increment of a running backtest (0-19, higher = lower CPU priority), so it never starves the bot; read by api/backtest.py.
+# `nice` increment of a running backtest (1-19, higher = lower CPU priority), so it never starves the bot; read by api/backtest.py.
 run_niceness = 19
 # true = a backtest that has to calculate is refused during the bot's trading day (calendar: pre-market open to extended close), to keep the CPU for the bot; kept results are shown at any time; read by api/backtest.py.
 backtest_outside_session_only = true

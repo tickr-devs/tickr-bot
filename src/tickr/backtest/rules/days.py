@@ -188,28 +188,25 @@ def read_header(folder: Path, day: date) -> DayHeader:
 
 
 def each_stock(folder: Path, day: date) -> Iterator[Stock]:
-    """The stocks one at a time, so a reader need not hold the whole day. A file cut short is
-    refused at its end, never read as a quieter day."""
+    """The stocks one at a time, so a reader need not hold the whole day. A file cut short or
+    holding a stock twice is refused at its end, never read as another day."""
     refuse_sealed_day(day)
     lines = _lines(folder, day)
-    header, seen = _header(next(lines, ""), day), set()
+    header, seen, count = _header(next(lines, ""), day), set(), 0
     for line in lines:
+        count += 1
         try:
             stock = _unpacked(json.loads(line))
         except (ValueError, TypeError, KeyError) as exc:
             raise BacktestRefused("day_unreadable", f"{day.isoformat()}: stock") from exc
         seen.add(stock.symbol)
         yield stock
-    if len(seen) != header.stocks:
+    if not count == len(seen) == header.stocks:
         raise BacktestRefused("day_unreadable", f"{day.isoformat()}: stock count")
 
 
 def read_day(folder: Path, day: date) -> tuple[DayHeader, list[Stock]]:
-    stocks = list(each_stock(folder, day))
-    header = read_header(folder, day)
-    if len(stocks) != header.stocks:
-        raise BacktestRefused("day_unreadable", f"{day.isoformat()}: a stock twice")
-    return header, stocks
+    return read_header(folder, day), list(each_stock(folder, day))
 
 
 def read_stock(folder: Path, day: date, symbol: str) -> Stock | None:

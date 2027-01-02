@@ -1506,7 +1506,7 @@ GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/d
               LIVE_ACTIVITY, LAB_REPLAY, DEVICES_ROUTE, ONBOARDING_ROUTE, RECOVERY_ROUTE,
               "/settings/schema", "/settings/values", "/settings/history", "/alerts")
 # The backtest of rules (api/backtest.py): GET reads, POST starts a run or saves a set, DELETE
-# removes a saved set. Outside the command inbox: nothing here reaches the bot.
+# ends the run or removes a saved set. Outside the command inbox: nothing here reaches the bot.
 BACKTEST = "/backtest"
 BACKTEST_RUN = "/backtest/run"
 BACKTEST_SETS = "/backtest/sets"

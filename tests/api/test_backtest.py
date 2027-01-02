@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import gzip
+import json
 import shutil
 import threading
 from dataclasses import replace
@@ -13,10 +15,11 @@ import pytest
 
 from tickr import config
 from tickr.api import contract
-from tickr.api.backtest import BacktestUnavailable
+from tickr.api.backtest import RULES, BacktestUnavailable
 from tickr.api.contract import BacktestOrder, BacktestRunState
 from tickr.api.server import make_remote_server, make_server, settings_from_config
 from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.days import day_path
 
 from .backtest_samples import (
     CONFIG,
@@ -250,6 +253,26 @@ def test_an_unknown_key_is_refused(tmp_path, key):
                 lambda: made.trades(key, FIRST, LAST, BacktestOrder.TIME, None)):
         with pytest.raises(BacktestRefused, match="rules_missing"):
             ask()
+
+
+@pytest.mark.parametrize("kept", [[], {"money": {"cash_usd": -1}}])
+def test_rules_kept_under_other_limits_are_gone(tmp_path, kept):
+    made = backtest(tmp_path)
+    key = made.start(words(), FIRST, LAST).key
+    (made.store.folder / key / RULES).write_text(json.dumps(kept))
+    for ask in (lambda: made.run(key, FIRST, LAST), lambda: made.day(FIRST, key),
+                lambda: made.cancel(key, FIRST, LAST)):
+        with pytest.raises(BacktestRefused, match="rules_missing"):
+            ask()
+
+
+def test_a_day_file_with_a_stock_twice_is_refused(tmp_path):
+    made = backtest(tmp_path)
+    path = day_path(made.days_folder, FIRST)
+    lines = gzip.decompress(path.read_bytes()).splitlines()
+    path.write_bytes(gzip.compress(b"\n".join([*lines, lines[-1]])))
+    with pytest.raises(BacktestRefused, match="day_unreadable"):
+        made.day(FIRST, None)
 
 
 @contextlib.contextmanager
