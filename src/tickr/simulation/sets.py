@@ -11,6 +11,7 @@ changed limit never loses one.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import unicodedata
 import uuid
@@ -26,27 +27,16 @@ from tickr.simulation.settings import RunSettings
 
 FORMAT = "tickr-simulation-sets-v1"
 KINDS = {"id": str, "title": str, "about": str, "from_ai": bool, "saved_at": str, "rules": dict}
-# Inside an emoji: joins it from several (`isprintable` is false for it), asks for its colour form,
-# makes a key of a digit, and the five skin tones.
-JOINER, COLOUR, KEY = "\u200d", "\ufe0f", "\u20e3"
-SKINS = "".join(chr(0x1F3FB + n) for n in range(5))
+JOINER = "\u200d"  # inside an emoji made of several; `isprintable` is false for it
+# Characters that are never seen themselves (Unicode's Default_Ignorable_Code_Point).
+UNSEEN = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+                    "\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8"
+                    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]")
 
 
-def _emoji(char: str) -> bool:
-    return bool(char) and unicodedata.category(char) == "So"
-
-
-def _shown(text: str) -> bool:
-    """Whether a person sees every character. The two that are never seen themselves may stand only
-    where they belong: elsewhere two titles would look the same."""
-    for at, char in enumerate(text):
-        after = text[at + 1:at + 2]
-        if char == JOINER:
-            if not (_emoji(text[:at].rstrip(COLOUR + SKINS)[-1:]) and _emoji(after)):
-                return False
-        elif char == COLOUR and not (_emoji(text[at - 1:at]) or after == KEY):
-            return False
-    return text.replace(JOINER, "").isprintable()
+def as_seen(text: str) -> str:
+    """What a person sees of a text: two titles with the same are one title to them."""
+    return " ".join(unicodedata.normalize("NFC", UNSEEN.sub("", text)).split())
 
 
 @dataclass(frozen=True)
@@ -101,11 +91,11 @@ class SavedSets:
 
     def _text(self, name: str, text: str, most: int, empty: bool) -> str:
         clean = " ".join(text.split())
-        if not clean and not empty:
+        if not as_seen(clean) and not empty:
             raise SimulationRefused("set_invalid", f"{name}: empty")
         if len(clean) > most:
             raise SimulationRefused("set_invalid", f"{name}: up to {most} characters")
-        if not _shown(clean):
+        if not clean.replace(JOINER, "").isprintable():
             raise SimulationRefused("set_invalid", f"{name}: a character that cannot be shown")
         return clean
 
@@ -124,9 +114,9 @@ class SavedSets:
                 raise SimulationRefused("set_missing")
             if at is not None and self._set(sets[at]).saved_at != seen:
                 raise SimulationRefused("set_changed")
-            taken = {x.title for x in self.book.sets} | {
-                x["title"] for i, x in enumerate(sets) if i != at}
-            if title in taken:
+            taken = {as_seen(x.title) for x in self.book.sets} | {
+                as_seen(x["title"]) for i, x in enumerate(sets) if i != at}
+            if as_seen(title) in taken:
                 raise SimulationRefused("set_title_taken")
             if at is None and len(sets) >= s.saved_sets:
                 raise SimulationRefused("sets_full", f"{s.saved_sets} sets")

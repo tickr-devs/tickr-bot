@@ -202,23 +202,35 @@ def cause(call) -> str:
     return caught.value.cause
 
 
-UNSEEN = "title: a character that cannot be shown"
-
-
 @pytest.mark.parametrize(("title", "says"), [
-    (" ", "title: empty"), ("x" * 41, "title: up to 40 characters"),
-    ("Wide\x00stop", UNSEEN), ("\u200d", UNSEEN), ("Mine\u200d", UNSEEN), ("Mi\u200dne", UNSEEN),
-    ("\N{MAN}\u200d", UNSEEN), ("\N{MAN}\u200d\u200d\N{GIRL}", UNSEEN), ("\N{MAN}\u200dx", UNSEEN),
-    ("\N{MAN} \u200d\N{GIRL}", UNSEEN), ("Mine\ufe0f", UNSEEN), ("\ufe0f", UNSEEN)])
+    (" ", "title: empty"), ("\u200d", "title: empty"), ("\u3164", "title: empty"),
+    ("\ufe0f \u034f", "title: empty"), ("x" * 41, "title: up to 40 characters"),
+    ("Wide\x00stop", "title: a character that cannot be shown"),
+    ("Wide\u202estop", "title: a character that cannot be shown")])
 def test_a_title_is_refused_with_its_own_reason(sets, title, says):
     with pytest.raises(SimulationRefused, match=says):
         sets.save(title, "", PARSED, NOW)
 
 
+@pytest.mark.parametrize(("first", "second"), [
+    ("Mine", "Mine\u200d"), ("Mine", "Mine\ufe0e"), ("Mi\u3164ne", "Mine"),
+    ("My \u200d one", "My one"),
+    ("\u2b50 Mine", "\u2b50\ufe0f Mine"), ("Caf\u00e9", "Cafe\u0301")])
+def test_two_titles_that_look_the_same_are_one(sets, first, second):
+    sets.save(first, "", PARSED, NOW)
+    assert cause(lambda: sets.save(second, "", PARSED, NOW)) == "set_title_taken"
+
+
+def test_a_built_in_title_is_taken_however_it_is_written(sets):
+    title = BOOK.sets[0].title + "\ufe0e"
+    assert cause(lambda: sets.save(title, "", PARSED, NOW)) == "set_title_taken"
+
+
 @pytest.mark.parametrize("title", [
     "\N{MAN}\u200d\N{WOMAN}\u200d\N{GIRL} set",
     "\N{RUNNER}\N{EMOJI MODIFIER FITZPATRICK TYPE-5}\u200d\N{FEMALE SIGN}\ufe0f",
-    "\N{WAVING WHITE FLAG}\ufe0f\u200d\N{RAINBOW}", "1\ufe0f\u20e3 first"])
+    "\N{WAVING WHITE FLAG}\ufe0f\u200d\N{RAINBOW}", "1\ufe0f\u20e3 first",
+    "\u2934\ufe0f Breakout", "\U0001f642\u200d\u2194\ufe0f"])
 def test_an_emoji_made_of_several_is_taken(sets, title):
     assert sets.save(title, "", PARSED, NOW).title == title
 
