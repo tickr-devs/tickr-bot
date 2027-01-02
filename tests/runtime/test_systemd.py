@@ -183,6 +183,14 @@ def test_a_backtest_folder_its_ai_must_not_mount_is_refused(config_path, name):
         systemd.compose_values(cfg, "/srv/tickr/data", IMAGE)
 
 
+@pytest.mark.parametrize("name, key", [
+    ("webull-token-sandbox", "[brokers.webull.sandbox] token_dir"),
+    ("massive", "[massive] history_dir"), ("authorization", "[environments.production]")])
+def test_the_refusal_names_the_key_as_bot_toml_does(config_path, name, key):
+    with pytest.raises(config_module.ConfigError, match=re.escape(key)):
+        systemd.compose_values(_with_backtest_dir(config_path, name), "/srv/tickr/data", IMAGE)
+
+
 def _with_commands_dir(config_path: Path, value: str) -> config_module.Config:
     cfg = _pinned(config_path)
     return replace(cfg, api=replace(cfg.api, commands_dir=value))

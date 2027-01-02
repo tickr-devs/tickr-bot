@@ -118,6 +118,10 @@ def _token_dirs(config: Config) -> dict[str, str]:
     return dirs
 
 
+# The fields of Config that bot.toml has under another table name, for messages that name a key.
+CONFIG_TABLES = {"webull_connections": "brokers.webull"}
+
+
 def _data_folders(section: object, name: str = "") -> Iterator[tuple[str, str]]:
     """The first folder of every path in the config and the key that names it: each `*_dir` and
     `*_file` of `section` and of the sections in it. A path without one (empty, `.`, absolute)
@@ -131,7 +135,8 @@ def _data_folders(section: object, name: str = "") -> Iterator[tuple[str, str]]:
             if isinstance(value, str) and item.name.endswith(("_dir", "_file")):
                 yield posixpath.normpath(value).split("/")[0], f"[{name}] {item.name}"
             else:
-                yield from _data_folders(value, f"{name}.{item.name}" if name else item.name)
+                part = CONFIG_TABLES.get(item.name, item.name)
+                yield from _data_folders(value, f"{name}.{part}" if name else part)
 
 
 def _backtest_dir(config: Config) -> dict[str, str]:
