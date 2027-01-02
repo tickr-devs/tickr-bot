@@ -1503,8 +1503,10 @@ GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/d
 BACKTEST = "/backtest"
 BACKTEST_RUN = "/backtest/run"
 BACKTEST_SETS = "/backtest/sets"
-BACKTEST_READS = (BACKTEST, BACKTEST_RUN, "/backtest/trades", "/backtest/day",
-                  "/backtest/stock")
+BACKTEST_AI = "/backtest/ai"
+BACKTEST_AI_STOP = "/backtest/ai/stop"  # POST only
+BACKTEST_READS = (BACKTEST, BACKTEST_RUN, BACKTEST_AI,
+                  "/backtest/trades", "/backtest/day", "/backtest/stock")
 MAX_NICENESS = 19  # POSIX nice: 19 is the lowest priority (protocol constant)
 MAX_PORT = 65535  # TCP ports are 16-bit (protocol constant)
 HTML_TYPE = "text/html; charset=utf-8"
@@ -1538,6 +1540,8 @@ LIVE_WRITES = frozenset({("POST", path) for path in COMMAND_ROUTES}
                         | {("POST", START_BOT), ("POST", LAB_REPLAY),
                            ("POST", BACKTEST_RUN), ("POST", BACKTEST_SETS),
                            ("DELETE", BACKTEST_SETS), ("DELETE", BACKTEST_RUN),
+                           ("POST", BACKTEST_AI), ("DELETE", BACKTEST_AI),
+                           ("POST", BACKTEST_AI_STOP),
                            ("POST", SETTINGS_VALIDATE), ("POST", SETTINGS_APPLY),
                            ("POST", SETTINGS_ROLLBACK), ("POST", CHALLENGE_ROUTE),
                            *(("POST", path) for path in livetrading.ROUTES),
@@ -2188,7 +2192,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == LAB_REPLAY:
                 self._start_lab_replay()
                 return
-            if path in (BACKTEST_RUN, BACKTEST_SETS):
+            if path == BACKTEST_AI_STOP:
+                if (body := self._read_json_body()) == {}:
+                    self._backtest_answer(200, lambda backtest: backtest.stop_answer())
+                elif body is not None:
+                    self._error("bad_request", "the body must be {}")
+                return
+            if path in (BACKTEST_RUN, BACKTEST_SETS, BACKTEST_AI):
                 self._backtest_change(path)
                 return
             if path == START_BOT:
@@ -2412,6 +2422,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == DEVICES_ROUTE:
                 self._sign_out_devices()
+                return
+            if path == BACKTEST_AI:
+                self._backtest_answer(200, lambda backtest: backtest.new_chat())
                 return
             if path in (BACKTEST_SETS, BACKTEST_RUN):
                 self._backtest_answer(200, self._delete_backtest_set
@@ -3751,19 +3764,24 @@ class Handler(BaseHTTPRequestHandler):
         except BacktestUnavailable as exc:
             self._error("conflict", safe_cause(exc))
         except BacktestRefused as exc:
-            self._error("bad_request" if exc.cause in ("rules_invalid", "set_invalid") else
-                        "not_found" if exc.cause.endswith("_missing") else "conflict",
+            wrong = {"rules_invalid", "set_invalid", "question_invalid"}
+            absent = {"day_missing", "stock_missing", "rules_missing", "set_missing"}
+            self._error("bad_request" if exc.cause in wrong else
+                        "not_found" if exc.cause in absent else "conflict",
                         safe_cause(exc))
 
     def _backtest(self, path: str) -> None:
-        """The GET /backtest routes: what can be backtested, a run, its trades, one past day and
-        one stock of it."""
+        """The GET /backtest routes: what can be backtested, a run, its trades, one past day,
+        one stock of it and the chat with the AI."""
         raw = urlsplit(self.path).query
 
         def read(backtest: Backtest) -> Any:
             if path == BACKTEST:
                 _query(raw, frozenset())
                 return backtest.state()
+            if path == BACKTEST_AI:
+                _query(raw, frozenset())
+                return backtest.ai()
             if path == "/backtest/day":
                 q = _query(raw, frozenset({"day", "key"}), frozenset({"key"}))
                 return backtest.day(_day(q["day"]), q.get("key"))
@@ -3791,7 +3809,9 @@ class Handler(BaseHTTPRequestHandler):
     def _backtest_change(self, path: str) -> None:
         """POST /backtest/run {"rules", "from", "to"}: calculate what is missing, 202
         backtest-run-v1. POST /backtest/sets {"title", "about", "from_ai", "rules"}: save a
-        set, or with "id" and "saved_at" replace the one last saved then, 200 backtest-v1."""
+        set, or with "id" and "saved_at" replace the one last saved then, 200 backtest-v1.
+        POST /backtest/ai {"question", "rules", "from", "to"}, with "day" and "symbol" of the
+        stock on the screen: ask the AI, 202 backtest-ai-v1."""
         settings = self.server.settings.backtest
         body = self._read_json_body(
             max_bytes=None if isinstance(settings, str) else settings.runs.backtest_request_bytes)
@@ -3804,6 +3824,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == BACKTEST_RUN:
             fits = set(body) == {"rules", "from", "to"} \
                 and isinstance(body["from"], str) and isinstance(body["to"], str)
+        elif path == BACKTEST_AI:
+            fits = set(body) - {"question", "rules", "from", "to"} in (set(), {"day", "symbol"}) \
+                and {"question", "rules", "from", "to"} <= set(body) \
+                and all(isinstance(body[k], str) for k in set(body) - {"rules"})
         else:
             fits = set(body) - {"title", "about", "from_ai", "rules"} in (
                 set(), {"id", "saved_at"}) and {"title", "about", "from_ai", "rules"} <= set(body) \
@@ -3816,6 +3840,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == BACKTEST_RUN:
             self._backtest_answer(202, lambda backtest: backtest.start(
                 words, *_days_between(body["from"], body["to"])))
+        elif path == BACKTEST_AI:
+            self._backtest_answer(202, lambda backtest: backtest.ask(
+                body["question"], words, *_days_between(body["from"], body["to"]),
+                _day(body["day"]) if "day" in body else None, body.get("symbol")))
         else:
             self._backtest_answer(200, lambda backtest: backtest.save(
                 body["title"], body["about"], body["from_ai"], body.get("id"),

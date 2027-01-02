@@ -312,17 +312,18 @@ class _Turn:
         run = {"try_rules": self._try_rules, "see_trades": self._see_trades,
                "see_stock": self._see_stock, "propose_rules": self._propose}.get(call.name)
         result: dict[str, Any] = {"type": "tool_result", "tool_use_id": call.id}
+        if run is None or not isinstance(call.input, dict):
+            return {**result, "is_error": True, "content": "tool_invalid: no such tool"}
         step = Step(call.name)
         self.answer.steps.append(step)
         self._show()
         try:
-            if run is None or not isinstance(call.input, dict):
-                raise BacktestRefused("tool_invalid", "no such tool")
             content = run(step, call.input)
         except BacktestRefused as exc:
             if exc.cause not in TOLD:
                 raise
             self.answer.steps.remove(step)
+            self._show()
             return {**result, "is_error": True, "content": str(exc)}
         step.done = True
         self._show()

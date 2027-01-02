@@ -1,0 +1,474 @@
+{
+  "cause": null,
+  "renewable": true,
+  "answers": [
+    {
+      "id": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+      "asked_at": "2026-11-21T15:00:00.123Z",
+      "question": "Why do these rules lose money?",
+      "rules": [
+        {
+          "group": "entry",
+          "rule": "rise_percent",
+          "value": "10"
+        },
+        {
+          "group": "entry",
+          "rule": "price_usd",
+          "value": "1"
+        },
+        {
+          "group": "entry",
+          "rule": "traded_usd",
+          "value": "5000000"
+        },
+        {
+          "group": "entry",
+          "rule": "new_high_minutes",
+          "value": "5"
+        },
+        {
+          "group": "entry",
+          "rule": "volume_times",
+          "value": "2"
+        },
+        {
+          "group": "entry",
+          "rule": "from_time",
+          "value": "04:00"
+        },
+        {
+          "group": "entry",
+          "rule": "to_time",
+          "value": "19:43"
+        },
+        {
+          "group": "entry",
+          "rule": "buys_per_stock",
+          "value": "3"
+        },
+        {
+          "group": "exit",
+          "rule": "stop_percent",
+          "value": "5"
+        },
+        {
+          "group": "exit",
+          "rule": "trail_percent",
+          "value": "5"
+        },
+        {
+          "group": "exit",
+          "rule": "flat_time",
+          "value": "19:49"
+        },
+        {
+          "group": "money",
+          "rule": "cash_usd",
+          "value": "20000"
+        },
+        {
+          "group": "money",
+          "rule": "position_usd",
+          "value": "1000"
+        },
+        {
+          "group": "money",
+          "rule": "positions",
+          "value": "20"
+        },
+        {
+          "group": "money",
+          "rule": "day_loss_usd",
+          "value": "5000"
+        },
+        {
+          "group": "money",
+          "rule": "slippage_percent",
+          "value": "0.1"
+        },
+        {
+          "group": "money",
+          "rule": "volume_share_percent",
+          "value": "10"
+        }
+      ],
+      "state": "done",
+      "cause": "question_usd",
+      "text": "Most of the loss comes from stops in the first minutes.",
+      "steps": [
+        {
+          "step": "see_trades",
+          "count": 0,
+          "done": true
+        },
+        {
+          "step": "try_rules",
+          "count": 12,
+          "done": true
+        },
+        {
+          "step": "propose_rules",
+          "count": 0,
+          "done": true
+        },
+        {
+          "step": "propose_rules",
+          "count": 0,
+          "done": true
+        }
+      ],
+      "proposals": [
+        {
+          "title": "Tighter stop",
+          "about": "Sells sooner when the price turns.",
+          "rules": [
+            {
+              "group": "entry",
+              "rule": "rise_percent",
+              "value": "10"
+            },
+            {
+              "group": "entry",
+              "rule": "price_usd",
+              "value": "1"
+            },
+            {
+              "group": "entry",
+              "rule": "traded_usd",
+              "value": "5000000"
+            },
+            {
+              "group": "entry",
+              "rule": "new_high_minutes",
+              "value": "5"
+            },
+            {
+              "group": "entry",
+              "rule": "volume_times",
+              "value": "2"
+            },
+            {
+              "group": "entry",
+              "rule": "from_time",
+              "value": "04:00"
+            },
+            {
+              "group": "entry",
+              "rule": "to_time",
+              "value": "19:43"
+            },
+            {
+              "group": "entry",
+              "rule": "buys_per_stock",
+              "value": "3"
+            },
+            {
+              "group": "exit",
+              "rule": "stop_percent",
+              "value": "3"
+            },
+            {
+              "group": "exit",
+              "rule": "trail_percent",
+              "value": "5"
+            },
+            {
+              "group": "exit",
+              "rule": "flat_time",
+              "value": "19:49"
+            },
+            {
+              "group": "money",
+              "rule": "cash_usd",
+              "value": "20000"
+            },
+            {
+              "group": "money",
+              "rule": "position_usd",
+              "value": "1000"
+            },
+            {
+              "group": "money",
+              "rule": "positions",
+              "value": "20"
+            },
+            {
+              "group": "money",
+              "rule": "day_loss_usd",
+              "value": "5000"
+            },
+            {
+              "group": "money",
+              "rule": "slippage_percent",
+              "value": "0.1"
+            },
+            {
+              "group": "money",
+              "rule": "volume_share_percent",
+              "value": "10"
+            }
+          ],
+          "tried": 12,
+          "worked": {
+            "days": 60,
+            "buys": 418,
+            "net_usd": "310.20",
+            "without_best_usd": "-95.50"
+          },
+          "worked_now": {
+            "days": 60,
+            "buys": 412,
+            "net_usd": "-1840.40",
+            "without_best_usd": "-2466.10"
+          },
+          "fresh": {
+            "days": 75,
+            "buys": 541,
+            "net_usd": "-120.35",
+            "without_best_usd": "-610.90"
+          },
+          "fresh_now": {
+            "days": 75,
+            "buys": 530,
+            "net_usd": "-2310.75",
+            "without_best_usd": "-3001.20"
+          },
+          "verdict": "loses"
+        },
+        {
+          "title": "Later start",
+          "about": "Buys only after 10:00.",
+          "rules": [
+            {
+              "group": "entry",
+              "rule": "rise_percent",
+              "value": "10"
+            },
+            {
+              "group": "entry",
+              "rule": "price_usd",
+              "value": "1"
+            },
+            {
+              "group": "entry",
+              "rule": "traded_usd",
+              "value": "5000000"
+            },
+            {
+              "group": "entry",
+              "rule": "new_high_minutes",
+              "value": "5"
+            },
+            {
+              "group": "entry",
+              "rule": "volume_times",
+              "value": "2"
+            },
+            {
+              "group": "entry",
+              "rule": "from_time",
+              "value": "10:00"
+            },
+            {
+              "group": "entry",
+              "rule": "to_time",
+              "value": "19:43"
+            },
+            {
+              "group": "entry",
+              "rule": "buys_per_stock",
+              "value": "3"
+            },
+            {
+              "group": "exit",
+              "rule": "stop_percent",
+              "value": "5"
+            },
+            {
+              "group": "exit",
+              "rule": "trail_percent",
+              "value": "5"
+            },
+            {
+              "group": "exit",
+              "rule": "flat_time",
+              "value": "19:49"
+            },
+            {
+              "group": "money",
+              "rule": "cash_usd",
+              "value": "20000"
+            },
+            {
+              "group": "money",
+              "rule": "position_usd",
+              "value": "1000"
+            },
+            {
+              "group": "money",
+              "rule": "positions",
+              "value": "20"
+            },
+            {
+              "group": "money",
+              "rule": "day_loss_usd",
+              "value": "5000"
+            },
+            {
+              "group": "money",
+              "rule": "slippage_percent",
+              "value": "0.1"
+            },
+            {
+              "group": "money",
+              "rule": "volume_share_percent",
+              "value": "10"
+            }
+          ],
+          "tried": 12,
+          "worked": {
+            "days": 60,
+            "buys": 201,
+            "net_usd": "905.10",
+            "without_best_usd": "240.80"
+          },
+          "worked_now": {
+            "days": 60,
+            "buys": 412,
+            "net_usd": "-1840.40",
+            "without_best_usd": "-2466.10"
+          },
+          "fresh": {
+            "days": 75,
+            "buys": 255,
+            "net_usd": "388.60",
+            "without_best_usd": "101.40"
+          },
+          "fresh_now": {
+            "days": 75,
+            "buys": 530,
+            "net_usd": "-2310.75",
+            "without_best_usd": "-3001.20"
+          },
+          "verdict": "better"
+        }
+      ],
+      "cause_codes": [
+        {
+          "code": "backtest_ai_question_money",
+          "params": {}
+        }
+      ]
+    },
+    {
+      "id": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+      "asked_at": "2026-11-21T15:05:00.123Z",
+      "question": "Try a wider stop",
+      "rules": [
+        {
+          "group": "entry",
+          "rule": "rise_percent",
+          "value": "10"
+        },
+        {
+          "group": "entry",
+          "rule": "price_usd",
+          "value": "1"
+        },
+        {
+          "group": "entry",
+          "rule": "traded_usd",
+          "value": "5000000"
+        },
+        {
+          "group": "entry",
+          "rule": "new_high_minutes",
+          "value": "5"
+        },
+        {
+          "group": "entry",
+          "rule": "volume_times",
+          "value": "2"
+        },
+        {
+          "group": "entry",
+          "rule": "from_time",
+          "value": "04:00"
+        },
+        {
+          "group": "entry",
+          "rule": "to_time",
+          "value": "19:43"
+        },
+        {
+          "group": "entry",
+          "rule": "buys_per_stock",
+          "value": "3"
+        },
+        {
+          "group": "exit",
+          "rule": "stop_percent",
+          "value": "5"
+        },
+        {
+          "group": "exit",
+          "rule": "trail_percent",
+          "value": "5"
+        },
+        {
+          "group": "exit",
+          "rule": "flat_time",
+          "value": "19:49"
+        },
+        {
+          "group": "money",
+          "rule": "cash_usd",
+          "value": "20000"
+        },
+        {
+          "group": "money",
+          "rule": "position_usd",
+          "value": "1000"
+        },
+        {
+          "group": "money",
+          "rule": "positions",
+          "value": "20"
+        },
+        {
+          "group": "money",
+          "rule": "day_loss_usd",
+          "value": "5000"
+        },
+        {
+          "group": "money",
+          "rule": "slippage_percent",
+          "value": "0.1"
+        },
+        {
+          "group": "money",
+          "rule": "volume_share_percent",
+          "value": "10"
+        }
+      ],
+      "state": "working",
+      "cause": null,
+      "text": "",
+      "steps": [
+        {
+          "step": "try_rules",
+          "count": 4,
+          "done": false
+        }
+      ],
+      "proposals": [],
+      "cause_codes": []
+    }
+  ],
+  "question_characters": 2000,
+  "worked_percent": 70,
+  "min_days": 10,
+  "api_version": 1,
+  "cause_codes": []
+}

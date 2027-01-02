@@ -17,6 +17,7 @@ from tickr.api.backtest import Backtest, BacktestSettings
 from tickr.backtest.__main__ import main
 from tickr.backtest.days import FORMAT, Bar, DayHeader, Stock, write_day
 from tickr.backtest.rules.book import GROUPS, load_book, rules_as_mapping
+from tickr.backtest.rules.chat import DONE, WORKING, Answer, Brief, Proposal, Step
 
 from .samples import T0
 
@@ -112,7 +113,32 @@ def documents() -> dict[str, object]:
             "backtest-day-v1.no-rules": made.day(FIRST, None),
             "backtest-stock-v1": made.stock(FIRST, "ABCD", done.key),
             "backtest-stock-v1.not-bought": made.stock(FIRST, "WXYZ", done.key),
+            "backtest-ai-v1": _chat(made),
         }
+
+
+def _chat(made: Backtest) -> contract.BacktestAiV1:
+    """A question with two proposals and one being answered."""
+    now = rules_as_mapping(made.settings.book.sets[0].rules, made.settings.book)
+    tighter = {**now, "exit": {**now["exit"], "stop_percent": 3.0}}
+    later = {**now, "entry": {**now["entry"], "from_time": "10:00"}}
+    worked_now, fresh_now = Brief(60, 412, -1840.4, -2466.1), Brief(75, 530, -2310.75, -3001.2)
+    made.chat.write([
+        Answer("0f" * 16, SATURDAY.isoformat(), "Why do these rules lose money?", now, DONE,
+               "question_usd", "Most of the loss comes from stops in the first minutes.",
+               [Step("see_trades", 0, True), Step("try_rules", 12, True),
+                Step("propose_rules", 0, True), Step("propose_rules", 0, True)],
+               [Proposal("Tighter stop", "Sells sooner when the price turns.", tighter, 12,
+                         Brief(60, 418, 310.2, -95.5), worked_now,
+                         Brief(75, 541, -120.35, -610.9), fresh_now, "loses"),
+                Proposal("Later start", "Buys only after 10:00.", later, 12,
+                         Brief(60, 201, 905.1, 240.8), worked_now,
+                         Brief(75, 255, 388.6, 101.4), fresh_now, "better")]),
+        Answer("1e" * 16, (SATURDAY + timedelta(minutes=5)).isoformat(), "Try a wider stop",
+               now, WORKING, None, "", [Step("try_rules", 4)]),
+    ])
+    made.chat.write_state(None)
+    return made.ai()
 
 
 class _Waiting:

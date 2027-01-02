@@ -250,6 +250,17 @@ def test_variants_and_proposals_have_a_limit(make):
     assert "proposals_limit" in worker.client.results(4)[0] and len(answer.proposals) == 1
 
 
+def test_a_tool_that_does_not_exist_is_never_shown(make):
+    def then(_):
+        seen.append(worker.chat.read()[-1].steps)
+        return says("Sorry.")
+
+    seen = []
+    worker = make(calls("fly"), then)
+    assert ask(worker).state == "done" and seen == [[]]
+    assert worker.client.results(1) == ["tool_invalid: no such tool"]
+
+
 def test_a_question_open_at_a_crash_is_closed_at_the_start(make):
     worker = make(says("x"))
     answer = ask(worker)
@@ -304,7 +315,8 @@ def test_a_wrong_question_is_refused(make, text, more):
 
 @pytest.mark.parametrize("letter", ["\U0001f4c8", "\x01"])
 def test_a_question_too_large_for_its_file_is_refused(make, letter):
-    worker = make()
+    worker = make(settings=dataclasses.replace(ALL_SETTINGS, runs=dataclasses.replace(
+        ALL_SETTINGS.runs, backtest_request_bytes=8000)))
     with pytest.raises(BacktestRefused, match="question_invalid: at most"):
         worker.chat.ask(letter * AI.question_characters, PARSED, DAYS[0], DAYS[-1])
     assert worker.chat.pending() == []

@@ -90,8 +90,8 @@ backtest_outside_session_only = true
 line_points = 40
 # Trades in one answer, at most; count; read by api/backtest.py.
 trades_per_answer = 500
-# Largest body of a request that starts a backtest or saves a set; bytes; read by api/server.py.
-backtest_request_bytes = 8192
+# Largest body of a request that starts a backtest, saves a set or asks the AI; bytes; read by api/server.py and backtest/rules/chat.py.
+backtest_request_bytes = 16384
 # Trades above which the curve of a result has one point a day instead of one a trade; count; read by api/backtest.py.
 curve_trades = 1000
 # Space the kept results may take; the sets of rules used longest ago go first, and are calculated again when asked for; megabytes (1024 x 1024 bytes); read by backtest/rules/store.py.

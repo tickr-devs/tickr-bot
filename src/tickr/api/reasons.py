@@ -540,6 +540,20 @@ _PROSE = _shapes(
     ("backtest_set_title_taken", r"set_title_taken"),
     ("backtest_sets_full", r"sets_full: (?P<most>[0-9]+) sets"),
     ("backtest_sets_unreadable", r"sets_unreadable: (?P<detail>.+)"),
+    # its AI (backtest/rules/chat.py and backtest/rules/assistant.py)
+    ("backtest_ai_off", r"ai_key_missing|ai_sdk_missing|ai_key_refused"),
+    ("backtest_ai_silent", r"ai_starting|ai_silent|ai_restarted"),
+    ("backtest_ai_unreachable", r"ai_unreachable|ai_busy_there|ai_error|ai_unusable"),
+    ("backtest_ai_declined", r"ai_declined"),
+    ("backtest_ai_busy", r"ai_busy"),
+    ("backtest_ai_trading_day", r"trading_day"),
+    ("backtest_ai_question_money", r"question_usd"),
+    ("backtest_ai_question_time", r"question_seconds"),
+    ("backtest_ai_day_money", r"ai_day_usd"),
+    ("backtest_ai_too_long", r"too_long"),
+    ("backtest_ai_failed", r"(?:chat|spend)_unreadable(?:: .+)?|result_missing|calendar|"
+                             r"sealed_window|day_unreadable"),
+    ("backtest_question_invalid", r"question_invalid: (?P<detail>.+)"),
     ("backtest_cannot_start", r"cannot start \((?P<error>\w+)\)"),
     # the API's guard and pairing refusals (api/server.py)
     ("host_not_allowed", r"Host (?P<host>.+) is not allowed"),

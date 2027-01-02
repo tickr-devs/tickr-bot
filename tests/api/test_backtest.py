@@ -20,6 +20,9 @@ from tickr.api.contract import BacktestOrder, BacktestRunState
 from tickr.api.server import make_remote_server, make_server, settings_from_config
 from tickr.backtest.days import day_path, read_stock
 from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules import chat
+from tickr.backtest.rules.book import rules_as_mapping
+from tickr.backtest.rules.chat import FORMAT, Answer, Brief, Proposal
 
 from .backtest_samples import (
     CONFIG,
@@ -356,7 +359,7 @@ def test_the_routes(tmp_path):
         for change in ({"to": 5}, {"more": 1}, {"rules": {}}, {"rules": [{"group": "entry"}]},
                        {"rules": BODY["rules"][1:]}, {"from": "x"}):
             ask("POST", "/backtest/run", {**BODY, **change}, 400)
-        ask("POST", "/backtest/run", {**BODY, "from": "x" * 9000}, 413)
+        ask("POST", "/backtest/run", {**BODY, "from": "x" * 20_000}, 413)
 
 
 def test_saved_sets(tmp_path):
@@ -382,6 +385,104 @@ def test_saved_sets(tmp_path):
         code, state = ask("DELETE", f"/backtest/sets?id={name}")
         assert code == 200 and all(s["built_in"] for s in state["sets"])
         assert ask("DELETE", f"/backtest/sets?id={name}")[0] == 404
+
+
+def test_the_chat_with_the_ai(tmp_path):
+    with serving(tmp_path) as server:
+        chat = server.backtest.chat
+
+        def ask(method, body=None, path="/backtest/ai"):
+            resp, payload = request(server, method, path, body)
+            value = doc(payload)
+            if resp.status < 400:
+                assert not errors(
+                    contract.json_schema(contract.SCHEMA_TYPES["backtest-ai-v1"]), value)
+            return resp.status, value
+        asked = {**BODY, "question": "Why?", "day": FIRST.isoformat(), "symbol": "ABCD"}
+        assert ask("GET")[1]["cause_codes"][0]["code"] == "backtest_ai_silent"
+        assert ask("POST", asked)[0] == 409 == ask("DELETE")[0]
+        chat.write_state("ai_key_missing")
+        for refused in (ask("POST", asked), ask("DELETE"), ask("POST", {}, "/backtest/ai/stop")):
+            assert refused[0] == 409 and refused[1]["cause"] == "ai_key_missing"
+        chat.write_state(None)
+        assert ask("GET")[1]["cause"] is None
+        code, state = ask("POST", asked)
+        assert code == 202 and state["answers"][0]["state"] == "working"
+        kept = {(r["group"], r["rule"]): r["value"] for r in state["answers"][0]["rules"]}
+        assert set(kept) == {w[:2] for w in words()} and kept["exit", "flat_time"] == "15:55"
+        taken = chat.take(chat.pending()[0])
+        assert (taken.text, taken.symbol, taken.day) == ("Why?", "ABCD", FIRST)
+        assert ask("POST", asked)[1]["cause"] == "ai_busy"
+        assert ask("POST", {}, "/backtest/ai/stop")[0] == 200 and chat.ended()
+        assert ask("POST", {"x": 1}, "/backtest/ai/stop")[0] == 400
+        assert ask("DELETE")[1]["answers"] == []
+        chat.taken(taken)
+        for path in chat.pending():
+            path.unlink()
+        for change in ({"question": " "}, {"question": 5}, {"more": 1}, {"symbol": "../x"},
+                       {"day": "x"}, {"rules": []}):
+            assert ask("POST", {**asked, **change})[0] == 400, change
+        del asked["day"]
+        assert ask("POST", asked)[0] == 400
+
+
+def test_the_ai_answers_no_question_during_the_trading_day(tmp_path):
+    made = backtest(tmp_path, now=T0)
+    made.chat.write_state(None)
+    assert made.ai().cause == "trading_day"
+    with pytest.raises(BacktestUnavailable, match="trading day"):
+        made.ask("Why?", words(), FIRST, LAST, None, None)
+
+
+def test_a_new_chat_can_be_started_when_the_bot_says_so(tmp_path):
+    made = backtest(tmp_path)
+    made.chat.write_state(None)
+    assert not made.ai().renewable
+    made.chat.write([Answer("0f" * 16, T0.isoformat(), "Why?", {}, "done")])
+    assert made.ai().renewable
+    made.chat.write_state("ai_key_missing")
+    assert not made.ai().renewable  # no one would take the request
+    (made.chat.folder / "chat.json").write_text("{")
+    made.chat.write_state("chat_unreadable")
+    read = made.ai()
+    assert (read.cause, read.renewable, read.answers) == ("chat_unreadable", True, ())
+    assert made.new_chat().cause == "chat_unreadable" and len(made.chat.pending()) == 1
+
+
+ASKED = {"id": "0f" * 16, "asked_at": T0.isoformat(), "question": "Why?", "rules": {},
+         "steps": [], "proposals": [], "state": "done"}
+
+
+@pytest.mark.parametrize("wrong", [
+    {"more": 1}, {"state": "asleep"}, {"asked_at": "noon"},
+    {"steps": [{"kind": "fly", "count": 0, "done": False}]}])
+def test_a_chat_that_breaks_while_the_assistant_runs_can_be_renewed(tmp_path, wrong):
+    made = backtest(tmp_path)
+    made.chat.write_state(None)
+    path = made.chat.folder / "chat.json"
+    path.write_text(json.dumps({"format": FORMAT, "answers": [ASKED]}))
+    assert made.ai().cause is None
+    path.write_text(json.dumps({"format": FORMAT, "answers": [{**ASKED, **wrong}]}))
+    for read in (made.ai(), made.new_chat()):
+        assert (read.cause, read.renewable, read.answers) == ("chat_unreadable", True, ())
+
+
+def test_the_chat_and_the_contract_know_the_same_words():
+    assert set(contract.BacktestAiStep) == chat.TOOLS
+    assert set(contract.BacktestAnswerState) == chat.STATES
+    assert set(contract.BacktestVerdict) == chat.VERDICTS
+
+
+def test_rules_of_the_chat_outside_the_limits_are_null(tmp_path):
+    made = backtest(tmp_path)
+    made.chat.write_state(None)
+    sums = Brief(1, 1, 1.0, 1.0)
+    fits = rules_as_mapping(made.settings.book.sets[0].rules, made.settings.book)
+    made.chat.write([Answer("0f" * 16, T0.isoformat(), "Why?", fits, "done", proposals=[
+        Proposal("T", "A", {**fits, "exit": {"stop_percent": 99}}, 0, sums, sums, sums, sums,
+                 "better")])])
+    answer, = made.ai().answers
+    assert answer.rules and answer.proposals[0].rules is None
 
 
 def test_both_listeners_share_the_run(tmp_path):
