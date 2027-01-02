@@ -7,7 +7,8 @@ chosen in the apps (`docs/backtest-rules.md`).
 which symbols were gainers on each past session, replays the strategy on them minute by minute
 with the replay engine (`docs/replay.md`), and reports the result twice: every signal on its
 own, and what the bot could have taken under its risk limits. Everything is `simulated`; it is
-an evaluation tool, never an acceptance gate (decisions.md, 2026-11-14). The bot never imports it.
+an evaluation tool, never an acceptance gate (decisions.md, 2026-11-14). The bot process
+imports only the replay engine, for what its history shows beside a past trade; never the rest.
 
 ## Steps
 
