@@ -14,10 +14,14 @@ an evaluation tool, never an acceptance gate (decisions.md, 2026-11-14). The bot
 ```
 # Where the Massive API key is set ([massive] api_key_variable; read-only market data):
 python -m tickr.backtest nightly --out data/nightly
-# Anywhere (offline):
-python -m tickr.backtest run --out data/nightly/current --results out/backtest \
+# Offline, over a folder in the same layout without a sealed day:
+python -m tickr.backtest run --out <folder> --results out/backtest \
   --strategy tickr.strategy.price_action_v1 --values strategies/price-action-v1/strategy.toml
 ```
+
+`run` cannot read the nightly folder: that one keeps the newest sessions, and all of them are sealed
+("Sealed exam window"). No step fetches older days, so `run` works only on a folder that is already
+there; the Lab's `lab` replays the nightly one.
 
 `nightly` fetches what steps 1 to 4 below need and is resumable ("Nightly"). All reads go to Massive REST (`backtest/massive.py`), never to the broker. A read
 that gets no answer or a 5xx is sent again after `read_failure_wait_seconds`, one refused with

@@ -1,11 +1,11 @@
 """Command line: `python -m tickr.backtest <step> ...`. See docs/backtest.md.
 
 `nightly` reads Massive's market data (read-only) and needs its API key (`[massive]
-api_key_variable`); `run` and `lab` are offline and replay the folder it keeps.
+api_key_variable`); `run` and `lab` are offline.
 
-`run` refuses the sealed exam window (research/sealed.py). `lab` is `run` as the API starts it for
-the app's Lab, over the recent days of the nightly folder; `nightly` stores any day, and `run`
-refuses a folder that holds a sealed one.
+`lab` replays the folder `nightly` keeps: it is `run` as the API starts it for the app's Lab. `run`
+refuses a folder that holds a day of the sealed exam window (research/sealed.py), so it reads only
+folders fetched before that window: `nightly` keeps the newest days, which are sealed.
 
 The `rules-` steps try a set of rules instead of a strategy (rules/steps.py)."""
 
@@ -62,7 +62,8 @@ def build_parser() -> argparse.ArgumentParser:
                        ("lab", "the same replay for the app's Lab (started by the API)")):
         run = sub.add_parser(name, help=text)
         run.add_argument("--out", type=Path, required=True,
-                         help="data directory (the nightly folder's current/)")
+                         help="data directory (`lab`: the nightly folder's current/; `run`: one "
+                              "without a sealed day)")
         run.add_argument("--results", type=Path, required=True, help="output directory")
         run.add_argument("--strategy", required=True, help="strategy module exposing create()")
         run.add_argument("--values", type=Path, required=True, help="strategy.toml for create()")
