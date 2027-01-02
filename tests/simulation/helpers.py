@@ -8,6 +8,7 @@ from datetime import date, datetime, time
 from pathlib import Path
 
 from tickr.calendar import NEW_YORK
+from tickr.simulation.rules import load_book
 from tickr.simulation.settings import load_settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,3 +45,15 @@ def write_lists(folder: Path, types: list[str], splits: list[tuple[str, date, in
                                      "split_from": a, "split_to": b}) + "\n"
                          for x, d, a, b in splits))
     return t, s
+
+
+BOOK_FILE = ROOT / "config" / "simulation-rules.toml"
+BOOK = load_book(BOOK_FILE)
+# A small set most engine tests start from: no slippage, so the prices in a test are exact.
+RULES = {
+    "entry": {"rise_percent": 10, "price_usd": 1, "traded_usd": 1_000_000, "from_time": "09:30",
+              "to_time": "15:00", "buys_per_stock": 1},
+    "exit": {"flat_time": "15:55"},
+    "money": {"cash_usd": 20_000, "position_usd": 1000, "positions": 20, "slippage_percent": 0,
+              "volume_share_percent": 10},
+}
