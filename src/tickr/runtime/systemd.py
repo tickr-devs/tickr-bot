@@ -117,6 +117,23 @@ def _token_dirs(config: Config) -> dict[str, str]:
     return dirs
 
 
+def _backtest_dir(config: Config) -> dict[str, str]:
+    """The backtest's folder ([api] backtest_dir), the only part of the data folder the
+    backtest-ai service sees, and may write: one plain folder name under the data folder, never
+    a token folder or one whose files the bot or the host acts on."""
+    name = config.api.backtest_dir
+    if not PLAIN_FOLDER.match(name):
+        raise ConfigError("[api] backtest_dir must be one plain folder name under [run] data_dir "
+                          f"to be mounted alone into the backtest's AI, not {name!r}")
+    held = {*(env.token_dir for env in config.webull_connections.values()),
+            config.api.commands_dir, config.runtime.server_restart_request_file,
+            config.runtime.server_start_request_file}
+    if name in {PurePosixPath(path).parts[0] for path in held}:
+        raise ConfigError(f"[api] backtest_dir {name!r} is also the folder of a broker token or of "
+                          "requests to the bot, which the backtest's AI must not see")
+    return {"TICKR_BACKTEST_DIR": name}
+
+
 def _auth_sync_mount(config: Config) -> dict[str, str]:
     """tickr-auth's socket folder: the host folder ([api] auth_sync_host_dir) and where the API
     sees it (the folder of [api] auth_sync_socket), both absolute; mounted read-only."""
@@ -300,15 +317,16 @@ def ports_env(config: Config) -> str:
 def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]:
     """The values compose.yaml interpolates: from [runtime] (the bot's stop_grace_period is its
     exit timeout; the API's memory limit; the env-file variable NAMES the chart feed may read,
-    as on the Mac; every environment's token folder, hidden from the API; the nightly fetch's
-    folders and the one env-file variable NAME it may read), the host data folder, the
-    owner authorizations' folder and the image."""
+    as on the Mac; every environment's token folder, hidden from the API; the backtest's folder,
+    all its AI sees of the data folder; the nightly fetch's folders and the one env-file variable
+    NAME it may read), the host data folder, the owner authorizations' folder and the image."""
     runtime = config.runtime
     return {"TICKR_BOT_EXIT_TIMEOUT": str(runtime.bot_exit_timeout_seconds),
             "TICKR_API_MEMORY_LIMIT_MB": str(runtime.api_memory_limit_mb),
             "TICKR_CHART_FEED_ENV_VARIABLES": ",".join(
                 jobtimes.chart_feed_credential_variables(config)),
             **_token_dirs(config),
+            **_backtest_dir(config),
             "TICKR_NIGHTLY_OUT": _safe("nightly_fetch_out", runtime.nightly_fetch_out),
             "TICKR_NIGHTLY_ENV_VARIABLES": ",".join(
                 jobtimes.nightly_credential_variables(config)),

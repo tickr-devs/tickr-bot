@@ -340,14 +340,18 @@ for name in "$active_token_dir" "$other_token_dir"; do
     install -d -m 700 -o "$image_uid" -g "$image_gid" "$data/$name"
   fi
 done
-# The backtest's folder, which the backtest-ai service mounts alone: created here for the
-# same reason, refused when it is a link or not a folder.
-if [ -L "$data/backtest" ] || { [ -e "$data/backtest" ] && [ ! -d "$data/backtest" ]; }; then
-  echo "refused: backtest-dir-unsafe: $data/backtest is a link or not a folder; nothing was installed" >&2
+# The backtest's folder, named in limits.env, which the backtest-ai service mounts alone: created
+# here for the same reason, refused when it is a link or not a folder.
+backtest_dir=$(sed -n 's/^TICKR_BACKTEST_DIR=//p' "$scratch/limits.env")
+case $backtest_dir in
+  ""|.|..|*/*|*[!A-Za-z0-9._-]*) echo "refused: backtest-dir-unsafe: the rendered limits.env names no backtest folder or one that is not one plain folder name; nothing was installed" >&2; exit 1 ;;
+esac
+if [ -L "$data/$backtest_dir" ] || { [ -e "$data/$backtest_dir" ] && [ ! -d "$data/$backtest_dir" ]; }; then
+  echo "refused: backtest-dir-unsafe: $data/$backtest_dir is a link or not a folder; nothing was installed" >&2
   exit 1
 fi
-if [ ! -d "$data/backtest" ]; then
-  install -d -m 700 -o "$image_uid" -g "$image_gid" "$data/backtest"
+if [ ! -d "$data/$backtest_dir" ]; then
+  install -d -m 700 -o "$image_uid" -g "$image_gid" "$data/$backtest_dir"
 fi
 # The compose lock the restart and start units hold around their compose command (render-systemd
 # names it compose.lock in the control folder): created once, never replaced (a unit may hold it).

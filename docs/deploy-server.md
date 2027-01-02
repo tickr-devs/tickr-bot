@@ -58,7 +58,7 @@ secrets fetch leaves the API serving and GET /chart answering 503.
 The backtest's AI is the service `backtest-ai` (`tickr-backtest-ai.service`,
 `docs/backtest-rules.md`), set apart for the same reason: the one process that talks to Anthropic. It
 gets only `ANTHROPIC_API_KEY` from the env file (on the server a name in the secret
-`tickr-bot/env`) and sees only `backtest/` of the data folder, which `deploy-server.sh` creates
+`tickr-bot/env`) and sees only the backtest's folder (`[api] backtest_dir`) of the data folder, which `deploy-server.sh` creates
 when it is missing. Without the key it stays up and the apps say that the AI is off. The limits of
 what it may spend are in `config/backtest.toml`, `[ai]`; a spend limit of the key itself, set in
 the Anthropic Console, is the one a fault in this code cannot pass.
@@ -354,7 +354,7 @@ It writes:
   server (below, "Bot restart on the server").
 - `tickr-bot-start.path` and `tickr-bot-start.service`: the app's Start on the server (below,
   "Bot start on the server").
-- `limits.env`: `TICKR_BOT_EXIT_TIMEOUT`, `TICKR_API_MEMORY_LIMIT_MB`, `TICKR_CHART_FEED_ENV_VARIABLES`, `TICKR_TOKEN_DIR`, `TICKR_OTHER_TOKEN_DIR`, `TICKR_NIGHTLY_OUT`,
+- `limits.env`: `TICKR_BOT_EXIT_TIMEOUT`, `TICKR_API_MEMORY_LIMIT_MB`, `TICKR_CHART_FEED_ENV_VARIABLES`, `TICKR_TOKEN_DIR`, `TICKR_OTHER_TOKEN_DIR`, `TICKR_BACKTEST_DIR`, `TICKR_NIGHTLY_OUT`,
   `TICKR_DATA_HOST`, `TICKR_AUTH_SYNC_HOST` and `TICKR_AUTH_SYNC_MOUNT` (tickr-auth's snapshot
   socket folder, `[api] auth_sync_host_dir`, mounted read-only into the API at the folder of
   `[api] auth_sync_socket`; the host folder is tickr-infra's, 2750 tickr-auth with this account's
