@@ -32,8 +32,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from pathlib import Path
 
-from tickr.backtest.errors import BacktestRefused
-from tickr.backtest.rules.days import (
+from tickr.backtest.days import (
     FORMAT,
     SUFFIX,
     Bar,
@@ -42,6 +41,7 @@ from tickr.backtest.rules.days import (
     on_grid,
     write_day,
 )
+from tickr.backtest.errors import BacktestRefused
 from tickr.backtest.rules.settings import DaySettings
 from tickr.calendar import NEW_YORK
 from tickr.research.sealed import refuse_sealed
@@ -88,7 +88,7 @@ def _bars_file(folder: Path, day: date) -> Path:
     raise BacktestRefused("bars_missing", day.isoformat())
 
 
-def _bar(minute: int, prices: list[float], volume: float) -> Bar:
+def bar_of(minute: int, prices: list[float], volume: float) -> Bar:
     """Open, high, low and close on the grid of the day files; ValueError when they are no bar."""
     if not all(map(math.isfinite, (*prices, volume))):
         raise ValueError("not finite")
@@ -117,7 +117,7 @@ def read_bars(folder: Path, day: date, keep: frozenset[str], first: int,
                 if row[t] not in keep:
                     continue
                 minute, rest = divmod(int(row[w]) - midnight, NS_PER_MINUTE)
-                bar = _bar(minute, [float(row[k]) for k in (o, h, lo, c)], float(row[v]))
+                bar = bar_of(minute, [float(row[k]) for k in (o, h, lo, c)], float(row[v]))
                 if rest or not 0 <= minute < 24 * 60:
                     raise BacktestRefused("bars_unreadable", f"{day}: {row[t]}")
                 if first <= minute < end:
@@ -164,11 +164,9 @@ def closes(settings: DaySettings, day: date, bars: dict[str, list[Bar]]) -> dict
     return {s: rows[-1] for s, rows in last.items() if rows}
 
 
-def build_day(settings: DaySettings, before: date, day: date, previous: dict[str, float],
-              bars: dict[str, list[Bar]], split: Iterable[str]) -> tuple[DayHeader, list[Stock]]:
-    now, skipped = closes(settings, day, bars), set(split) & set(bars) & set(previous)
-    stocks = [Stock(s, previous[s], now.get(s, rows[-1].close), tuple(rows))
-              for s, rows in bars.items() if s in previous and s not in skipped]
+def kept_stocks(settings: DaySettings, stocks: Iterable[Stock]) -> list[Stock]:
+    """The stocks a day file holds: every one that rose far enough and the deepest falls, above the
+    floors of price and volume; biggest rise first."""
     big = [s for s in stocks
            if max(b.high for b in s.bars) >= settings.min_price_usd
            and sum(b.close * b.volume for b in s.bars) >= settings.min_volume_usd]
@@ -176,16 +174,31 @@ def build_day(settings: DaySettings, before: date, day: date, previous: dict[str
               >= settings.min_high_percent]
     falling = sorted((s for s in big if s.close < s.previous_close),
                      key=lambda s: (s.change_percent, s.symbol))[:settings.losers_kept]
-    kept = sorted({s.symbol: s for s in rising + falling}.values(),
+    return sorted({s.symbol: s for s in rising + falling}.values(),
                   key=lambda s: (-s.change_percent, s.symbol))
-    rose = sum(s.close > s.previous_close for s in stocks)
-    fell = sum(s.close < s.previous_close for s in stocks)
+
+
+def header_of(settings: DaySettings, before: date, day: date, *, rose: int, fell: int,
+              unchanged: int, split_skipped: int, whole_day: bool, stocks: int) -> DayHeader:
     return DayHeader(
         format=FORMAT, day=day.isoformat(), previous_day=before.isoformat(),
         open_minute=settings.regular_open, close_minute=settings.regular_close,
-        rose=rose, fell=fell, unchanged=len(stocks) - rose - fell, split_skipped=len(skipped),
+        rose=rose, fell=fell, unchanged=unchanged, split_skipped=split_skipped,
         min_high_percent=settings.min_high_percent, min_price_usd=settings.min_price_usd,
-        min_volume_usd=settings.min_volume_usd, stocks=len(kept)), kept
+        min_volume_usd=settings.min_volume_usd, whole_day=whole_day, stocks=stocks)
+
+
+def build_day(settings: DaySettings, before: date, day: date, previous: dict[str, float],
+              bars: dict[str, list[Bar]], split: Iterable[str]) -> tuple[DayHeader, list[Stock]]:
+    now, skipped = closes(settings, day, bars), set(split) & set(bars) & set(previous)
+    stocks = [Stock(s, previous[s], now.get(s, rows[-1].close), tuple(rows))
+              for s, rows in bars.items() if s in previous and s not in skipped]
+    kept = kept_stocks(settings, stocks)
+    rose = sum(s.close > s.previous_close for s in stocks)
+    fell = sum(s.close < s.previous_close for s in stocks)
+    return header_of(settings, before, day, rose=rose, fell=fell,
+                     unchanged=len(stocks) - rose - fell, split_skipped=len(skipped),
+                     whole_day=True, stocks=len(kept)), kept
 
 
 def import_days(settings: DaySettings, inputs: Inputs, first: date, last: date, out: Path,

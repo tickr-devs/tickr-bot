@@ -60,7 +60,7 @@ that does not exist) is refused:
   Every input of a sealed day is refused.
 - `execution_commands`: `fill-quality`, `latency`, `refusals`, `slippage`. The bot's own
   records of sealed days pass; a sealed market-data input is still refused.
-- `live_commands`: `backtest nightly`, which stores data, chooses the pool the Lab replays and reports no result,
+- `live_commands`: `backtest nightly`, which stores the newest days and reports no result,
   and `backtest lab`, the replay the API starts for the app's Lab. They run on any day; the
   commands above refuse their files by date.
 
@@ -81,7 +81,7 @@ output written); a sealed day is never dropped while the rest is reported.
 | `gate` | `--start..--end` (before any file is opened), every trade's entry and exit, every `--covered-days` day | - |
 | `outcomes`, `whatif`, `observers` | every decision's `time` and `bar_start`, every bar | - |
 | `decide`, `backtest replay` | every bar | - |
-| `backtest run` | every session of the window, every pool day, every bar of a minute file it reads | - |
+| `backtest run` | every session of the window, every session before a day it replays | - |
 | the replay's `measured_slippage_file` (every command that simulates fills) | every day in its `days`; a file without them | - |
 | `diff` | every decision of each record set | - |
 | `calibration`, `sizing` | every answer's `day` (the answers file must carry the column) | - |

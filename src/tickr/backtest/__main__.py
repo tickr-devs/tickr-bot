@@ -3,9 +3,9 @@
 `nightly` reads Massive's market data (read-only) and needs its API key (`[massive]
 api_key_variable`); `run` and `lab` are offline.
 
-`lab` replays the folder `nightly` keeps: it is `run` as the API starts it for the app's Lab. `run`
-refuses a folder that holds a day of the sealed exam window (research/sealed.py), so it reads only
-folders fetched before that window: `nightly` keeps the newest days, which are sealed.
+All of them share one folder of past days (`days`): `nightly` adds the newest. `lab` is `run` as the
+API starts it for the app's Lab: it also replays days of the sealed exam window
+(research/sealed.py), which `run` never reads.
 
 `replay` is the engine under `run` on bar files named on the command line (replay/steps.py).
 
@@ -27,6 +27,7 @@ from tickr.backtest.replay import steps as replay
 from tickr.backtest.replay.errors import ReplayError, SettingsError
 from tickr.backtest.replay.settings import load_settings as load_replay_settings
 from tickr.backtest.rules import steps as rules
+from tickr.backtest.rules.settings import load_settings as load_rule_settings
 from tickr.backtest.settings import BacktestSettings, load_settings
 from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.config import Config, ConfigError
@@ -44,7 +45,7 @@ def _calendar(cfg: Config) -> SessionCalendar:
 
 
 def _history(cfg: Config, settings: BacktestSettings, raw: Path) -> fetch.HistorySource:
-    return massive.history(cfg, settings, _calendar(cfg), raw_dir=raw)
+    return massive.history(cfg, settings, raw_dir=raw)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -57,25 +58,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--replay-settings", type=Path, default=None,
                         help="replay settings (default: replay.toml beside --config)")
     sub = parser.add_subparsers(dest="step", required=True)
-    nightly = sub.add_parser("nightly", help="add the newest completed sessions to a rolling "
-                             "folder (docs/backtest.md, Nightly)")
+    nightly = sub.add_parser("nightly", help="add the newest completed sessions to the past "
+                             "days (docs/backtest.md, Nightly)")
     nightly.add_argument("--out", type=Path, required=True,
-                         help="rolling folder (current/, staging/, raw/, nightly.json)")
-    for name, text in (("run", "replay the fetched pool; refuses the sealed exam window"),
+                         help="the backtest's folder (days/, step/, raw/, nightly.json)")
+    for name, text in (("run", "replay a strategy over past days; refuses the sealed exam window"),
                        ("lab", "the same replay for the app's Lab (started by the API)")):
         run = sub.add_parser(name, help=text)
         run.add_argument("--out", type=Path, required=True,
-                         help="data directory (`lab`: the nightly folder's current/; `run`: one "
-                              "without a sealed day)")
+                         help="the backtest's folder")
         run.add_argument("--results", type=Path, required=True, help="output directory")
         run.add_argument("--strategy", required=True, help="strategy module exposing create()")
         run.add_argument("--values", type=Path, required=True, help="strategy.toml for create()")
         run.add_argument("--last-sessions", type=int, default=None,
-                         help="replay only the pool days of the latest N sessions (ending at "
-                              "the pool's last day)")
+                         help="replay only the latest N sessions (ending at the last day)")
         run.add_argument("--end-day", type=date.fromisoformat, default=None,
-                         help="with --last-sessions: the window ends at this pool day instead "
-                              "of the pool's last day (--last-sessions 1 --end-day D replays "
+                         help="with --last-sessions: the window ends at this day instead of "
+                              "the last one (--last-sessions 1 --end-day D replays "
                               "day D)")
     replay.add_step(sub)
     rules.add_steps(sub)
@@ -96,7 +95,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.step == replay.REPLAY:
             return replay.main(args)
         cfg = config.load(args.config)
-        settings = load_settings(config.beside(args.config, args.settings, "backtest.toml"))
+        settings_path = config.beside(args.config, args.settings, "backtest.toml")
+        settings = load_settings(settings_path)
         replay_settings = load_replay_settings(
             config.beside(args.config, args.replay_settings, "replay.toml"),
             cfg.market_data.history_sessions)
@@ -118,6 +118,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             refuse_unfit_settings(cfg, settings, out, lambda: datetime.now(UTC))
             history = _history(cfg, settings, out / RAW)
             outcome = run_nightly(history, _calendar(cfg), cfg, settings,
+                                  load_rule_settings(settings_path).days,
                                   replay_settings.history_sessions, out,
                                   lambda: datetime.now(UTC))
         print(f"nightly: done, data ends {outcome.last_day}, {outcome.requests} requests")

@@ -6,15 +6,16 @@ import copy
 
 import pytest
 
+from tickr.backtest.days import FORMAT, Bar, DayHeader, Stock
 from tickr.backtest.errors import BacktestRefused
 from tickr.backtest.rules.book import parse_rules
-from tickr.backtest.rules.days import FORMAT, Bar, DayHeader, Stock
 from tickr.backtest.rules.engine import run_day
 from tickr.backtest.rules.lines import Lines, conditions
 
 from .helpers import BOOK, RULES, Row, flat
 
-HEADER = DayHeader(FORMAT, "2024-01-04", "2024-01-03", 570, 960, 1, 0, 0, 0, 5.0, 1.0, 1e6, 1)
+HEADER = DayHeader(FORMAT, "2024-01-04", "2024-01-03", 570, 960, 1, 0, 0, 0, 5.0, 1.0, 1e6, True,
+                   1)
 # 570-574 flat at 10 (+0%), 575 closes at 11.5 (+15%): the signal. The buy is at the next open.
 SIGNAL: list[Row] = [*flat(10), (575, 10, 11.5, 10, 11.5, 300_000)]
 

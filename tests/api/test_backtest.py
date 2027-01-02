@@ -18,8 +18,8 @@ from tickr.api import contract
 from tickr.api.backtest import RULES, BacktestUnavailable
 from tickr.api.contract import BacktestOrder, BacktestRunState
 from tickr.api.server import make_remote_server, make_server, settings_from_config
+from tickr.backtest.days import day_path, read_stock
 from tickr.backtest.errors import BacktestRefused
-from tickr.backtest.rules.days import day_path, read_stock
 
 from .backtest_samples import (
     CONFIG,

@@ -11,7 +11,7 @@ of rules the person has just changed.
 ## Day files
 
 One file per session, `YYYY-MM-DD.jsonl.gz`, holding every stock a rule could buy that day. The
-format is in `src/tickr/backtest/rules/days.py`, the limits in `config/backtest.toml`:
+format is in `src/tickr/backtest/days.py`, the limits in `config/backtest.toml`:
 
 - every common stock and ADR that was at least `min_high_percent` above its previous close at some
   minute between 04:00 and 20:00 New York, above the floors of price and money traded;

@@ -1238,9 +1238,9 @@ def _check_config(path: Path) -> int:
     print(f"environment: {cfg.environment_name}")
     print(f"config digest: {cfg.digest}")
     print(f"active strategy: {cfg.strategy.active}")
-    from tickr.runtime.jobtimes import check_lab_folder
+    from tickr.runtime.jobtimes import check_backtest_folder
     try:
-        check_lab_folder(cfg)
+        check_backtest_folder(cfg)
     except config_module.ConfigError as exc:
         print(f"lab refused: {exc}")
         return 1

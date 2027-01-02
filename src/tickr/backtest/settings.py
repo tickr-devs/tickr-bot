@@ -20,9 +20,6 @@ from tickr.backtest.errors import BacktestError
 TABLES = frozenset({"backtest", "days", "runs"})
 KEYS = frozenset({
     "gainer_change_percent",
-    "max_pool_per_day",
-    "minute_max_pages_per_run",
-    "symbols_per_wave",
     "read_failures_in_a_row",
     "read_failure_wait_seconds",
     "limited_reads_per_minute",
@@ -34,12 +31,8 @@ KEYS = frozenset({
     "split_tolerance_percent",
     "holdout_percent",
     "exchanges",
-    "symbols_per_read",
-    "minute_bars_per_page",
     "minute_page_limit",
-    "nightly_window_sessions",
-    "nightly_start_sessions",
-    "nightly_max_new_sessions",
+    "nightly_sessions",
     "nightly_min_free_disk_mb",
     "nightly_stop_minutes_before_open",
 })
@@ -48,9 +41,6 @@ KEYS = frozenset({
 @dataclass(frozen=True)
 class BacktestSettings:
     gainer_change_percent: Decimal
-    max_pool_per_day: int
-    minute_max_pages_per_run: int
-    symbols_per_wave: int
     read_failures_in_a_row: int
     read_failure_wait_seconds: int
     limited_reads_per_minute: int
@@ -62,12 +52,8 @@ class BacktestSettings:
     split_tolerance_percent: Decimal
     holdout_percent: Decimal
     exchanges: tuple[str, ...]
-    symbols_per_read: int
-    minute_bars_per_page: int
     minute_page_limit: int
-    nightly_window_sessions: int
-    nightly_start_sessions: int
-    nightly_max_new_sessions: int
+    nightly_sessions: int
     nightly_min_free_disk_mb: int
     nightly_stop_minutes_before_open: int
 
@@ -97,17 +83,8 @@ def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
     confidence = _number("confidence_percent", table["confidence_percent"])
     if confidence >= 100:
         raise BacktestError("[backtest] confidence_percent must be below 100")
-    window = _count("nightly_window_sessions", table["nightly_window_sessions"], 1)
-    start = _count("nightly_start_sessions", table["nightly_start_sessions"], 1)
-    if start > window:
-        raise BacktestError("[backtest] nightly_start_sessions must not be above "
-                            "nightly_window_sessions")
     return BacktestSettings(
         gainer_change_percent=_number("gainer_change_percent", table["gainer_change_percent"]),
-        max_pool_per_day=_count("max_pool_per_day", table["max_pool_per_day"], 1),
-        minute_max_pages_per_run=_count(
-            "minute_max_pages_per_run", table["minute_max_pages_per_run"], 1),
-        symbols_per_wave=_count("symbols_per_wave", table["symbols_per_wave"], 1),
         read_failures_in_a_row=_count(
             "read_failures_in_a_row", table["read_failures_in_a_row"], 1),
         read_failure_wait_seconds=_count(
@@ -123,13 +100,8 @@ def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
                                         table["split_tolerance_percent"]),
         holdout_percent=_percent("holdout_percent", table["holdout_percent"]),
         exchanges=_texts("exchanges", table["exchanges"]),
-        symbols_per_read=_count("symbols_per_read", table["symbols_per_read"], 1),
-        minute_bars_per_page=_count("minute_bars_per_page", table["minute_bars_per_page"], 1),
         minute_page_limit=_count("minute_page_limit", table["minute_page_limit"], 1),
-        nightly_window_sessions=window,
-        nightly_start_sessions=start,
-        nightly_max_new_sessions=_count("nightly_max_new_sessions",
-                                        table["nightly_max_new_sessions"], 1),
+        nightly_sessions=_count("nightly_sessions", table["nightly_sessions"], 1),
         nightly_min_free_disk_mb=_count("nightly_min_free_disk_mb",
                                         table["nightly_min_free_disk_mb"], 0),
         nightly_stop_minutes_before_open=_count("nightly_stop_minutes_before_open",

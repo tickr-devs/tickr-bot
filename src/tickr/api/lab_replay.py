@@ -1,6 +1,6 @@
 """POST and GET /lab/replay: the Lab's SIMULATED replay of a strategy version over the last
 `[api] lab_replay_sessions` sessions of the backtest data already fetched (docs/backtest.md), or
-over one of its pool days, optionally compared with a second version over the same window.
+over one of its days, optionally compared with a second version over the same window.
 
 The API process starts `python -m tickr.backtest lab --last-sessions N` (with `--end-day D`
 for one day) as a child process under `nice`, in the repo root, writing into
@@ -38,8 +38,8 @@ from typing import Any
 
 from tickr.api import contract as api
 from tickr.api.causes import safe_cause
+from tickr.backtest.days import BACKTEST_DAYS, strategy_days
 from tickr.backtest.errors import BacktestError
-from tickr.backtest.universe import POOL_FILE, read_pool
 from tickr.calendar import CalendarCause, CalendarRefused, SessionCalendar
 from tickr.config import Config, credential_variables, environ_without
 from tickr.observers.errors import ObserverError
@@ -68,7 +68,7 @@ class LabReplayRefused(Exception):
 class LabReplaySettings:
     config_path: Path | None  # the bot.toml the API loaded; the child reads the same file
     root: Path  # repo root: the child's working directory
-    data: Path  # the fetched backtest data (pool.csv, minutes/)
+    data: Path  # the backtest's folder, whose days are replayed
     results: Path
     sessions: int
     niceness: int
@@ -87,7 +87,7 @@ class LabReplaySettings:
         data = cfg.root / cfg.run.data_dir
         return cls(
             config_path=None if config_path is None else config_path.resolve(),
-            root=cfg.root, data=data / cfg.api.lab_replay_data_dir,
+            root=cfg.root, data=data / cfg.api.backtest_dir,
             results=data / cfg.api.lab_replay_results_dir,
             sessions=cfg.api.lab_replay_sessions, niceness=cfg.api.lab_replay_niceness,
             outside_session_only=cfg.api.lab_replay_outside_session_only,
@@ -109,8 +109,6 @@ class LabReplay:
         self.clock = clock
         self.spawn = spawn
         self._lock = threading.Lock()
-        self._pool_key: tuple[int, int] | None = None
-        self._pool_days: tuple[date, ...] = ()
         # The run id whose waiter thread is still alive: its run is running even in the moment
         # between one version's exit and the next one's start, when no child is alive.
         self._waiting: str | None = None
@@ -150,25 +148,12 @@ class LabReplay:
             out.append(api.LabVersionV1(folder, name, version, role, cause))
         return tuple(out)
 
-    def pool_days(self) -> tuple[date, ...]:
-        """Every session date of the fetched pool, newest first; empty without a readable
-        pool. Read again only when pool.csv changed."""
-        path = self.settings.data / POOL_FILE
+    def days(self) -> tuple[date, ...]:
+        """Every past day a strategy can be replayed on, newest first."""
         try:
-            stat = path.stat()
-        except OSError:
+            return tuple(reversed(strategy_days(self.settings.data / BACKTEST_DAYS, live=True)))
+        except (BacktestError, OSError):
             return ()
-        key = (stat.st_mtime_ns, stat.st_size)
-        with self._lock:
-            if key == self._pool_key:
-                return self._pool_days
-        try:
-            days = tuple(sorted({e.session_date for e in read_pool(path)}, reverse=True))
-        except (BacktestError, KeyError, ValueError, ArithmeticError):
-            days = ()
-        with self._lock:
-            self._pool_key, self._pool_days = key, days
-        return days
 
     # ------------------------------------------------------------ reading
 
@@ -190,7 +175,7 @@ class LabReplay:
         return day.extended_close if day.in_trading_day(now) else None
 
     def _read(self) -> api.LabReplayV1:
-        versions, days = self.versions(), self.pool_days()[:self.settings.sessions]
+        versions, days = self.versions(), self.days()[:self.settings.sessions]
         try:
             current = self._current()
         except (OSError, ValueError) as exc:
@@ -302,7 +287,7 @@ class LabReplay:
     def start(self, folder: str | None = None, compare: str | None = None,
               day: date | None = None) -> api.LabReplayV1:
         """Start a replay now of strategies/<folder> (the active one when None), then of
-        `compare` over the same window, over the last sessions or over pool day `day`; or raise
+        `compare` over the same window, over the last sessions or over the one day `day`; or raise
         LabReplayRefused with the cause."""
         s = self.settings
         with self._lock:
@@ -313,10 +298,10 @@ class LabReplay:
                 self._refuse_in_session(now)
             if s.config_path is None:
                 raise LabReplayRefused(NOT_STARTED)
-        if not (s.data / POOL_FILE).exists():
-            raise LabReplayRefused(f"no fetched backtest data: {POOL_FILE} is missing in "
-                                   f"[api] lab_replay_data_dir")
-        if day is not None and day not in self.pool_days():
+        days = self.days()
+        if not days:
+            raise LabReplayRefused("no fetched backtest data: no day in [api] backtest_dir")
+        if day is not None and day not in days:
             raise LabReplayRefused(f"{day.isoformat()} is not a day of the fetched data")
         versions = {v.folder: v for v in self.versions()}
         chosen = [folder or s.active] + ([compare] if compare is not None else [])

@@ -2785,7 +2785,7 @@ class LabReplayV1:
     day: date | None = _added_later(None)  # the one day replayed; null: the last sessions
     compare: LabReplayLegV1 | None = _added_later(None)
     versions: tuple[LabVersionV1, ...] = _added_later(())
-    days: tuple[date, ...] = _added_later(())  # pool days of the last sessions, newest first
+    days: tuple[date, ...] = _added_later(())  # the past days of the last sessions, newest first
     available_at: datetime | None = _added_later(None)
     api_version: int = _const(API_VERSION)
 

@@ -487,7 +487,7 @@ _PROSE = _shapes(
     ("replay_running", r"a replay is already running"),
     ("api_without_config", r"the API was started without its config file path"),
     ("no_backtest_data",
-     r"no fetched backtest data: pool\.csv is missing in \[api\] lab_replay_data_dir"),
+     r"no fetched backtest data: no day in \[api\] backtest_dir"),
     ("not_a_data_day", r"(?P<day>" + _DAY + r") is not a day of the fetched data"),
     ("compare_same_version", r"compare names the same version twice"),
     ("no_strategy_folder", r"no strategy folder '(?P<folder>[^']*)' under strategies/"),
@@ -606,24 +606,17 @@ _PROSE = _shapes(
     ("training_progress_unreadable", r"training progress unreadable \((?P<error>\w+)\)"),
     ("no_host_services", r"no machine services on this host"),
     ("watchdog_journal_unreadable", r"watchdog journal unreadable \((?P<error>\w+)\)"),
-    # the nightly fetch's own refusals (backtest/nightly.py); any other is `nightly_refused`.
-    # nightly_no_pool, nightly_pool_empty and nightly_too_many_missing are read from the
-    # nightly.json of older releases.
+    # the nightly fetch's own refusals (backtest/nightly.py); any other is `nightly_refused`
     ("nightly_in_session", r"refused during the bot's trading day"),
     ("nightly_low_disk", r"(?P<free_mb>[0-9]+) MB free, below \[backtest\] "
                          r"nightly_min_free_disk_mb (?P<min_mb>[0-9]+)"),
     ("nightly_settings_unfit", r"\[backtest\] (?P<setting>\w+) (?P<value>[0-9]+) does not fit "
                                r"(?P<other>\w+) (?P<limit>[0-9]+) of bot\.toml"),
-    ("nightly_no_pool", r"no current/pool\.csv yet: pass --seed with a folder made by fetch-all"),
-    ("nightly_pool_empty", r".+pool\.csv is empty"),
-    ("nightly_too_many_missing",
-     r"(?P<count>[0-9]+) sessions missing after (?P<day>" + _DAY + r"), more than \[backtest\] "
-     r"nightly_max_new_sessions (?P<max>[0-9]+): run fetch-all instead"),
     ("nightly_no_session_ahead", r"no session within (?P<days>[0-9]+) days after (?P<day>"
      + _DAY + ")"),
     ("nightly_stopped_before_open",
      r"stopped at \S+, before the next session \(\[backtest\] "
-     r"nightly_stop_minutes_before_open\); current is unchanged"),
+     r"nightly_stop_minutes_before_open\)"),
     # the bot's status file and account file as the API reads them (api/server.py, api/flow.py)
     ("no_status_file", r"the bot has not written a status file"),
     ("status_file_invalid", r"status file is invalid \((?P<detail>.+)\)"),

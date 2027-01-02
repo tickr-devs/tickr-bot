@@ -520,7 +520,7 @@ def _watchdog_day(cfg: config_module.Config, sentinel: watchdog.Sentinel, alerte
 def _render_systemd(args: argparse.Namespace) -> int:
     cfg = config_module.load(args.config)
     jobtimes.check_timings(cfg)
-    jobtimes.check_lab_folder(cfg)
+    jobtimes.check_backtest_folder(cfg)
     paths = systemd.Paths(compose=args.compose, config_host=args.etc / SERVER_CONFIG,
                           env_file=args.env_file, data=args.data, user=args.user,
                           image=args.image)

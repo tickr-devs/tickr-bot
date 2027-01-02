@@ -1,36 +1,25 @@
 # Settings of the backtest (python -m tickr.backtest). Every result is SIMULATED. [backtest]: a strategy over past gainers; the other tables: a set of rules (docs/backtest-rules.md).
 # Read by src/tickr/backtest/ and the api server; the trading bot never reads this file. See docs/backtest.md.
 # Universe lists and request sizes come from config/bot.toml, fills and history depth from config/replay.toml.
-# Liquidity rules are the strategy's own (strategies/<name>/strategy.toml [liquidity]); the pool uses the active
-# strategy's (bot.toml [strategy] active).
+# Liquidity rules are the strategy's own (strategies/<name>/strategy.toml [liquidity]).
 
 [backtest]
 # A symbol counts as a gainer from the first completed M1 bar whose close is at least this many percent above the
-# previous session's last close (proxy for being on the bot's gainers list); a day enters the pool when its
-# daily high reaches it. Percent; read by backtest/universe.py and backtest/gate.py.
+# previous session's last close (proxy for being on the bot's gainers list); a stock-day is replayed when its highest
+# price reaches it. Not below [days] min_high_percent, or the day files would lack stocks. Percent; read by
+# backtest/run.py and backtest/gate.py.
 gainer_change_percent = 5.0
-# Most pool symbols per session, best daily-high change first. The ranking uses the day's high (look-ahead), so this
-# is set high enough not to bind; pool_cap.csv and the report show any session where it did; count; read by
-# backtest/universe.py.
-max_pool_per_day = 2000
-# Most M1 pages per symbol and contiguous run of sessions before that run is recorded incomplete (one page is one
-# Massive read of the [market_data] history_max_lookback_days calendar days before its end, about ten sessions); count;
-# read by backtest/fetch.py.
-minute_max_pages_per_run = 40
-# Symbols fetched together before their bar files are written (bounds memory: a wave's bars are all held, and the nightly
-# job shares a 2 GB server with the bot; a rerun skips written symbols); count; read by backtest/fetch.py.
-symbols_per_wave = 10
 # Failures of one market-data read in a row (no answer at all, an HTTP 429 or a 5xx) before the run refuses; the same
 # read is sent again after each earlier one. Reads only, never an order. Count; read by backtest/fetch.py (Steady).
 read_failures_in_a_row = 5
 # Seconds waited before a read that got no answer or a 5xx is sent again; seconds; read by backtest/fetch.py (Steady).
 read_failure_wait_seconds = 30
 # Pace of the market-data reads once one was refused with HTTP 429 (too many requests), for the rest of that run: after
-# each read, the wait its requests take at this rate. Before the first 429 there is no pause; one read of more requests
-# than this (daily bars of many sessions) runs into the limit and waits it out. Massive's limit for a key without a paid stocks plan is 5 a minute (paid plans
-# have none). The refused read itself is sent again after one minute; count per minute; read by backtest/fetch.py (Steady).
+# each read, the wait its requests take at this rate. Before the first 429 there is no pause. Massive's limit for a key
+# without a paid stocks plan is 5 a minute (paid plans have none). The refused read itself is sent again after one
+# minute; count per minute; read by backtest/fetch.py (Steady).
 limited_reads_per_minute = 5
-# Worker processes for the strategy run (one symbol per task); count; read by backtest/run.py.
+# Worker processes for the strategy run (one day per task); count; read by backtest/run.py.
 workers = 4
 # Bootstrap resamples of the per-trade R for the confidence interval of the mean; count; read by backtest/report.py.
 bootstrap_samples = 2000
@@ -41,9 +30,8 @@ confidence_percent = 95
 # Entry-price bucket edges for the report breakdown, USD, increasing (buckets: below the first, between edges, at or
 # above the last); read by backtest/report.py.
 price_bucket_edges_usd = [5, 20, 50]
-# Largest disagreement between the daily (forward-adjusted) and M1 (unadjusted) price scales of the previous session
-# and the pool day, percent; more means a split or reverse split between them, and the day is skipped with a cause
-# (the gate's change against the previous M1 close would be meaningless); read by backtest/run.py.
+# A stock whose split-adjusted price moved against its traded price by more than this between two sessions was split:
+# its previous close is on another scale, and it is left out of that day's file; percent; read by backtest/nightly.py.
 split_tolerance_percent = 2
 # Share of the window's sessions, the most recent ones, reported separately as a hold-out (the earlier sessions are
 # reported on their own too), percent; read by backtest/report.py.
@@ -52,32 +40,20 @@ holdout_percent = 33
 # NYSE American and NYSE Arca; the universe's ticker types are [massive] stock_types in bot.toml; read by
 # backtest/fetch.py.
 exchanges = ["XNAS", "XNYS", "XASE", "ARCX"]
-# Symbols handled together in one daily chunk file; the daily bars come from one whole-market Massive read per session,
-# so this only sizes files and progress lines; count; read by backtest/fetch.py.
-symbols_per_read = 20
-# M1 bars one minute-bar page keeps per symbol before the fetch pages further back; at minute_page_limit every bar one
-# Massive read returns is kept, so a page covers its whole lookback window; count; read by backtest/fetch.py.
-minute_bars_per_page = 50000
-# Rows one Massive aggregates read may return (Massive's documented largest `limit` for /v2/aggs); the bars of the
-# [market_data] history_max_lookback_days calendar days before a page's end, extended hours included, must fit, or the
-# page holds only the newest of them and the fetch pages on; count; read by backtest/massive.py.
+# Rows one Massive aggregates read may return (Massive's documented largest `limit` for /v2/aggs); one stock's minute
+# bars of a day and the [market_data] history_sessions before it, extended hours included, must fit: an answer this long
+# is refused; count; read by backtest/massive.py.
 minute_page_limit = 50000
-# Nightly refresh (`nightly`, docs/backtest.md): sessions the rolling folder keeps, the newest ending at the last
-# completed session; older pool days and the minute files only they used are dropped; count; read by
-# backtest/nightly.py.
-nightly_window_sessions = 60
-# Sessions a folder starts with when the nightly job finds none (at most nightly_window_sessions; it then
-# grows to the window by one session a night). At least [api] lab_replay_sessions of bot.toml, so the Lab's "replay the
-# last days" is complete (the job refuses to run otherwise); count; read by backtest/nightly.py.
-nightly_start_sessions = 20
-# Sessions the nightly job adds before it swaps the result in (bounds what an interrupted night loses and how many daily
-# bars it holds in memory); a longer gap is closed in several such steps; count; read by backtest/nightly.py.
-nightly_max_new_sessions = 3
+# Newest completed sessions the nightly job sees to (`nightly`, docs/backtest.md): each one without files gets them,
+# so a new folder starts with this many days and a gap this long is closed. Days stay in the folder. At least [api]
+# lab_replay_sessions of bot.toml, so the Lab's "replay the last days" is complete (the job refuses to run otherwise);
+# count; read by backtest/nightly.py.
+nightly_sessions = 20
 # Free disk space the data volume must have before a night starts and before each of its reads, megabytes; a night that
-# reaches it stops and gives its unfinished step's space back. Must be above [runtime] min_free_disk_mb of bot.toml, or
+# reaches it stops and gives its unfinished day's space back. Must be above [runtime] min_free_disk_mb of bot.toml, or
 # the job could keep the bot from starting (it refuses to run otherwise); read by backtest/nightly.py.
 nightly_min_free_disk_mb = 5000
-# A night stops (and keeps its finished steps) this many minutes before the next session's pre-market open (the bot's
+# A night stops (and keeps its finished days) this many minutes before the next session's pre-market open (the bot's
 # start), so it never shares the CPU, the disk or the network with the bot; minutes; read by backtest/nightly.py.
 nightly_stop_minutes_before_open = 120
 
@@ -90,24 +66,22 @@ early_closes = [2024-07-03, 2024-11-29, 2024-12-24, 2025-07-03, 2025-11-28, 2025
 first_minute = "04:00"
 # End of a day file, New York wall time, excluded (the bot is flat by then); read by backtest/rules/importer.py.
 end_minute = "20:00"
-# Start of the regular session, New York wall time; read by backtest/rules/importer.py.
+# Start of the regular session, New York wall time; read by backtest/rules/importer.py and backtest/nightly.py.
 regular_open = "09:30"
-# End of the regular session, New York wall time, excluded; the previous close is the last trade before it; read by backtest/rules/importer.py.
+# End of the regular session, New York wall time, excluded; the previous close is the last trade before it; read by backtest/rules/importer.py and backtest/nightly.py.
 regular_close = "16:00"
 # End of the regular session on an early close, New York wall time, excluded; read by backtest/rules/importer.py.
 early_close = "13:00"
-# A stock is in the day file when its highest price is at least this many percent above the previous close; written into the file's header, because the file does not hold every stock a rule asking for less could buy; percent; read by backtest/rules/importer.py.
+# A stock is in the day file when its highest price is at least this many percent above the previous close; written into the file's header, because the file does not hold every stock a rule asking for less could buy; percent; read by backtest/rules/importer.py and backtest/nightly.py.
 min_high_percent = 5
-# Stocks with the deepest fall at the close (the last regular minute traded, or the last minute of all without one) that are in the day file too, for the list of losers; count; read by backtest/rules/importer.py.
+# Stocks with the deepest fall at the close (the last regular minute traded, or the last minute of all without one) that are in the day file too, for the list of losers; count; read by backtest/rules/importer.py and backtest/nightly.py.
 losers_kept = 40
-# A stock whose highest price of the day is below this is left out; US dollars; read by backtest/rules/importer.py.
+# A stock whose highest price of the day is below this is left out; US dollars; read by backtest/rules/importer.py and backtest/nightly.py.
 min_price_usd = 1
-# A stock that traded less than this in the day (price x shares, all minutes of the file) is left out; US dollars; read by backtest/rules/importer.py.
+# A stock that traded less than this in the day (price x shares, all minutes of the file) is left out; US dollars; read by backtest/rules/importer.py and backtest/nightly.py.
 min_volume_usd = 1000000
 
 [runs]
-# Folder of the backtest under [run] data_dir: days/ (day files), results/ (kept results) and sets.json (saved sets); read by api/backtest.py.
-folder = "backtest-rules"
 # `nice` increment of a running backtest (1-19, higher = lower CPU priority), so it never starves the bot; read by api/backtest.py.
 run_niceness = 19
 # true = a backtest that has to calculate is refused during the bot's trading day (calendar: pre-market open to extended close), to keep the CPU for the bot; kept results are shown at any time; read by api/backtest.py.

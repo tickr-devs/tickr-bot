@@ -15,8 +15,8 @@ from tickr import config
 from tickr.api import contract
 from tickr.api.backtest import Backtest, BacktestSettings
 from tickr.backtest.__main__ import main
+from tickr.backtest.days import FORMAT, Bar, DayHeader, Stock, write_day
 from tickr.backtest.rules.book import GROUPS, load_book, rules_as_mapping
-from tickr.backtest.rules.days import FORMAT, Bar, DayHeader, Stock, write_day
 
 from .samples import T0
 
@@ -55,7 +55,7 @@ def write_days(folder: Path) -> None:
         stocks = [_stock(s, 10, m, 200_000) for s, m in zip(SYMBOLS, moves, strict=True)]
         previous = (day - timedelta(days=1)).isoformat()
         write_day(folder, DayHeader(FORMAT, day.isoformat(), previous, 570, 960, 4210, 3980, 112,
-                                    1, 5.0, 1.0, 1e6, len(stocks)), stocks)
+                                    1, 5.0, 1.0, 1e6, True, len(stocks)), stocks)
 
 
 def backtest(root: Path, now: datetime = SATURDAY, spawn: Callable[..., Any] = Finished

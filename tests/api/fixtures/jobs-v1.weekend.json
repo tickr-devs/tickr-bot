@@ -70,8 +70,10 @@
     "cause": "stopped at 2026-11-23T12:30:00+00:00, before the next session ([backtest] nightly_stop_minutes_before_open); current is unchanged",
     "cause_codes": [
       {
-        "code": "nightly_stopped_before_open",
-        "params": {}
+        "code": "nightly_refused",
+        "params": {
+          "detail": "stopped at 2026-11-23T12:30:00+00:00, before the next session ([backtest] nightly_stop_minutes_before_open); current is unchanged"
+        }
       }
     ]
   },

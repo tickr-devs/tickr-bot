@@ -1025,10 +1025,10 @@ performance_decimal_places = 4
 price_after_minutes = [1, 5, 15, 60]
 # Decimal places of the R quotients the API computes for display, overshoot_r in day-v1, rounded half-even; read by the api server (api/after.py).
 after_r_decimal_places = 4
-# Lab "replay the last days" (POST /lab/replay): sessions the backtest replays, ending at the last fetched pool day; read by the api server.
+# Lab "replay the last days" (POST /lab/replay): sessions the backtest replays, ending at the last fetched day; read by the api server.
 lab_replay_sessions = 20
-# Folder of the fetched backtest data the Lab replay reads (never fetches), relative to data_dir; read by the api server.
-lab_replay_data_dir = "nightly/current"
+# Folder of the backtest, relative to data_dir: days/ (the past days, docs/backtest.md), results/ and sets.json (the kept results and saved sets of rules, docs/backtest-rules.md); [runtime] nightly_fetch_out must be the same folder; read by the api server.
+backtest_dir = "backtest"
 # Folder of the Lab replay's run and result, relative to data_dir; only the latest run is kept; read by the api server.
 lab_replay_results_dir = "lab-replay"
 # `nice` increment of the Lab replay process (0-19, higher = lower CPU priority), so it never starves the bot; read by the api server.
@@ -1624,9 +1624,9 @@ blocked_addresses_summary_local = "20:05"
 # itself before the next pre-market open (config/backtest.toml). The same unit first runs the evening's previous-closes
 # job and the disk upkeep (`tickr maintain`), so they start at this time too; read by runtime.jobtimes.
 nightly_fetch_start_local = "20:30"
-# Rolling folder the nightly job keeps (current/ is what the Lab replays: [api] lab_replay_data_dir must point at it),
+# Folder of the backtest, whose days the nightly job adds ([api] backtest_dir must be the same folder),
 # relative to the repo root (/app in the image); read by runtime.systemd (compose values) and runtime.jobtimes.
-nightly_fetch_out = "data/nightly"
+nightly_fetch_out = "data/backtest"
 # First watchdog broker check this many seconds after the day's last flatten time (19:58 ET with the post-market on,
 # 15:54 ET without); must be above
 # [session] flatten_grace_seconds so the bot's own day-end check comes first; read by runtime.watchdog.

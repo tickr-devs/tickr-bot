@@ -1123,17 +1123,11 @@
   "nightly_never_ran": [
    []
   ],
-  "nightly_no_pool": [
-   []
-  ],
   "nightly_no_session_ahead": [
    [
     "day",
     "days"
    ]
-  ],
-  "nightly_pool_empty": [
-   []
   ],
   "nightly_refused": [
    [
@@ -1150,13 +1144,6 @@
   ],
   "nightly_stopped_before_open": [
    []
-  ],
-  "nightly_too_many_missing": [
-   [
-    "count",
-    "day",
-    "max"
-   ]
   ],
   "no_account_file": [
    []

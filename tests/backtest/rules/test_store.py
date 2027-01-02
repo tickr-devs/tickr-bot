@@ -14,9 +14,9 @@ from pathlib import Path
 import pytest
 
 from tickr.backtest.__main__ import main
+from tickr.backtest.days import day_path, write_day
 from tickr.backtest.errors import BacktestRefused
 from tickr.backtest.rules.book import book_from_mapping, parse_rules, rules_as_mapping
-from tickr.backtest.rules.days import day_path, write_day
 from tickr.backtest.rules.sets import SavedSets
 from tickr.backtest.rules.store import ResultStore, backtest, rules_key
 from tickr.research.sealed import SealedWindowRefused
@@ -80,7 +80,7 @@ def test_a_kept_result_of_a_sealed_day_is_refused(days, tmp_path, monkeypatch):
 
     def sealed(*_args, **_kwargs):
         raise SealedWindowRefused("backtest day", DAY)
-    monkeypatch.setattr("tickr.backtest.rules.days.refuse_sealed", sealed)
+    monkeypatch.setattr("tickr.backtest.days.refuse_sealed", sealed)
     assert cause(lambda: store.read(days, key, DAY)) == "sealed_window"
     assert cause(lambda: store.write(key, DAY, [1, 1], result)) == "sealed_window"
 

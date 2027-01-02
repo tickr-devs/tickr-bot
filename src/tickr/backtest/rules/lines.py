@@ -12,8 +12,8 @@ from functools import cached_property
 from math import sqrt
 from operator import ge, gt, le
 
+from tickr.backtest.days import Stock
 from tickr.backtest.rules.book import EntryRules, LineSettings
-from tickr.backtest.rules.days import Stock
 
 # Decimals at which a sum of prices is exact again: without rounding, a price that did not move can
 # come out above its own average.

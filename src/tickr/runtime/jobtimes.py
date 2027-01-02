@@ -19,8 +19,6 @@ from tickr.config import Config, ConfigError, RuntimeConfig, SessionConfig
 # The nightly fetch writes its outcome here, in [runtime] nightly_fetch_out (backtest/nightly.py);
 # GET /jobs reads it.
 NIGHTLY_OUTCOME_FILE = "nightly.json"
-# The nightly fetch's last good data, in [runtime] nightly_fetch_out; the Lab replays it.
-NIGHTLY_CURRENT = "current"
 _PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
 _HHMM = re.compile(r"^(\d{2}):(\d{2})$")
 # Calendar units (protocol constants): hours 0-23, minutes 0-59, weekdays 0-7 where both 0
@@ -103,16 +101,15 @@ def schedule(runtime: RuntimeConfig) -> Schedule:
                     weekdays=tuple(days))
 
 
-def check_lab_folder(config: Config) -> None:
-    """Refuse unless the Lab replays the nightly job's current/ folder, so its data is refreshed.
-    Only check-config and the Lab call this: a Lab setting never stops the bot's preflight.
-    """
-    lab = (config.root / config.run.data_dir / config.api.lab_replay_data_dir).resolve()
-    nightly = (config.root / config.runtime.nightly_fetch_out / NIGHTLY_CURRENT).resolve()
-    if lab != nightly:
-        raise ConfigError(f"[api] lab_replay_data_dir must be the nightly job's "
-                          f"{NIGHTLY_CURRENT}/ folder ([runtime] nightly_fetch_out), or the Lab "
-                          "replays data never refreshed")
+def check_backtest_folder(config: Config) -> None:
+    """Refuse unless the API reads the backtest folder the nightly job writes, so there is one
+    store of past days. Only check-config and the Lab call this: a setting of the backtest never
+    stops the bot's preflight."""
+    read = (config.root / config.run.data_dir / config.api.backtest_dir).resolve()
+    written = (config.root / config.runtime.nightly_fetch_out).resolve()
+    if read != written:
+        raise ConfigError("[api] backtest_dir must be the nightly job's folder ([runtime] "
+                          "nightly_fetch_out), or the backtest reads days never refreshed")
 
 
 def flattening_windows(session: SessionConfig) -> tuple[tuple[str, int, int], ...]:

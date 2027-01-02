@@ -1,13 +1,12 @@
 """The backtest's history source: Massive REST (the model's vendor), read-only.
 
-Implements `fetch.HistorySource` for `fetch-*` and `nightly`:
+Implements `fetch.HistorySource` for `nightly`:
 
 - `instruments`: one page of `/v3/reference/tickers` (active tickers of one Massive type);
-- `daily_bars`: `/v2/aggs/grouped/locale/us/market/stocks/<date>`, one request per session for
-  the whole market, kept in memory for the process, split-adjusted as of the read (the
-  adjusted daily scale `run.py` expects; it rescales the previous close to the minute bars);
-- `minute_bars`: `/v2/aggs/ticker/<symbol>/range/1/minute/<from>/<to>`, unadjusted, newest
-  first; only bars inside a regular session of the bot's calendar are kept, as the replay reads.
+- `market_day`: `/v2/aggs/grouped/locale/us/market/stocks/<date>`, the daily bars of the whole
+  market on one day in one request, as traded or split-adjusted as of the read;
+- `minute_bars`: `/v2/aggs/ticker/<symbol>/range/1/minute/<from>/<to>`, one symbol's bars as
+  traded, all hours, oldest first.
 
 Host, credential variable, timeout and page sizes come from `[massive]` in config/bot.toml and
 `[backtest]` in config/backtest.toml. The key is read by variable NAME at each request, sent only
@@ -21,17 +20,16 @@ from __future__ import annotations
 
 import json
 import urllib.parse
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from tickr.backtest.errors import BacktestError
-from tickr.backtest.sessions import ONE_DAY, session_or_none
 from tickr.backtest.settings import BacktestSettings
-from tickr.calendar import NEW_YORK, SessionCalendar, ny_date_of
+from tickr.calendar import ny_date_of
 from tickr.config import Config
 from tickr.model.errors import ModelRefused
 from tickr.model.massive import Opener, _get, _open, credential
@@ -75,7 +73,6 @@ class InstrumentPage:
 @dataclass(frozen=True)
 class DailyBar:
     symbol: str
-    time: datetime
     open: Decimal
     high: Decimal
     low: Decimal
@@ -115,17 +112,14 @@ class MassiveHistory:
     With `raw_dir`, the first answer of each kind and every failed one are written there as JSON
     (market data only, no key), so the real shape can be inspected and recorded as a fixture."""
 
-    def __init__(self, cfg: Config, settings: BacktestSettings, calendar: SessionCalendar,
+    def __init__(self, cfg: Config, settings: BacktestSettings,
                  opener: Opener = _open, raw_dir: Path | None = None) -> None:
         self._m = cfg.massive
         self._settings = settings
-        self._calendar = calendar
-        self._lookback_days = cfg.market_data.history_max_lookback_days
         self._opener = opener
         self._raw_dir = raw_dir
         self._requests = 0
         self._saved: set[str] = set()
-        self._grouped: dict[date, list[DailyBar]] = {}
         self._started = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
 
     @property
@@ -200,91 +194,50 @@ class MassiveHistory:
 
     # ------------------------------------------------------------------------ daily bars
 
-    def daily_bars(self, symbols: Sequence[str], end: datetime, count: int) -> list[DailyBar]:
-        """The daily bars of `symbols` on the `count` sessions before `end` (a New York
-        midnight), from the whole-market grouped bars of each session."""
-        if end.tzinfo is None or end.astimezone(NEW_YORK).time() != datetime.min.time():
-            raise ValueError(f"end must be an aware New York midnight, got {end!r}")
-        wanted = set(symbols)
-        out: list[DailyBar] = []
-        days = self._sessions_before(end.astimezone(NEW_YORK).date(), count)
-        # The next chunk of symbols asks for the same days; older windows are not kept in memory.
-        self._grouped = {day: self._grouped[day] for day in days if day in self._grouped}
-        for day in days:
-            out.extend(b for b in self._grouped_day(day) if b.symbol in wanted)
-        return out
-
-    def _sessions_before(self, day: date, count: int) -> list[date]:
-        """The `count` sessions strictly before `day`, oldest first; a day the calendar does not
-        cover stops the step (sessions.session_or_none)."""
-        found: list[date] = []
-        while len(found) < count:
-            day -= ONE_DAY
-            if session_or_none(self._calendar, day) is not None:
-                found.append(day)
-        return list(reversed(found))
-
-    def _grouped_day(self, day: date) -> list[DailyBar]:
-        if day not in self._grouped:
-            body = self._read(GROUPED_PATH.format(day=day.isoformat()),
-                              {"adjusted": "true", "include_otc": "false"}, "daily")
-            bars = []
-            for item in body.get("results", []):
-                what = f"daily {day.isoformat()}"
-                if not isinstance(item, dict) or not isinstance(item.get("T"), str):
-                    raise HistoryReadFailed(what, "a row without a ticker", False)
-                at = _ms_time(item, what)
-                if ny_date_of(at) != day:
-                    raise HistoryReadFailed(what, f"{item['T']} labelled {at.isoformat()}",
-                                            False)
-                bars.append(DailyBar(item["T"], at, _decimal(item, "o", what),
-                                     _decimal(item, "h", what), _decimal(item, "l", what),
-                                     _decimal(item, "c", what), _decimal(item, "v", what)))
-            self._grouped[day] = bars
-        return self._grouped[day]
+    def market_day(self, day: date, adjusted: bool) -> dict[str, DailyBar]:
+        """The daily bar of every stock that traded on `day`, by symbol."""
+        body = self._read(GROUPED_PATH.format(day=day.isoformat()),
+                          {"adjusted": str(adjusted).lower(), "include_otc": "false"}, "daily")
+        what = f"daily {day.isoformat()}"
+        bars: dict[str, DailyBar] = {}
+        for item in body.get("results", []):
+            if not isinstance(item, dict) or not isinstance(item.get("T"), str):
+                raise HistoryReadFailed(what, "a row without a ticker", False)
+            symbol, at = item["T"], _ms_time(item, what)
+            if ny_date_of(at) != day:
+                raise HistoryReadFailed(what, f"{symbol} labelled {at.isoformat()}", False)
+            if symbol in bars:
+                raise HistoryReadFailed(what, f"{symbol} twice", False)
+            bars[symbol] = DailyBar(symbol, *(_decimal(item, k, what) for k in "ohlcv"))
+        return bars
 
     # ------------------------------------------------------------------------ minute bars
 
-    def minute_bars(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
-        """Up to `count` regular-session M1 bars per symbol starting before `end`, from the
-        `[market_data] history_max_lookback_days` calendar days before it. The caller pages
-        back until each symbol reaches its window; no bar at all is an empty answer."""
-        if end.tzinfo is None or end.utcoffset() is None:
-            raise ValueError(f"naive end time {end!r}")
-        start = end - timedelta(days=self._lookback_days)
-        out: list[Bar] = []
-        for symbol in symbols:
-            out.extend(self._symbol_minutes(symbol, start, end, count))
-        return out
-
-    def _symbol_minutes(self, symbol: str, start: datetime, end: datetime,
-                        count: int) -> list[Bar]:
+    def minute_bars(self, symbol: str, start: datetime, end: datetime) -> list[Bar]:
+        """The M1 bars of `symbol` with start <= bar start < end, oldest first. An answer of as
+        many rows as one read may hold could be cut short: refused."""
         path = MINUTES_PATH.format(symbol=urllib.parse.quote(symbol, safe=""),
                                    start=int(start.timestamp() * MS_PER_S),
                                    end=int(end.timestamp() * MS_PER_S) - 1)
-        body = self._read(path, {"adjusted": "false", "sort": "desc",
-                                 "limit": str(self._settings.minute_page_limit)}, "minutes")
+        limit = self._settings.minute_page_limit
+        rows = self._read(path, {"adjusted": "false", "sort": "asc", "limit": str(limit)},
+                          "minutes").get("results", [])
         what = f"minutes {symbol}"
-        kept: list[Bar] = []
-        for item in body.get("results", []):
+        if len(rows) >= limit:
+            raise HistoryReadFailed(what, f"{len(rows)} rows, the most one read may hold", False)
+        bars: list[Bar] = []
+        for item in rows:
             if not isinstance(item, dict):
                 raise HistoryReadFailed(what, "a row that is not an object", False)
             at = _ms_time(item, what)
-            if at >= end or not self._regular(at):
-                continue
-            kept.append(Bar(symbol, at, _decimal(item, "o", what), _decimal(item, "h", what),
-                            _decimal(item, "l", what), _decimal(item, "c", what),
-                            _decimal(item, "v", what)))
-            if len(kept) == count:
-                break
-        return sorted(kept, key=lambda b: b.start)
-
-    def _regular(self, at: datetime) -> bool:
-        session = session_or_none(self._calendar, ny_date_of(at))
-        return session is not None and session.in_regular_session(at)
+            if start <= at < end:
+                bars.append(Bar(symbol, at, *(_decimal(item, k, what) for k in "ohlcv")))
+        if any(a.start >= b.start for a, b in zip(bars, bars[1:], strict=False)):
+            raise HistoryReadFailed(what, "bars out of order", False)
+        return bars
 
 
-def history(cfg: Config, settings: BacktestSettings, calendar: SessionCalendar,
+def history(cfg: Config, settings: BacktestSettings,
             raw_dir: Path | None = None) -> MassiveHistory:
     """The backtest's history source for this config."""
-    return MassiveHistory(cfg, settings, calendar, raw_dir=raw_dir)
+    return MassiveHistory(cfg, settings, raw_dir=raw_dir)

@@ -2,7 +2,7 @@
 bought and sold on them (docs/backtest-rules.md). SIMULATED, and apart from the bot: the bot reads
 none of these files, and nothing here changes its settings.
 
-Files under `<data_dir>/<[runs] folder>/`:
+Files under `<data_dir>/<[api] backtest_dir>/`:
 - `days/`: the day files, made elsewhere and copied to the server;
 - `results/<key>/`: kept results of one set of rules (backtest/rules/store.py), with `rules.json`
   beside them, so a key alone says what was tested;
@@ -29,7 +29,18 @@ from typing import Any
 
 from tickr.api import contract as api
 from tickr.api.causes import safe_cause
+from tickr.backtest.days import (
+    BACKTEST_DAYS,
+    DayHeader,
+    Stock,
+    day_path,
+    each_stock,
+    list_days,
+    read_header,
+    read_stock,
+)
 from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.files import write_whole
 from tickr.backtest.rules.book import (
     GROUPS,
     RuleBook,
@@ -41,17 +52,7 @@ from tickr.backtest.rules.book import (
     plain,
     rules_as_mapping,
 )
-from tickr.backtest.rules.days import (
-    DayHeader,
-    Stock,
-    day_path,
-    each_stock,
-    list_days,
-    read_header,
-    read_stock,
-)
 from tickr.backtest.rules.engine import DayResult, Trade
-from tickr.backtest.rules.files import write_whole
 from tickr.backtest.rules.lines import Condition, Lines, conditions
 from tickr.backtest.rules.results import Summary, summarise
 from tickr.backtest.rules.sets import SavedSets
@@ -97,7 +98,7 @@ class BacktestSettings:
             book = load_book(beside(path, None, "backtest-rules.toml"))
         except BacktestRefused as exc:
             raise BacktestUnavailable(safe_cause(exc)) from exc
-        return cls(path, cfg.root, cfg.root / cfg.run.data_dir / runs.folder,
+        return cls(path, cfg.root, cfg.root / cfg.run.data_dir / cfg.api.backtest_dir,
                    (cfg.root / cfg.session.calendar_file).parent, runs, book,
                    credential_variables(cfg))
 
@@ -185,7 +186,7 @@ class Backtest:
     def __init__(self, settings: BacktestSettings, clock: Callable[[], datetime],
                  spawn: Spawn = subprocess.Popen) -> None:
         self.settings, self.clock, self.spawn = settings, clock, spawn
-        self.days_folder = settings.folder / "days"
+        self.days_folder = settings.folder / BACKTEST_DAYS
         self.store = ResultStore(settings.folder / "results", settings.runs.results_mb)
         self.sets = SavedSets(settings.folder / "sets.json", settings.book, settings.runs)
         self._lock = threading.Lock()

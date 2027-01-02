@@ -800,8 +800,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
 - jobs: `no_database`, `database_unreadable` {error}, `no_backup`, `nightly_never_ran`,
   `nightly_file_unreadable` {error}; the nightly fetch's own refusals `nightly_in_session`,
   `nightly_low_disk` {free_mb, min_mb}, `nightly_settings_unfit` {setting, value, other, limit},
-  `nightly_no_pool`, `nightly_pool_empty`,
-  `nightly_too_many_missing` {count, day, max}, `nightly_no_session_ahead` {days, day},
+  `nightly_no_session_ahead` {days, day},
   `nightly_stopped_before_open`, and any other as `nightly_refused` {detail} (the whole text);
 - the System card: `no_broker_read`, `no_preflight_record`, `preflight_record_unreadable`
   {error}, `no_training_job`, `training_progress_unreadable` {error}, `no_host_services`,
@@ -2063,8 +2062,8 @@ What a set of rules would have bought and sold on past days of the whole market
 The Lab's "replay the last days", "compare with another version" and "replay one day": a strategy
 version (a folder under `strategies/`, the active one unless asked; its module from
 `[observers] strategy_modules`) replayed by the backtest (`docs/backtest.md`) over the last
-`[api] lab_replay_sessions` sessions of the data already fetched into `[api] lab_replay_data_dir`,
-ending at its last pool day, or over one pool day; optionally a second version over the same
+`[api] lab_replay_sessions` sessions of the past days in `[api] backtest_dir`,
+ending at the last of them, or over one of them; optionally a second version over the same
 window. It never fetches: `summary.last_day` is where the data ends, and the app shows it. Code:
 `src/tickr/api/lab_replay.py`.
 
@@ -2077,8 +2076,8 @@ ends, never both at once. The bot reads nothing of it. One run at a time, shared
 listeners; each start deletes the previous run. It is refused (`409 conflict`, one cause) while a
 run is going, during the bot's trading day (pre-market open to extended close) when
 `[api] lab_replay_outside_session_only = true` (the cause names the extended close it waits for:
-"refused during the bot's trading day until <time> (...)"), without fetched data (`pool.csv`), for a day that
-is not in it, for a folder that is missing, unreadable or has no module, when `compare` names the
+"refused during the bot's trading day until <time> (...)"), without a past day
+to replay, for a day that is not there, for a folder that is missing, unreadable or has no module, when `compare` names the
 first version again, or when the API was started without its config file path (the demo). Any
 other key or a non-string value is `400 bad_request`.
 

@@ -6,16 +6,16 @@ import io
 import json
 import urllib.error
 import urllib.parse
-from datetime import date, datetime, time, timedelta
+from dataclasses import replace
+from datetime import date, datetime, time
 from decimal import Decimal
 
 import pytest
 
-from tickr.backtest import fetch
 from tickr.backtest.massive import ACTIVE, HistoryReadFailed, MassiveHistory
 from tickr.backtest.settings import load_settings
 
-from .helpers import NY, ROOT, calendar, cfg
+from .helpers import NY, ROOT, cfg
 
 SETTINGS = load_settings(ROOT / "config" / "backtest.toml")
 KEY = "api-canary-7"
@@ -55,7 +55,7 @@ class Wire:
 
 
 def source(wire, raw_dir=None) -> MassiveHistory:
-    return MassiveHistory(cfg(), SETTINGS, calendar(), opener=wire, raw_dir=raw_dir)
+    return MassiveHistory(cfg(), SETTINGS, opener=wire, raw_dir=raw_dir)
 
 
 def ms(at: datetime) -> int:
@@ -93,120 +93,88 @@ def test_a_next_page_on_another_host_is_refused(creds):
         source(wire).instruments("CS", None)
 
 
-def test_daily_bars_read_each_session_once_for_the_whole_market(creds):
-    days = [date(2026, 11, 12), date(2026, 11, 13)]
+DAY = date(2026, 11, 13)
+GROUPED = f"/v2/aggs/grouped/locale/us/market/stocks/{DAY.isoformat()}"
+LABEL = ms(datetime.combine(DAY, time(0), NY))
 
-    def grouped(day):
-        label = ms(datetime.combine(day, time(0), NY))
-        return {"status": "OK", "results": [
-            {"T": "AAA", "o": 10, "h": 11.5, "l": 9.5, "c": 11, "v": 1000, "t": label},
-            {"T": "ZZZ", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1, "t": label}]}
 
-    wire = Wire({f"/v2/aggs/grouped/locale/us/market/stocks/{d.isoformat()}": grouped(d)
-                 for d in days})
+def grouped(**changed) -> dict:
+    return {"T": "AAA", "o": 10, "h": 11.5, "l": 9.5, "c": 11, "v": 1000, "t": LABEL, **changed}
+
+
+def test_one_request_reads_the_daily_bars_of_the_whole_market(creds):
+    wire = Wire({GROUPED: {"status": "OK", "results": [grouped(), grouped(T="ZZZ", c=10)]}})
     history = source(wire)
-    end = datetime.combine(days[-1] + timedelta(days=1), time(0), NY)
-    bars = history.daily_bars(["AAA"], end, 2)
-    assert [(b.symbol, b.time.astimezone(NY).date()) for b in bars] == [
-        ("AAA", days[0]), ("AAA", days[1])]
-    assert bars[0].high == Decimal("11.5")
-    history.daily_bars(["ZZZ"], end, 2)
-    assert history.requests == 2  # the second chunk reuses the sessions already read
-    query = urllib.parse.parse_qs(wire.requests[0].query)
-    assert query["adjusted"] == ["true"]
-    records = fetch.daily_records(bars, fetch.daily_window(calendar(), days[1], days[1], 14))
-    assert [r["date"] for r in records] == ["2026-11-12", "2026-11-13"]
+    bars = history.market_day(DAY, adjusted=True)
+    assert sorted(bars) == ["AAA", "ZZZ"] and history.requests == 1
+    assert (bars["AAA"].high, bars["AAA"].close) == (Decimal("11.5"), Decimal(11))
+    history.market_day(DAY, adjusted=False)
+    asked = [urllib.parse.parse_qs(r.query) for r in wire.requests]
+    assert [q["adjusted"] for q in asked] == [["true"], ["false"]]
+    assert asked[0]["include_otc"] == ["false"]
 
 
-def test_daily_bars_of_an_older_window_are_not_kept(creds):
-    days = [date(2026, 11, 11), date(2026, 11, 12), date(2026, 11, 13)]
-    paths = [f"/v2/aggs/grouped/locale/us/market/stocks/{d.isoformat()}" for d in days]
-    wire = Wire({path: {"status": "OK", "results": [
-        {"T": "AAA", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1,
-         "t": ms(datetime.combine(d, time(0), NY))}]} for path, d in zip(paths, days, strict=True)})
-    history = source(wire)
-    for last in days[1:]:
-        for symbols in (["AAA"], ["ZZZ"]):  # two chunks of symbols per window
-            history.daily_bars(symbols, datetime.combine(last + timedelta(days=1), time(0), NY), 2)
-    # The day both windows share is read once; only the newer window's days stay in memory.
-    assert [r.path for r in wire.requests] == paths
-    assert sorted(history._grouped) == days[1:]
+@pytest.mark.parametrize(("rows", "cause"), [
+    ([grouped(t=LABEL - 1)], "labelled"), ([grouped(), grouped()], "twice"),
+    ([grouped(h=None)], "field h"), ([{"o": 1}], "without a ticker")])
+def test_a_daily_answer_that_cannot_be_is_refused(creds, rows, cause):
+    with pytest.raises(HistoryReadFailed, match=cause):
+        source(Wire({GROUPED: {"status": "OK", "results": rows}})).market_day(DAY, False)
 
 
-def test_a_daily_bar_labelled_on_another_day_is_refused(creds):
-    day = date(2026, 11, 13)
-    wire = Wire({f"/v2/aggs/grouped/locale/us/market/stocks/{day.isoformat()}": {
-        "status": "OK", "results": [{"T": "AAA", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1,
-                                     "t": ms(datetime.combine(day, time(0), NY)) - 1}]}})
-    with pytest.raises(HistoryReadFailed, match="labelled"):
-        source(wire).daily_bars(["AAA"], datetime.combine(day + timedelta(days=1), time(0), NY),
-                                1)
+START, END = ny(DAY, 4, 0), ny(DAY, 20, 0)
+MINUTES = f"/v2/aggs/ticker/AAA/range/1/minute/{ms(START)}/{ms(END) - 1}"
 
 
-def test_minute_bars_keep_the_newest_regular_session_bars_before_the_end(creds):
-    day = date(2026, 11, 13)
-    rows = [ny(day, 16, 30), ny(day, 15, 59), ny(day, 15, 58), ny(day, 9, 30), ny(day, 8, 0)]
-    path = None
+def minutes(*times: datetime) -> dict:
+    return {"status": "OK", "results": [
+        {"o": 1.5, "h": 2, "l": 1, "c": 1.75, "v": 300, "t": ms(at)} for at in times]}
 
-    def answer(parts):
-        nonlocal path
-        path = parts
-        return {"status": "OK", "results": [
-            {"o": 1.5, "h": 2, "l": 1, "c": 1.75, "v": 300, "t": ms(at)} for at in rows]}
 
-    end = ny(day, 16, 0)
-    start = end - timedelta(days=cfg().market_data.history_max_lookback_days)
-    route = f"/v2/aggs/ticker/AAA/range/1/minute/{ms(start)}/{ms(end) - 1}"
-    history = source(Wire({route: answer}))
-    bars = history.minute_bars(["AAA"], end, 2)
-    assert [b.start.astimezone(NY).time() for b in bars] == [time(15, 58), time(15, 59)]
+def test_minute_bars_of_all_hours_come_back_as_traded_oldest_first(creds):
+    wire = Wire({MINUTES: minutes(ny(DAY, 4, 0), ny(DAY, 9, 30), ny(DAY, 19, 59), END)})
+    bars = source(wire).minute_bars("AAA", START, END)
+    assert [b.start.astimezone(NY).time() for b in bars] == [time(4), time(9, 30), time(19, 59)]
     assert bars[0].close == Decimal("1.75") and bars[0].start.tzinfo is not None
-    query = urllib.parse.parse_qs(path.query)
-    assert query["adjusted"] == ["false"] and query["sort"] == ["desc"]
+    query = urllib.parse.parse_qs(wire.requests[0].query)
+    assert query["adjusted"] == ["false"] and query["sort"] == ["asc"]
     assert query["limit"] == [str(SETTINGS.minute_page_limit)]
-    # Asked for more than the session holds: only the regular-session bars come back.
-    assert [b.start.astimezone(NY).time() for b in history.minute_bars(["AAA"], end, 10)] == [
-        time(9, 30), time(15, 58), time(15, 59)]
+
+
+def test_minute_bars_out_of_order_or_cut_at_the_limit_are_refused(creds):
+    for times in ((ny(DAY, 9, 31), ny(DAY, 9, 30)), (ny(DAY, 9, 30), ny(DAY, 9, 30))):
+        with pytest.raises(HistoryReadFailed, match="out of order"):
+            source(Wire({MINUTES: minutes(*times)})).minute_bars("AAA", START, END)
+    wire = Wire({MINUTES: minutes(ny(DAY, 9, 30), ny(DAY, 9, 31))})
+    small = MassiveHistory(cfg(), replace(SETTINGS, minute_page_limit=2), opener=wire)
+    with pytest.raises(HistoryReadFailed, match="2 rows, the most one read may hold"):
+        small.minute_bars("AAA", START, END)
 
 
 def test_an_unknown_symbol_is_an_empty_answer(creds):
-    end = ny(date(2026, 11, 13), 16, 0)
-    start = end - timedelta(days=cfg().market_data.history_max_lookback_days)
-    route = f"/v2/aggs/ticker/NONE/range/1/minute/{ms(start)}/{ms(end) - 1}"
-    assert source(Wire({route: {"status": "OK", "resultsCount": 0}})).minute_bars(
-        ["NONE"], end, 5) == []
+    wire = Wire({MINUTES: {"status": "OK", "resultsCount": 0}})
+    assert source(wire).minute_bars("AAA", START, END) == []
 
 
 @pytest.mark.parametrize(("status", "transient"), [(429, True), (503, True), (403, False)])
 def test_http_failures_say_whether_a_repeat_may_succeed(creds, status, transient):
-    day = date(2026, 11, 13)
-    wire = Wire({f"/v2/aggs/grouped/locale/us/market/stocks/{day.isoformat()}": status})
     with pytest.raises(HistoryReadFailed) as caught:
-        source(wire).daily_bars([], datetime.combine(day + timedelta(days=1), time(0), NY), 1)
+        source(Wire({GROUPED: status})).market_day(DAY, False)
     assert caught.value.transient is transient
     assert caught.value.limited is (status == 429)
 
 
 def test_an_answer_that_is_not_ok_is_refused(creds, tmp_path):
-    day = date(2026, 11, 13)
-    wire = Wire({f"/v2/aggs/grouped/locale/us/market/stocks/{day.isoformat()}": {
-        "status": "ERROR", "error": "x"}})
+    wire = Wire({GROUPED: {"status": "ERROR", "error": "x"}})
     with pytest.raises(HistoryReadFailed, match="ERROR"):
-        source(wire, tmp_path).daily_bars(
-            [], datetime.combine(day + timedelta(days=1), time(0), NY), 1)
+        source(wire, tmp_path).market_day(DAY, False)
     saved = list(tmp_path.glob("*-daily.json"))
     assert len(saved) == 1 and KEY not in saved[0].read_text()
 
 
-
 def test_raw_answers_are_kept_as_received(creds, tmp_path):
-    day = date(2026, 11, 13)
-    label = ms(datetime.combine(day, time(0), NY))
-    body = {"status": "OK", "results": [{"T": "AAA", "o": 1.25, "h": 1.5, "l": 1, "c": 1.5,
-                                         "v": 10.5, "t": label}]}
-    wire = Wire({f"/v2/aggs/grouped/locale/us/market/stocks/{day.isoformat()}": body})
-    source(wire, tmp_path).daily_bars(
-        ["AAA"], datetime.combine(day + timedelta(days=1), time(0), NY), 1)
+    body = {"status": "OK", "results": [grouped(c=1.5, v=10.5)]}
+    source(Wire({GROUPED: body}), tmp_path).market_day(DAY, False)
     (saved,) = tmp_path.glob("*-daily.json")
     assert json.loads(saved.read_text()) == body  # numbers stay numbers
 

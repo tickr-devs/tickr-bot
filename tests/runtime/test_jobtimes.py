@@ -13,14 +13,14 @@ from tickr import settings_schema
 from tickr.runtime import jobtimes
 
 
-def test_lab_must_replay_the_nightly_folder(config_path):
+def test_the_backtest_must_read_the_folder_the_nightly_job_fills(config_path):
     from dataclasses import replace
 
     cfg = config_module.load(config_path)
-    jobtimes.check_lab_folder(cfg)
-    other = replace(cfg, api=replace(cfg.api, lab_replay_data_dir="backtest"))
-    with pytest.raises(config_module.ConfigError, match="lab_replay_data_dir"):
-        jobtimes.check_lab_folder(other)
+    jobtimes.check_backtest_folder(cfg)
+    other = replace(cfg, api=replace(cfg.api, backtest_dir="nightly"))
+    with pytest.raises(config_module.ConfigError, match="backtest_dir"):
+        jobtimes.check_backtest_folder(other)
     jobtimes.check_timings(other)  # the bot's preflight never refuses over a Lab setting
 
 
