@@ -196,8 +196,7 @@ def test_a_child_that_reads_too_slowly_is_ended(make):
     model._day.relay.frame("x", 1)
     process = model._day.process
     until(lambda: model.take() is None and model.failed)
-    assert model.failed == "feed_behind"
-    until(lambda: process.poll() is not None)  # killed, then reaped by the reader's thread
+    assert model.failed == "feed_behind" and process.poll() is not None
 
 
 @pytest.mark.parametrize("at", [OPEN, OPEN + timedelta(hours=6)])
