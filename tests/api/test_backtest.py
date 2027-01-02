@@ -19,7 +19,7 @@ from tickr.api.backtest import RULES, BacktestUnavailable
 from tickr.api.contract import BacktestOrder, BacktestRunState
 from tickr.api.server import make_remote_server, make_server, settings_from_config
 from tickr.backtest.errors import BacktestRefused
-from tickr.backtest.rules.days import day_path
+from tickr.backtest.rules.days import day_path, read_stock
 
 from .backtest_samples import (
     CONFIG,
@@ -140,6 +140,25 @@ def test_a_day_lists_every_stock_with_what_the_rules_did(tmp_path):
     assert day.stocks[0].net_usd > 0 > day.stocks[1].net_usd and day.stocks[2].net_usd is None
     assert day.trades[0].stops and day.stocks[0].line[0] == 10
     assert day.stocks[0].line[-1] == day.stocks[0].close
+    assert plain.stocks[0].marks == () and day.stocks[2].marks == ()
+    (mark,), line = day.stocks[0].marks, day.stocks[0].line
+    assert 0 < mark.bought < mark.sold < len(line)
+
+
+def test_a_trade_is_marked_at_the_point_of_the_line_nearest_to_its_minutes(tmp_path):
+    made = backtest(tmp_path)
+    key = made.start(words(), FIRST, LAST).key
+    stock = read_stock(made.days_folder, FIRST, "ABCD")
+    minutes = [b.minute for b in stock.bars]
+    for points in (5, 40, len(minutes) + 1):
+        made.settings = replace(made.settings, runs=replace(made.settings.runs, line_points=points))
+        day = made.day(FIRST, key)
+        trade = next(t for t in day.trades if t.symbol == "ABCD")
+        (mark,), line = day.stocks[0].marks, day.stocks[0].line
+        step = (len(minutes) - 1) / (len(line) - 1)
+        for at, place in ((trade.bought_at, mark.bought), (trade.sold_at, mark.sold)):
+            bar = minutes.index(at.hour * 60 + at.minute)
+            assert abs(place * step - bar) <= step / 2 + 1
     # Rules with a result only for the other day.
     other = made.start(words(exit={"stop_percent": 5}), LAST, LAST).key
     assert not made.day(FIRST, other).counted
