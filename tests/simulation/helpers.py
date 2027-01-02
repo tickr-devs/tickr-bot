@@ -12,7 +12,8 @@ from tickr.simulation.rules import load_book
 from tickr.simulation.settings import load_settings
 
 ROOT = Path(__file__).resolve().parents[2]
-SETTINGS = load_settings(ROOT / "config" / "simulation.toml")
+ALL_SETTINGS = load_settings(ROOT / "config" / "simulation.toml")
+SETTINGS = ALL_SETTINGS.days
 BEFORE, DAY, NEXT = date(2024, 1, 3), date(2024, 1, 4), date(2024, 1, 5)
 # (minute, open, high, low, close, shares)
 Row = tuple[int, float, float, float, float, int]

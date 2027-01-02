@@ -70,3 +70,14 @@ minute of the buy on, and wins over the profit target when a bar reaches both af
 
 Results are better than real ones would be: spread, fees, trading halts and orders filled in part
 are not modelled, and nobody else's order reacts to ours.
+
+## Results and saved sets
+
+```
+python -m tickr.simulation run --days DIR --results DIR --rules FILE --from 2024-01-03 --to 2024-12-31
+```
+
+calculates the days of the range that have no result yet for these rules. Results are a cache
+(`store.py`): one file per day and set of rules, deleted from the one used longest ago when they
+take more than `[runs] results_mb`. The sets a person saves are in one file (`sets.py`), which is
+never replaced when it cannot be read.

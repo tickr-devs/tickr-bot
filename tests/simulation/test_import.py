@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import tomllib
 from datetime import date
 from pathlib import Path
 
@@ -92,8 +93,9 @@ def test_a_stock_halted_through_regular_hours_is_kept_with_its_last_trade(market
 
 
 def test_only_the_deepest_falls_are_kept(market, tmp_path):
-    fewer = {"days": {**_table(), "losers_kept": 0}}
-    import_days(settings_from_mapping(fewer), market, DAY, DAY, tmp_path / "d", lambda line: None)
+    fewer = {**_file(), "days": {**_table(), "losers_kept": 0}}
+    import_days(settings_from_mapping(fewer).days, market, DAY, DAY, tmp_path / "d",
+                lambda line: None)
     assert [s.symbol for s in read_day(tmp_path / "d", DAY)[1]] == ["UP", "WICK"]
 
 
@@ -221,10 +223,12 @@ def test_a_day_whose_previous_session_is_sealed_is_refused():
         plan(SETTINGS, after, after)
 
 
-def _table() -> dict:
-    import tomllib
+def _file() -> dict:
+    return tomllib.loads((ROOT / "config" / "simulation.toml").read_text("utf-8"))
 
-    return tomllib.loads((ROOT / "config" / "simulation.toml").read_text())["days"]
+
+def _table() -> dict:
+    return _file()["days"]
 
 
 @pytest.mark.parametrize("change", [
@@ -233,4 +237,21 @@ def _table() -> dict:
     {"early_closes": ["2024-07-03"]}, {"first_day": "2024-01-01"}, {"surprise": 1}])
 def test_wrong_settings_are_refused(change):
     with pytest.raises(SimulationRefused, match="settings_invalid"):
-        settings_from_mapping({"days": {**_table(), **change}})
+        settings_from_mapping({**_file(), "days": {**_table(), **change}})
+
+
+@pytest.mark.parametrize("change", [
+    {"results_mb": 0}, {"results_mb": -1}, {"results_mb": 1.5}, {"results_mb": True},
+    {"results_mb": "1"}, {"surprise": 1}])
+def test_wrong_settings_of_runs_are_refused(change):
+    with pytest.raises(SimulationRefused, match="settings_invalid"):
+        settings_from_mapping({**_file(), "runs": {**_file()["runs"], **change}})
+
+
+def test_a_missing_key_and_a_missing_or_extra_table_are_refused():
+    file = _file()
+    short = {k: v for k, v in file["runs"].items() if k != "results_mb"}
+    for data in ({**file, "runs": short}, {**file, "more": {}},
+                 {k: v for k, v in file.items() if k != "runs"}):
+        with pytest.raises(SimulationRefused, match="settings_invalid"):
+            settings_from_mapping(data)
