@@ -13,13 +13,15 @@ differ by cents from the official auction close, which the minute files do not h
 rounded to the step of the day files when read, before anything is chosen or computed from them.
 
 A session whose file, or whose previous session's file, is missing stops the import: a day is never
-built on the close of an older day. Days that already have a file are skipped, so a stopped
+built on the close of an older day. Days that already have their files are skipped, so a stopped
 import goes on where it ended.
 
 Beside each day goes the file of the sessions before it (`days`), which a strategy's replay needs,
-when every one of them can be read: a day near the start of the minute files or after a sealed range
-gets none, and the import says so. A session before a stock's split is left out of that stock's
-history, because its prices are on another scale.
+when every one of them has a minute file and is open: a day near the start of the minute files or
+after a sealed range gets none, and the import says so. Such a day is built again, with both files,
+by the first import that finds the missing sessions. A damaged minute file stops the import,
+whichever day needs it. A session before a stock's split is left out of that stock's history,
+because its prices are on another scale.
 
     python -m tickr.backtest rules-import --bars DIR --splits FILE --types FILE \\
         --from 2024-01-03 --to 2024-12-31 --out DIR
@@ -44,6 +46,7 @@ from tickr.backtest.days import (
     DayHeader,
     Sessions,
     Stock,
+    before_path,
     on_grid,
     pack,
     unpack,
@@ -200,9 +203,9 @@ def _session(settings: DaySettings, day: date, bars: dict[str, list[Bar]]) -> _S
 
 def _history_days(settings: DaySettings, folder: Path, known: list[date], day: date,
                   count: int) -> list[date]:
-    """The `count` sessions before the day, oldest first; none at all when one cannot be read: it
-    is sealed, has no file, or is older than the list of early closes."""
-    at = known.index(day)
+    """The `count` sessions before the day, oldest first, at least one as the nightly step writes;
+    none at all when one is sealed, has no file, or is older than the list of early closes."""
+    at, count = known.index(day), max(count, 1)
     found = known[max(at - count, 0):at]
     window, _ = load()
     readable = len(found) == count and found[0] >= settings.first_day and all(
@@ -259,17 +262,23 @@ def build_day(settings: DaySettings, before: date, day: date, previous: dict[str
 
 def import_days(settings: DaySettings, inputs: Inputs, first: date, last: date, out: Path,
                 history_sessions: int, say: Callable[[str], None]) -> int:
-    """Writes the missing day files of first..last; returns how many it wrote."""
+    """Writes the missing files of first..last; returns how many days it wrote."""
+    known = sessions()
+
+    def history_of(day: date) -> list[date]:
+        return _history_days(settings, inputs.bars, known, day, history_sessions)
+
     wanted = [(b, d) for b, d in plan(settings, first, last)
-              if not (out / f"{d.isoformat()}{SUFFIX}").exists()]
-    keep, splits, known = read_types(inputs.types), read_splits(inputs.splits), sessions()
+              if not (out / f"{d.isoformat()}{SUFFIX}").exists()
+              or (not before_path(out, d).exists() and history_of(d))]
+    keep, splits = read_types(inputs.types), read_splits(inputs.splits)
 
     def read(day: date) -> dict[str, list[Bar]]:
         return read_bars(inputs.bars, day, keep, settings.first_minute, settings.end_minute)
 
     held: dict[date, _Session] = {}
     for before, day in wanted:
-        history = _history_days(settings, inputs.bars, known, day, history_sessions)
+        history = history_of(day)
         needed = {before, *history}
         held = {d: s for d, s in held.items() if d in needed}
         for d in sorted(needed - held.keys()):
@@ -281,6 +290,8 @@ def import_days(settings: DaySettings, inputs: Inputs, first: date, last: date, 
             raise BacktestRefused("bars_unreadable", f"{day}: no stock to keep")
         if history:  # before the day's own file, which marks the day as done
             write_before(out, day, _histories(held, history, day, stocks, splits))
+        else:  # one left by an earlier import belongs to another build of the day
+            before_path(out, day).unlink(missing_ok=True)
         write_day(out, header, stocks)
         say(f"{day}: {header.stocks} stocks, {header.rose} rose, {header.fell} fell"
             + ("" if history else ", no sessions before it: for rules only"))

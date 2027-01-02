@@ -10,7 +10,9 @@ of rules the person has just changed.
 
 ## Day files
 
-One file per session, `YYYY-MM-DD.jsonl.gz`, holding every stock a rule could buy that day. The
+One file per session, `YYYY-MM-DD.jsonl.gz`, holding every stock a rule could buy that day. Beside it
+stands `YYYY-MM-DD.before.jsonl.gz`, the regular hours of the sessions before it for the same stocks: a
+strategy's replay needs it (`docs/backtest.md`), rules do not. The
 format is in `src/tickr/backtest/days.py`, the limits in `config/backtest.toml`:
 
 - every common stock and ADR that was at least `min_high_percent` above its previous close at some
@@ -44,9 +46,16 @@ python -m tickr.backtest rules-import --bars DIR --splits FILE --types FILE \
 
 The inputs are described at the top of `src/tickr/backtest/rules/importer.py`. Each day needs the
 minute file of its previous session too, so the first day needs one file from before it; the first
-session after a sealed range cannot be built, because its previous session is sealed. Days that
-already have a file are skipped, so a stopped import is started again with the same command. Delete
-a day's file to build it again.
+session after a sealed range cannot be built, because its previous session is sealed.
+
+The second file needs the minute files of `[market_data] history_sessions` sessions before the day.
+Where one of them is missing, sealed or older than `first_day`, the day is written without it, the
+import says "for rules only", and a strategy cannot be replayed on that day. A damaged minute file
+is another matter: it stops the import (`bars_unreadable`), whichever day needs it.
+
+Days that already have their files are skipped, so a stopped import is started again with the same
+command. A day that lacks only its second file is built again, with both, once the sessions before
+it are there. Delete a day's file to build it again.
 
 ## Rules
 
