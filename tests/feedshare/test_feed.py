@@ -478,7 +478,8 @@ def test_the_bots_own_stream_runs_through_the_feed_unchanged(feed, massive, monk
                  {"ev": "Q", "sym": "AAPL", "t": 1, "q": 1, "bp": 1, "ap": 2, "bs": 1, "as": 1,
                   "bx": 1, "ax": 1, "z": 1, "c": 0, "i": []})
     until(lambda: any(what == "add" and arg == "quotes" for what, arg in told))
-    assert any(what == "add" and isinstance(arg, dict) for what, arg in told)  # the bar
+    # The bar: bars and quotes have a consumer thread each, so either may be handed on first.
+    until(lambda: any(what == "add" and isinstance(arg, dict) for what, arg in told))
     assert BARS_PARAM in stream.acks
     massive.connections[-1].close()
     until(lambda: ("down", ["AAPL"]) in told)
