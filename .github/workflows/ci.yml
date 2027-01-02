@@ -150,6 +150,7 @@ jobs:
       TICKR_CHART_FEED_ENV_VARIABLES: MASSIVE_API_KEY
       TICKR_TOKEN_DIR: webull-token-sandbox
       TICKR_OTHER_TOKEN_DIR: webull-token-production
+      TICKR_BACKTEST_DIR: backtest
       TICKR_NIGHTLY_OUT: data/backtest
       TICKR_NIGHTLY_ENV_VARIABLES: MASSIVE_API_KEY
       TICKR_DATA_HOST: /srv/tickr/data

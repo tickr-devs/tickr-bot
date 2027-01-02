@@ -15,6 +15,7 @@ trades and the Sandbox probe day are in docs/manual-trade.md.
 | nightly-fetch | `tickr-nightly-fetch.timer` | `[runtime] nightly_fetch_start_local` on `launch_weekdays` (half an hour after the extended close, when Massive has opened the day's bars: docs/backtest.md); refuses inside the bot's trading day and stops itself before the next pre-market open | never |
 | api | `tickr-api.service` | always on, loopback only; holds no credential | Docker keeps it alive |
 | chart-feed | `tickr-chart-feed.service` | always on, listens on no port; reads GET /chart's bars from Massive | Docker keeps it alive |
+| backtest-ai | `tickr-backtest-ai.service` | always on, listens on no port; answers questions about the backtest of rules with Claude, never during the bot's trading day | Docker keeps it alive |
 
 The bot job has one starter besides its schedule: near the flatten time the watchdog may start it
 once a day (see "Watchdog", `watchdog-restarted-bot`). Times in `[runtime]` are wall-clock times

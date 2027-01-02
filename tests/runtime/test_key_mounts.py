@@ -72,7 +72,8 @@ def test_the_jobs_that_use_the_account_get_the_key_and_no_socket(job):
     assert _mounts(job) == {"KEYS_STATE": True, "KEYS_HANDOVER": True, "KEYS_REPORT": False}
 
 
-@pytest.mark.parametrize("job", ["chart-feed", "previous-closes", "maintain", "nightly-fetch"])
+@pytest.mark.parametrize("job", ["chart-feed", "backtest-ai", "previous-closes", "maintain",
+                                 "nightly-fetch"])
 def test_every_other_job_gets_nothing(job):
     assert _mounts(job) == {}
 

@@ -21,7 +21,7 @@ in and registered for alerts. Its off-server alarm still writes to the operator'
   (`/app/ops/docker/compose.yaml`). `.dockerignore` is an allowlist: no data, env file, token or authorization file
   can enter the image.
 - `ops/docker/entrypoint.sh`: sources the env file when `TICKR_ENV_FILE` is set, then `exec`.
-  With `TICKR_ENV_ONLY` (the chart feed, the nightly fetch) it exports only the comma-separated names listed
+  With `TICKR_ENV_ONLY` (the chart feed, the backtest's AI, the nightly fetch) it exports only the comma-separated names listed
   there, each read in a subshell that prints that one variable, never the whole file.
 - `ops/docker/compose.yaml`: project `tickr` (top-level `name:`, so containers are `tickr-bot-1`
   and so on whatever folder compose runs from), `api` (always on, `restart: unless-stopped`) and,
@@ -54,6 +54,14 @@ aggregation and cache. From the env file its entrypoint exports only the names i
 `TICKR_CHART_FEED_ENV_VARIABLES` (`limits.env`): the Massive API key when `[chart]
 massive_enabled`, none otherwise, never a Webull credential. `tickr-chart-feed.service` requires `tickr-secrets.service`; the API does not, so a failed
 secrets fetch leaves the API serving and GET /chart answering 503.
+
+The backtest's AI is the service `backtest-ai` (`tickr-backtest-ai.service`,
+`docs/backtest-rules.md`), set apart for the same reason: the one process that talks to Anthropic. It
+gets only `ANTHROPIC_API_KEY` from the env file (on the server a name in the secret
+`tickr-bot/env`) and sees only the backtest's folder (`[api] backtest_dir`) of the data folder, which `deploy-server.sh` creates
+when it is missing. Without the key it stays up and the apps say that the AI is off. The limits of
+what it may spend are in `config/backtest.toml`, `[ai]`; a spend limit of the key itself, set in
+the Anthropic Console, is the one a fault in this code cannot pass.
 
 The feed sets the time of its `state.json` after every request and every pass; a `ready` state
 older than `[chart] feed_answer_timeout_seconds` means the feed stopped without removing it, and
@@ -331,12 +339,13 @@ docker run --rm --pull never --cap-drop ALL --security-opt no-new-privileges --n
 It writes:
 
 - `tickr-api.service` (always on; `docker compose up -d api`), `tickr-chart-feed.service` (always on;
-  `docker compose up -d chart-feed`) and `tickr-{preflight,bot,watchdog,nightly-fetch}`
+  `docker compose up -d chart-feed`), `tickr-backtest-ai.service` (always on; `docker compose up -d
+  backtest-ai`) and `tickr-{preflight,bot,watchdog,nightly-fetch}`
   `.service` + `.timer` (the compose jobs, `--profile jobs`). Timer times and weekdays are
   `[runtime]` `preflight_start_local`, `bot_start_local`, `watchdog_start_local`, `nightly_fetch_start_local` and
   `launch_weekdays`, in `[session] timezone` (America/New_York; `--timezone` overrides it, the deploy passes none, and GET /status `schedule` reads the same zone); a start missed while the server was
   down is not caught up.
-- Every job unit and `tickr-chart-feed.service` have `Requires=` and `After=tickr-secrets.service`, the oneshot unit that writes
+- Every job unit, `tickr-chart-feed.service` and `tickr-backtest-ai.service` have `Requires=` and `After=tickr-secrets.service`, the oneshot unit that writes
   the env file at `/run/tickr/env`. That unit comes from the server bootstrap; this command does
   not render it. Units name the env file by path (`TICKR_ENV_FILE_HOST`), never a value; compose
   mounts it read-only and the entrypoint sources it. The API never mounts it ("The API holds no
@@ -345,7 +354,7 @@ It writes:
   server (below, "Bot restart on the server").
 - `tickr-bot-start.path` and `tickr-bot-start.service`: the app's Start on the server (below,
   "Bot start on the server").
-- `limits.env`: `TICKR_BOT_EXIT_TIMEOUT`, `TICKR_API_MEMORY_LIMIT_MB`, `TICKR_CHART_FEED_ENV_VARIABLES`, `TICKR_TOKEN_DIR`, `TICKR_OTHER_TOKEN_DIR`, `TICKR_NIGHTLY_OUT`,
+- `limits.env`: `TICKR_BOT_EXIT_TIMEOUT`, `TICKR_API_MEMORY_LIMIT_MB`, `TICKR_CHART_FEED_ENV_VARIABLES`, `TICKR_TOKEN_DIR`, `TICKR_OTHER_TOKEN_DIR`, `TICKR_BACKTEST_DIR`, `TICKR_NIGHTLY_OUT`,
   `TICKR_DATA_HOST`, `TICKR_AUTH_SYNC_HOST` and `TICKR_AUTH_SYNC_MOUNT` (tickr-auth's snapshot
   socket folder, `[api] auth_sync_host_dir`, mounted read-only into the API at the folder of
   `[api] auth_sync_socket`; the host folder is tickr-infra's, 2750 tickr-auth with this account's

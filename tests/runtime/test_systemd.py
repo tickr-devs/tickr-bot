@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import tomllib
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import pytest
 
 from tickr import config as config_module
 from tickr.api.schedule import ScheduleSettings
+from tickr.backtest.rules.settings import AI_KEY_VARIABLE
 from tickr.runtime import __main__ as runtime_main
 from tickr.runtime import systemd
 from tickr.runtime.__main__ import main
@@ -97,7 +99,7 @@ def test_templates_hold_no_clock_time(repo):
 def test_every_job_requires_the_secrets_unit_and_holds_no_value(config_path, repo, tmp_path):
     out = tmp_path / "out"
     _render(config_path, out)
-    for job in ("chart-feed", "preflight", "bot", "watchdog", "nightly-fetch"):
+    for job in ("chart-feed", "backtest-ai", "preflight", "bot", "watchdog", "nightly-fetch"):
         text = (out / f"tickr-{job}.service").read_text("utf-8")
         assert "Requires=docker.service tickr-secrets.service\n" in text
         assert "After=docker.service tickr-secrets.service\n" in text
@@ -143,6 +145,68 @@ def test_the_api_gets_no_env_file_and_cannot_see_any_token_folder(repo):
     # Out of host memory, the kernel ends this job, never the bot.
     assert "    oom_score_adj: 1000\n" in nightly
     assert "oom_score_adj" not in _service_block(repo, "bot")
+
+
+def test_the_backtests_ai_gets_its_key_and_its_folder_only(repo):
+    block = _service_block(repo, "backtest-ai")
+    assert "ports:" not in block and '"rules-assistant"' in block
+    assert f"      TICKR_ENV_ONLY: {AI_KEY_VARIABLE}\n" in block
+    folder = "${TICKR_BACKTEST_DIR:?run render-systemd and load its limits.env}"
+    assert [line.strip() for line in block.splitlines() if "target:" in line] == [
+        "target: /app/config/bot.toml", f"target: /app/data/{folder}", "target: /run/tickr/env"]
+    assert f"limits.env}}/{folder}\n" in block and "    oom_score_adj: 1000\n" in block
+    assert '".[webull,assistant]"' in (ROOT / "Dockerfile").read_text("utf-8")
+
+
+def _with_backtest_dir(config_path: Path, name: str) -> config_module.Config:
+    _pinned(config_path)
+    text, count = re.subn(r"(?m)^backtest_dir = .*$", f'backtest_dir = "{name}"',
+                          config_path.read_text("utf-8"))
+    assert count == 1
+    config_path.write_text(text, "utf-8")
+    return config_module.load(config_path)
+
+
+def test_the_backtests_ai_mounts_the_folder_the_config_names(config_path):
+    values = systemd.compose_values(_with_backtest_dir(config_path, "other-days"),
+                                    "/srv/tickr/data", IMAGE)
+    assert values["TICKR_BACKTEST_DIR"] == "other-days"
+
+
+@pytest.mark.parametrize("name", ["a/b", ".", "..", "webull-token-sandbox",
+                                  "webull-token-production", "commands", "control", "models",
+                                  "model_ticks", "chart-feed", "backups", "logs", "decisions",
+                                  "capture", "lab-replay", "api-settled", "massive"])
+def test_a_backtest_folder_its_ai_must_not_mount_is_refused(config_path, name):
+    cfg = _with_backtest_dir(config_path, name)
+    with pytest.raises(config_module.ConfigError, match="backtest_dir"):
+        systemd.compose_values(cfg, "/srv/tickr/data", IMAGE)
+
+
+@pytest.mark.parametrize("name, key", [
+    ("webull-token-sandbox", "[brokers.webull.sandbox] token_dir"),
+    ("massive", "[massive] history_dir"), ("authorization", "[environments.production]")])
+def test_the_refusal_names_the_key_as_bot_toml_does(config_path, name, key):
+    with pytest.raises(config_module.ConfigError, match=re.escape(key)):
+        systemd.compose_values(_with_backtest_dir(config_path, name), "/srv/tickr/data", IMAGE)
+
+
+def _with_commands_dir(config_path: Path, value: str) -> config_module.Config:
+    cfg = _pinned(config_path)
+    return replace(cfg, api=replace(cfg.api, commands_dir=value))
+
+
+@pytest.mark.parametrize("value", ["", "."])
+def test_a_commands_folder_without_a_name_is_not_the_backtests(config_path, value):
+    values = systemd.compose_values(_with_commands_dir(config_path, value),
+                                    "/srv/tickr/data", IMAGE)
+    assert values["TICKR_BACKTEST_DIR"] == "backtest"
+
+
+@pytest.mark.parametrize("value", ["./backtest", "backtest/requests"])
+def test_a_folder_inside_the_backtests_is_refused_by_its_key(config_path, value):
+    with pytest.raises(config_module.ConfigError, match=r"\[api\] commands_dir"):
+        systemd.compose_values(_with_commands_dir(config_path, value), "/srv/tickr/data", IMAGE)
 
 
 def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path, repo,
@@ -451,7 +515,8 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
         '    echo "PathExists=$data/control/start-request" > "$out/tickr-bot-start.path"\n'
         '    : > "$out/ports.env"\n'
         '    printf "TICKR_BOT_EXIT_TIMEOUT=1\\nTICKR_TOKEN_DIR=%s\\nTICKR_OTHER_TOKEN_DIR=%s\\n'
-        'TICKR_IMAGE=%s\\n" "${ACTIVE_TOKEN_DIR-token-a}" "${OTHER_TOKEN_DIR-token-b}" \\\n'
+        'TICKR_BACKTEST_DIR=%s\\nTICKR_IMAGE=%s\\n" '
+        '"${ACTIVE_TOKEN_DIR-token-a}" "${OTHER_TOKEN_DIR-token-b}" "${BACKTEST_DIR-past}" \\\n'
         '      "${RENDER_IMAGE:-$image}" > "$out/limits.env"\n'
         '    [ -z "${KEY_FILE:-}" ] || printf "TICKR_KEY_FILES=%s\\nTICKR_KEY_NAMES=A,B\\n" '
         '"$KEY_FILE" >> "$out/limits.env"\n'
@@ -716,10 +781,14 @@ def test_deploy_script_installs_the_units_when_flat(tmp_path):
     control = tmp_path / "data" / "control"
     assert control.is_dir() and stat.S_IMODE(control.stat().st_mode) == 0o700
     assert control.stat().st_uid == os.getuid()
+    # The backtest's AI comes back after a reboot and runs the new release.
+    assert re.search(r"(?m)^enable .*tickr-backtest-ai\.service", log)
+    assert re.search(r"(?m)^restart .*tickr-backtest-ai\.service", log)
     # The bot unit is never started or restarted by a deploy.
     assert not re.search(r"(start|restart) .*tickr-bot\.service", log)
-    # Both token folders exist before the API's tmpfs masks them (Docker would make them root's).
-    for name in ("token-a", "token-b"):
+    # Both token folders exist before the API's tmpfs masks them (Docker would make them root's),
+    # and so does the backtest's folder before its AI mounts it.
+    for name in ("token-a", "token-b", "past"):
         folder = tmp_path / "data" / name
         assert folder.is_dir() and stat.S_IMODE(folder.stat().st_mode) == 0o700
         assert folder.stat().st_uid == os.getuid()
@@ -819,6 +888,35 @@ def test_deploy_script_refuses_a_token_folder_it_cannot_hide(tmp_path, extra, ma
         target.write_text("", "utf-8")
     done = _deploy(tmp_path, flat=True, **extra)
     assert done.returncode == 1 and "refused: token-dir-unsafe" in done.stderr
+    assert list((tmp_path / "units").iterdir()) == []
+    assert not (tmp_path / "systemctl.log").exists()
+
+
+def test_deploy_script_keeps_an_existing_backtest_folder_as_it_is(tmp_path):
+    past = tmp_path / "data" / "past"
+    past.mkdir(parents=True, mode=0o700)
+    (past / "kept").write_text("x", "utf-8")
+    done = _deploy(tmp_path, flat=True)
+    assert done.returncode == 0, done.stderr
+    assert (past / "kept").read_text("utf-8") == "x"
+
+
+@pytest.mark.parametrize("extra, make", [
+    ({"BACKTEST_DIR": ""}, None),
+    ({"BACKTEST_DIR": "../x"}, None),
+    ({}, "link"),
+    ({}, "file"),
+])
+def test_deploy_script_refuses_a_backtest_folder_it_cannot_mount(tmp_path, extra, make):
+    (tmp_path / "data").mkdir()
+    target = tmp_path / "data" / "past"
+    if make == "link":
+        (tmp_path / "elsewhere").mkdir()
+        target.symlink_to(tmp_path / "elsewhere")
+    elif make == "file":
+        target.write_text("", "utf-8")
+    done = _deploy(tmp_path, flat=True, **extra)
+    assert done.returncode == 1 and "refused: backtest-dir-unsafe" in done.stderr
     assert list((tmp_path / "units").iterdir()) == []
     assert not (tmp_path / "systemctl.log").exists()
 
@@ -954,6 +1052,7 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
                         f"TICKR_CHART_FEED_ENV_VARIABLES={cfg.massive.api_key_variable}\n"
                         f"TICKR_TOKEN_DIR={cfg.connection.token_dir}\n"
                         "TICKR_OTHER_TOKEN_DIR=webull-token-production\n"
+                        f"TICKR_BACKTEST_DIR={cfg.api.backtest_dir}\n"
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"
                         f"TICKR_NIGHTLY_ENV_VARIABLES={cfg.massive.api_key_variable}\n"
                         "TICKR_DATA_HOST=/srv/tickr/data\n"
@@ -1107,8 +1206,8 @@ def test_the_compose_project_name_is_tickr_and_data_is_the_host_folder():
     # No Docker named volume: the host units see the containers' data folder.
     assert not re.search(r"(?m)^volumes:", compose)
     # Five volume lists hold it (x-tickr, x-with-env, x-with-key, api, chart-feed): a merged list is
-    # replaced, never extended.
-    assert compose.count("source: ${TICKR_DATA_HOST:?") == 5
+    # replaced, never extended. backtest-ai mounts one folder of it.
+    assert len(re.findall(r"source: \$\{TICKR_DATA_HOST:\?[^}]*\}\n", compose)) == 5
     assert compose.count("target: /app/data\n") == 5
 
 
@@ -1385,6 +1484,7 @@ COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_API_MEMORY_LIMIT_MB": "1024", "TICKR_CHART_FEED_ENV_VARIABLES": "K,S",
                   "TICKR_TOKEN_DIR": "webull-token-sandbox",
                   "TICKR_OTHER_TOKEN_DIR": "webull-token-production",
+                  "TICKR_BACKTEST_DIR": "backtest",
                   "TICKR_NIGHTLY_OUT": "data/backtest",
                   "TICKR_NIGHTLY_ENV_VARIABLES": "M",
                   "TICKR_DATA_HOST": "/srv/tickr/data",
