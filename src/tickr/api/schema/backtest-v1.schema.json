@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tickr:backtest-v1",
+  "title": "BacktestV1",
+  "type": "object",
+  "properties": {
+    "days": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "rose": {
+            "type": "integer"
+          },
+          "fell": {
+            "type": "integer"
+          },
+          "stocks": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "day",
+          "rose",
+          "fell",
+          "stocks"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "limits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "group": {
+            "type": "string",
+            "enum": [
+              "entry",
+              "exit",
+              "money"
+            ]
+          },
+          "rule": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "usd",
+              "percent",
+              "times",
+              "minutes",
+              "count",
+              "time",
+              "flag"
+            ]
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "low": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "high": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "group",
+          "rule",
+          "unit",
+          "optional",
+          "low",
+          "high",
+          "step",
+          "start"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "sets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "about": {
+            "type": "string"
+          },
+          "built_in": {
+            "type": "boolean"
+          },
+          "from_ai": {
+            "type": "boolean"
+          },
+          "saved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rules": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "group": {
+                      "type": "string",
+                      "enum": [
+                        "entry",
+                        "exit",
+                        "money"
+                      ]
+                    },
+                    "rule": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "group",
+                    "rule",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "about",
+          "built_in",
+          "from_ai",
+          "saved_at",
+          "rules"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "available_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "api_version": {
+      "type": "integer",
+      "const": 1
+    }
+  },
+  "required": [
+    "days",
+    "limits",
+    "sets",
+    "available_at",
+    "api_version"
+  ],
+  "additionalProperties": false
+}

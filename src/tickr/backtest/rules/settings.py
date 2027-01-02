@@ -1,4 +1,4 @@
-"""The numbers of `config/simulation.toml`. Missing or unknown keys, wrong types and values out of
+"""The numbers of `config/backtest.toml`. Missing or unknown keys, wrong types and values out of
 range are refused (`settings_invalid`)."""
 
 from __future__ import annotations
@@ -6,13 +6,16 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass, fields
 from datetime import date, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from tickr.simulation.errors import SimulationRefused
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.settings import TABLES
 
 MINUTES_PER_HOUR = 60
 HOURS_PER_DAY = 24
+MAX_NICENESS = 19  # POSIX nice range for an unprivileged increment
+MIN_LINE_POINTS = 2  # a line has two ends
 # The times of [days], in the order they come in a day.
 TIMES = ("first_minute", "regular_open", "early_close", "regular_close", "end_minute")
 
@@ -39,6 +42,13 @@ class DaySettings:
 class RunSettings:
     """Each field is the key of the same name in [runs]; its comment there says what it is."""
 
+    folder: str
+    run_niceness: int
+    backtest_outside_session_only: bool
+    line_points: int
+    trades_per_answer: int
+    backtest_request_bytes: int
+    curve_trades: int
     results_mb: int
     saved_sets: int
     title_characters: int
@@ -51,8 +61,8 @@ class Settings:
     runs: RunSettings
 
 
-def _bad(key: str, why: str) -> SimulationRefused:
-    return SimulationRefused("settings_invalid", f"[days] {key} {why}")
+def _bad(key: str, why: str) -> BacktestRefused:
+    return BacktestRefused("settings_invalid", f"[days] {key} {why}")
 
 
 def _day(key: str, raw: Any) -> date:
@@ -81,8 +91,8 @@ def _positive(key: str, raw: Any) -> float:
 def _table(data: dict[str, Any], name: str, kind: type) -> dict[str, Any]:
     table, known = data.get(name), {f.name for f in fields(kind)}
     if not isinstance(table, dict) or set(table) != known:
-        raise SimulationRefused("settings_invalid",
-                                f"[{name}] must hold exactly {sorted(known)}")
+        raise BacktestRefused("settings_invalid",
+                              f"[{name}] must hold exactly {sorted(known)}")
     return table
 
 
@@ -107,14 +117,20 @@ def _days(table: dict[str, Any]) -> DaySettings:
 
 
 def _runs(table: dict[str, Any]) -> RunSettings:
-    if not all(type(v) is int and v > 0 for v in table.values()):
-        raise SimulationRefused("settings_invalid", "[runs] must hold whole numbers above zero")
+    for f in fields(RunSettings):
+        value = table[f.name]
+        if type(value).__name__ != f.type or (f.type == "int" and value <= 0):
+            raise BacktestRefused("settings_invalid", f"[runs] {f.name}")
+    folder = PurePosixPath(table["folder"])
+    if folder.is_absolute() or ".." in folder.parts or not folder.parts \
+            or table["run_niceness"] > MAX_NICENESS or table["line_points"] < MIN_LINE_POINTS:
+        raise BacktestRefused("settings_invalid", "[runs] folder, run_niceness or line_points")
     return RunSettings(**table)
 
 
 def settings_from_mapping(data: dict[str, Any]) -> Settings:
-    if set(data) != {"days", "runs"}:
-        raise SimulationRefused("settings_invalid", "must hold exactly [days] and [runs]")
+    if set(data) != TABLES:
+        raise BacktestRefused("settings_invalid", f"must hold exactly {sorted(TABLES)}")
     return Settings(_days(_table(data, "days", DaySettings)),
                     _runs(_table(data, "runs", RunSettings)))
 
@@ -124,6 +140,6 @@ def load_settings(path: Path) -> Settings:
         with open(path, "rb") as handle:
             data = tomllib.load(handle)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise SimulationRefused("settings_invalid",
-                                f"{path.name}: {type(exc).__name__}") from exc
+        raise BacktestRefused("settings_invalid",
+                              f"{path.name}: {type(exc).__name__}") from exc
     return settings_from_mapping(data)

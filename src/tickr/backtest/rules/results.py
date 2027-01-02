@@ -1,11 +1,11 @@
-"""What several simulated days add up to."""
+"""What several backtested days add up to."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from tickr.simulation.engine import DayResult
+from tickr.backtest.rules.engine import DayResult
 
 
 @dataclass(frozen=True)

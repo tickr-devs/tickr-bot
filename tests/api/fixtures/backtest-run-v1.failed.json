@@ -1,0 +1,114 @@
+{
+  "key": "b4c711fb1885867ab12cfa344527dd5a",
+  "rules": [
+    {
+      "group": "entry",
+      "rule": "rise_percent",
+      "value": "10"
+    },
+    {
+      "group": "entry",
+      "rule": "price_usd",
+      "value": "1"
+    },
+    {
+      "group": "entry",
+      "rule": "traded_usd",
+      "value": "5000000"
+    },
+    {
+      "group": "entry",
+      "rule": "volume_times",
+      "value": "2"
+    },
+    {
+      "group": "entry",
+      "rule": "from_time",
+      "value": "09:35"
+    },
+    {
+      "group": "entry",
+      "rule": "to_time",
+      "value": "15:30"
+    },
+    {
+      "group": "entry",
+      "rule": "buys_per_stock",
+      "value": "1"
+    },
+    {
+      "group": "exit",
+      "rule": "stop_percent",
+      "value": "3"
+    },
+    {
+      "group": "exit",
+      "rule": "flat_time",
+      "value": "15:55"
+    },
+    {
+      "group": "money",
+      "rule": "cash_usd",
+      "value": "20000"
+    },
+    {
+      "group": "money",
+      "rule": "position_usd",
+      "value": "1000"
+    },
+    {
+      "group": "money",
+      "rule": "positions",
+      "value": "20"
+    },
+    {
+      "group": "money",
+      "rule": "day_loss_usd",
+      "value": "5000"
+    },
+    {
+      "group": "money",
+      "rule": "slippage_percent",
+      "value": "0.1"
+    },
+    {
+      "group": "money",
+      "rule": "volume_share_percent",
+      "value": "10"
+    }
+  ],
+  "first_day": "2024-01-04",
+  "last_day": "2024-01-05",
+  "state": "failed",
+  "days_total": 2,
+  "days_done": 0,
+  "available_at": null,
+  "cause": "day_unreadable: 2024-01-05: stock",
+  "summary": {
+    "days": 0,
+    "days_in_plus": 0,
+    "buys": 0,
+    "won": 0,
+    "net_usd": "0.00",
+    "gained_usd": "0.00",
+    "lost_usd": "0.00",
+    "slippage_usd": "0.00",
+    "deepest_fall_usd": "0.00",
+    "without_best_usd": "0.00",
+    "best_left_out": 3
+  },
+  "days": [],
+  "exits": [],
+  "closed_up_usd": "0.00",
+  "closed_down_usd": "0.00",
+  "curve": [],
+  "api_version": 1,
+  "cause_codes": [
+    {
+      "code": "backtest_day_unreadable",
+      "params": {
+        "detail": "2024-01-05: stock"
+      }
+    }
+  ]
+}

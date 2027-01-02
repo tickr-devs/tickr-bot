@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tickr:backtest-run-v1",
+  "title": "BacktestRunV1",
+  "type": "object",
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "group": {
+            "type": "string",
+            "enum": [
+              "entry",
+              "exit",
+              "money"
+            ]
+          },
+          "rule": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "group",
+          "rule",
+          "value"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "first_day": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "last_day": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "running",
+        "done",
+        "failed"
+      ]
+    },
+    "days_total": {
+      "type": "integer"
+    },
+    "days_done": {
+      "type": "integer"
+    },
+    "available_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cause": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "days": {
+          "type": "integer"
+        },
+        "days_in_plus": {
+          "type": "integer"
+        },
+        "buys": {
+          "type": "integer"
+        },
+        "won": {
+          "type": "integer"
+        },
+        "net_usd": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "gained_usd": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "lost_usd": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "slippage_usd": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "deepest_fall_usd": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "without_best_usd": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "best_left_out": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "days",
+        "days_in_plus",
+        "buys",
+        "won",
+        "net_usd",
+        "gained_usd",
+        "lost_usd",
+        "slippage_usd",
+        "deepest_fall_usd",
+        "without_best_usd",
+        "best_left_out"
+      ],
+      "additionalProperties": false
+    },
+    "days": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "buys": {
+            "type": "integer"
+          },
+          "net_usd": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        },
+        "required": [
+          "day",
+          "buys",
+          "net_usd"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "exits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "exit": {
+            "type": "string",
+            "enum": [
+              "stop",
+              "trail",
+              "target",
+              "below_vwap",
+              "trend_down",
+              "after_minutes",
+              "flat_time",
+              "last_trade"
+            ]
+          },
+          "trades": {
+            "type": "integer"
+          },
+          "net_usd": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        },
+        "required": [
+          "exit",
+          "trades",
+          "net_usd"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "closed_up_usd": {
+      "type": "string",
+      "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+    },
+    "closed_down_usd": {
+      "type": "string",
+      "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+    },
+    "curve": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+          },
+          "total_usd": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        },
+        "required": [
+          "at",
+          "total_usd"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "api_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "cause_codes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "code",
+          "params"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "key",
+    "rules",
+    "first_day",
+    "last_day",
+    "state",
+    "days_total",
+    "days_done",
+    "available_at",
+    "cause",
+    "summary",
+    "days",
+    "exits",
+    "closed_up_usd",
+    "closed_down_usd",
+    "curve",
+    "api_version"
+  ],
+  "additionalProperties": false
+}

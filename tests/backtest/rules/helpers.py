@@ -1,4 +1,4 @@
-"""Made-up market days for the simulation tests, written in the minute files' format."""
+"""Made-up market days for the backtest tests, written in the minute files' format."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ import json
 from datetime import date, datetime, time
 from pathlib import Path
 
+from tickr.backtest.rules.book import load_book
+from tickr.backtest.rules.settings import load_settings
 from tickr.calendar import NEW_YORK
-from tickr.simulation.rules import load_book
-from tickr.simulation.settings import load_settings
 
-ROOT = Path(__file__).resolve().parents[2]
-ALL_SETTINGS = load_settings(ROOT / "config" / "simulation.toml")
+ROOT = Path(__file__).resolve().parents[3]
+ALL_SETTINGS = load_settings(ROOT / "config" / "backtest.toml")
 SETTINGS = ALL_SETTINGS.days
 BEFORE, DAY, NEXT = date(2024, 1, 3), date(2024, 1, 4), date(2024, 1, 5)
 # (minute, open, high, low, close, shares)
@@ -48,7 +48,7 @@ def write_lists(folder: Path, types: list[str], splits: list[tuple[str, date, in
     return t, s
 
 
-BOOK_FILE = ROOT / "config" / "simulation-rules.toml"
+BOOK_FILE = ROOT / "config" / "backtest-rules.toml"
 BOOK = load_book(BOOK_FILE)
 # A small set most engine tests start from: no slippage, so the prices in a test are exact.
 RULES = {

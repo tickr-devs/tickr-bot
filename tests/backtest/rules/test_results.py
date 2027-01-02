@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from tickr.simulation.engine import DayResult, Trade
-from tickr.simulation.results import summarise
+from tickr.backtest.rules.engine import DayResult, Trade
+from tickr.backtest.rules.results import summarise
 
 
 def day(name: str, *nets: float) -> DayResult:

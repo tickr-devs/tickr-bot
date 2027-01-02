@@ -24,11 +24,11 @@ from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
-from tickr.simulation.days import day_path, read_day, refuse_sealed_day
-from tickr.simulation.engine import ENGINE, DayResult, NotBought, Trade, run_day
-from tickr.simulation.errors import SimulationRefused
-from tickr.simulation.files import write_whole
-from tickr.simulation.rules import RuleBook, Rules, rules_as_mapping
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.book import RuleBook, Rules, rules_as_mapping
+from tickr.backtest.rules.days import day_path, read_day, refuse_sealed_day
+from tickr.backtest.rules.engine import ENGINE, DayResult, NotBought, Trade, run_day
+from tickr.backtest.rules.files import write_whole
 
 # Only folders named like a key are ever deleted, whatever the folder is set to.
 KEY = re.compile(r"[0-9a-f]{32}")
@@ -45,7 +45,7 @@ def _source(days: Path, day: date) -> list[int]:
     try:
         stat = day_path(days, day).stat()
     except OSError as exc:
-        raise SimulationRefused("day_missing", day.isoformat()) from exc
+        raise BacktestRefused("day_missing", day.isoformat()) from exc
     return [stat.st_size, stat.st_mtime_ns]
 
 
@@ -70,14 +70,14 @@ class ResultStore:
         self.folder = folder
         self.limit = limit_mb * BYTES_PER_MB
 
-    def _path(self, key: str, day: date) -> Path:
+    def path(self, key: str, day: date) -> Path:
         return self.folder / key / f"{day.isoformat()}.json.gz"
 
     def read(self, days: Path, key: str, day: date) -> DayResult | None:
         """None when it has to be calculated. A sealed day is refused, kept or not."""
         refuse_sealed_day(day)
         try:
-            raw = json.loads(gzip.decompress(self._path(key, day).read_bytes()))
+            raw = json.loads(gzip.decompress(self.path(key, day).read_bytes()))
             if raw["source"] != _source(days, day):
                 return None
             found = raw["result"]
@@ -94,7 +94,7 @@ class ResultStore:
     def write(self, key: str, day: date, source: list[int], result: DayResult) -> None:
         refuse_sealed_day(day)
         text = json.dumps({"source": source, "result": asdict(result)}, separators=(",", ":"))
-        write_whole(self._path(key, day), gzip.compress(text.encode(), mtime=0))
+        write_whole(self.path(key, day), gzip.compress(text.encode(), mtime=0))
 
     def touch(self, key: str) -> None:
         """Marks the key as used now, for `trim`."""
@@ -122,7 +122,7 @@ class ResultStore:
                 total -= size - left
 
 
-def simulate(days: Path, store: ResultStore, rules: Rules, book: RuleBook,
+def backtest(days: Path, store: ResultStore, rules: Rules, book: RuleBook,
              wanted: Iterable[date]) -> int:
     """Calculates the days that have no result yet; returns how many it did. The folder is trimmed
     after a refused day too: the days before it have left their results."""

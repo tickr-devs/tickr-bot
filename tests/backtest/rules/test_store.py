@@ -13,13 +13,13 @@ from pathlib import Path
 
 import pytest
 
+from tickr.backtest.__main__ import main
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.book import book_from_mapping, parse_rules, rules_as_mapping
+from tickr.backtest.rules.days import day_path, write_day
+from tickr.backtest.rules.sets import SavedSets
+from tickr.backtest.rules.store import ResultStore, backtest, rules_key
 from tickr.research.sealed import SealedWindowRefused
-from tickr.simulation.__main__ import main
-from tickr.simulation.days import day_path, write_day
-from tickr.simulation.errors import SimulationRefused
-from tickr.simulation.rules import book_from_mapping, parse_rules, rules_as_mapping
-from tickr.simulation.sets import SavedSets
-from tickr.simulation.store import ResultStore, rules_key, simulate
 
 from .helpers import ALL_SETTINGS, BOOK, BOOK_FILE, DAY, NEXT, ROOT, RULES
 from .test_engine import HEADER, SIGNAL, stock
@@ -39,23 +39,23 @@ def days(tmp_path):
 
 def test_a_result_is_calculated_once_and_read_back_equal(days, tmp_path):
     store = ResultStore(tmp_path / "results", 1)
-    assert simulate(days, store, PARSED, BOOK, [DAY, NEXT]) == 2
-    assert simulate(days, store, PARSED, BOOK, [DAY, NEXT]) == 0
+    assert backtest(days, store, PARSED, BOOK, [DAY, NEXT]) == 2
+    assert backtest(days, store, PARSED, BOOK, [DAY, NEXT]) == 0
     found = store.read(days, rules_key(PARSED, BOOK), DAY)
     assert found.net_usd == pytest.approx(83) and found.trades[0].symbol == "AAA"
     assert found.not_bought[0].cause == "late"
     fresh = ResultStore(tmp_path / "other", 1)
-    simulate(days, fresh, PARSED, BOOK, [DAY])
+    backtest(days, fresh, PARSED, BOOK, [DAY])
     assert fresh.read(days, rules_key(PARSED, BOOK), DAY) == found
 
 
 def test_a_damaged_result_and_a_day_imported_again_are_calculated_again(days, tmp_path):
     store, key = ResultStore(tmp_path / "results", 1), rules_key(PARSED, BOOK)
-    simulate(days, store, PARSED, BOOK, [DAY, NEXT])
+    backtest(days, store, PARSED, BOOK, [DAY, NEXT])
     (tmp_path / "results" / key / f"{DAY}.json.gz").write_bytes(b"cut")
     os.utime(day_path(days, NEXT), ns=(1, 1))
     assert store.read(days, key, DAY) is None and store.read(days, key, NEXT) is None
-    assert simulate(days, store, PARSED, BOOK, [DAY, NEXT]) == 2
+    assert backtest(days, store, PARSED, BOOK, [DAY, NEXT]) == 2
 
 
 def test_the_key_follows_the_rules_and_the_indicator_lengths():
@@ -69,18 +69,18 @@ def test_the_key_follows_the_rules_and_the_indicator_lengths():
 
 def test_the_key_follows_the_engine(monkeypatch):
     before = rules_key(PARSED, BOOK)
-    monkeypatch.setattr("tickr.simulation.store.ENGINE", "another")
+    monkeypatch.setattr("tickr.backtest.rules.store.ENGINE", "another")
     assert rules_key(PARSED, BOOK) != before
 
 
 def test_a_kept_result_of_a_sealed_day_is_refused(days, tmp_path, monkeypatch):
     store, key = ResultStore(tmp_path / "results", 1), rules_key(PARSED, BOOK)
-    simulate(days, store, PARSED, BOOK, [DAY])
+    backtest(days, store, PARSED, BOOK, [DAY])
     result = store.read(days, key, DAY)
 
     def sealed(*_args, **_kwargs):
-        raise SealedWindowRefused("simulation day", DAY)
-    monkeypatch.setattr("tickr.simulation.days.refuse_sealed", sealed)
+        raise SealedWindowRefused("backtest day", DAY)
+    monkeypatch.setattr("tickr.backtest.rules.days.refuse_sealed", sealed)
     assert cause(lambda: store.read(days, key, DAY)) == "sealed_window"
     assert cause(lambda: store.write(key, DAY, [1, 1], result)) == "sealed_window"
 
@@ -94,10 +94,10 @@ def _old(folder, name, age):
 def test_reading_kept_results_counts_as_use(days, tmp_path):
     folder = tmp_path / "results"
     store, key = ResultStore(folder, 1), rules_key(PARSED, BOOK)
-    simulate(days, store, PARSED, BOOK, [DAY])
+    backtest(days, store, PARSED, BOOK, [DAY])
     os.utime(folder / key, ns=(1, 1))
     _old(folder, "a" * 32, 2)
-    assert simulate(days, store, PARSED, BOOK, [DAY]) == 0
+    assert backtest(days, store, PARSED, BOOK, [DAY]) == 0
     _old(folder, "b" * 32, 3)
     store.trim("b" * 32)
     assert {p.name for p in folder.iterdir()} == {key, "b" * 32}
@@ -109,7 +109,7 @@ def test_a_refused_day_still_leaves_the_folder_within_its_limit(days, tmp_path):
         _old(folder, name * 32, age)
     day_path(days, NEXT).write_bytes(b"cut")
     store = ResultStore(folder, 1)
-    assert cause(lambda: simulate(days, store, PARSED, BOOK, [DAY, NEXT])) == "day_unreadable"
+    assert cause(lambda: backtest(days, store, PARSED, BOOK, [DAY, NEXT])) == "day_unreadable"
     assert {p.name for p in folder.iterdir()} == {"b" * 32, rules_key(PARSED, BOOK)}
 
 
@@ -176,11 +176,11 @@ def test_the_command_runs_a_range_and_refuses_bad_input(days, tmp_path, capsys):
     rules.write_text(json.dumps(RULES))
 
     def command(first=DAY, last=NEXT) -> int:
-        return main(["--config", str(ROOT / "config" / "bot.toml"), "run", "--days", str(days),
-                     "--results", str(tmp_path / "r"), "--rules", str(rules),
+        return main(["--config", str(ROOT / "config" / "bot.toml"), "rules-run",
+                     "--days", str(days), "--results", str(tmp_path / "r"), "--rules", str(rules),
                      "--from", str(first), "--to", str(last)])
-    assert command() == 0 and "simulated 2 days" in capsys.readouterr().out
-    assert command() == 0 and "simulated 0 days" in capsys.readouterr().out
+    assert command() == 0 and "backtested 2 days" in capsys.readouterr().out
+    assert command() == 0 and "backtested 0 days" in capsys.readouterr().out
     assert command(date(2024, 2, 1), date(2024, 2, 2)) == 2
     assert "day_missing" in capsys.readouterr().err
     assert command(last=date(2027, 1, 1)) == 2
@@ -197,7 +197,7 @@ def sets(tmp_path):
 
 
 def cause(call) -> str:
-    with pytest.raises(SimulationRefused) as caught:
+    with pytest.raises(BacktestRefused) as caught:
         call()
     return caught.value.cause
 
@@ -208,7 +208,7 @@ def cause(call) -> str:
     ("Wide\x00stop", "title: a character that cannot be shown"),
     ("Wide\u202estop", "title: a character that cannot be shown")])
 def test_a_title_is_refused_with_its_own_reason(sets, title, says):
-    with pytest.raises(SimulationRefused, match=says):
+    with pytest.raises(BacktestRefused, match=says):
         sets.save(title, "", PARSED, NOW)
 
 

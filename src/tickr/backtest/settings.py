@@ -3,7 +3,7 @@
 Exactly the keys in `KEYS` under `[backtest]`; missing, unknown, mistyped or out-of-range values
 are refused. Platform values (universe lists, request sizes, risk limits) are read from
 `config/bot.toml`, simulation values from `config/replay.toml`, never duplicated. Liquidity rules
-are the strategy's own.
+are the strategy's own. The other tables are the backtest of rules' (rules/settings.py).
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ from typing import Any
 
 from tickr.backtest.errors import BacktestError
 
+# The tables of the file; each of the two loaders checks its own.
+TABLES = frozenset({"backtest", "days", "runs"})
 KEYS = frozenset({
     "gainer_change_percent",
     "max_pool_per_day",
@@ -92,8 +94,8 @@ def _number(key: str, raw: Any) -> Decimal:
 
 
 def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
-    if set(data) != {"backtest"} or not isinstance(data["backtest"], dict):
-        raise BacktestError("settings must contain exactly one table: [backtest]")
+    if set(data) != TABLES or not isinstance(data["backtest"], dict):
+        raise BacktestError(f"settings must contain exactly the tables {sorted(TABLES)}")
     table = data["backtest"]
     missing, unknown = sorted(KEYS - set(table)), sorted(set(table) - KEYS)
     if missing or unknown:

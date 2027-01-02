@@ -441,6 +441,15 @@ def test_a_start_longer_than_the_window_is_refused():
         settings_from_mapping(table)
 
 
+def test_a_settings_file_with_a_table_missing_or_unknown_is_refused():
+    with open(ROOT / "config" / "backtest.toml", "rb") as handle:
+        tables = tomllib.load(handle)
+    settings_from_mapping(tables)
+    for wrong in ({k: v for k, v in tables.items() if k != "runs"}, {**tables, "more": {}}):
+        with pytest.raises(BacktestError, match="exactly the tables"):
+            settings_from_mapping(wrong)
+
+
 def test_a_second_nightly_start_is_refused_and_leaves_the_folder_alone(
         tmp_path, monkeypatch, capsys):
     from tickr.backtest import __main__ as cli

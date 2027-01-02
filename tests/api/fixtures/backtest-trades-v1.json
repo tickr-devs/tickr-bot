@@ -1,0 +1,42 @@
+{
+  "key": "b4c711fb1885867ab12cfa344527dd5a",
+  "first_day": "2024-01-04",
+  "last_day": "2024-01-05",
+  "order": "best",
+  "total": 4,
+  "trades": [
+    {
+      "day": "2024-01-04",
+      "symbol": "ABCD",
+      "signal_at": "2024-01-04T14:37:00.000Z",
+      "bought_at": "2024-01-04T14:38:00.000Z",
+      "buy_price": "11.2112",
+      "shares": 89,
+      "sold_at": "2024-01-04T14:48:00.000Z",
+      "sell_price": "12.2877",
+      "exit": "last_trade",
+      "net_usd": "95.81",
+      "slippage_usd": "2.09",
+      "change_percent": "23.00",
+      "highest_price": "12.3200",
+      "stops": []
+    },
+    {
+      "day": "2024-01-05",
+      "symbol": "EFGH",
+      "signal_at": "2024-01-05T14:37:00.000Z",
+      "bought_at": "2024-01-05T14:38:00.000Z",
+      "buy_price": "11.2112",
+      "shares": 89,
+      "sold_at": "2024-01-05T14:48:00.000Z",
+      "sell_price": "12.2877",
+      "exit": "last_trade",
+      "net_usd": "95.81",
+      "slippage_usd": "2.09",
+      "change_percent": "23.00",
+      "highest_price": "12.3200",
+      "stops": []
+    }
+  ],
+  "api_version": 1
+}

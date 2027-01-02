@@ -582,9 +582,83 @@
   "authorization_missing": [
    []
   ],
+  "backtest_cannot_start": [
+   [
+    "error"
+   ]
+  ],
+  "backtest_day_missing": [
+   [
+    "days"
+   ]
+  ],
+  "backtest_day_sealed": [
+   [
+    "day"
+   ]
+  ],
+  "backtest_day_unreadable": [
+   [
+    "detail"
+   ]
+  ],
   "backtest_refused": [
    [
     "detail"
+   ]
+  ],
+  "backtest_rules_invalid": [
+   [
+    "detail"
+   ]
+  ],
+  "backtest_rules_missing": [
+   []
+  ],
+  "backtest_set_changed": [
+   []
+  ],
+  "backtest_set_characters": [
+   [
+    "field"
+   ]
+  ],
+  "backtest_set_empty": [
+   [
+    "field"
+   ]
+  ],
+  "backtest_set_invalid": [
+   [
+    "field",
+    "most"
+   ]
+  ],
+  "backtest_set_missing": [
+   []
+  ],
+  "backtest_set_title_taken": [
+   []
+  ],
+  "backtest_sets_full": [
+   [
+    "most"
+   ]
+  ],
+  "backtest_sets_unreadable": [
+   [
+    "detail"
+   ]
+  ],
+  "backtest_settings_invalid": [
+   [
+    "detail"
+   ]
+  ],
+  "backtest_stock_missing": [
+   [
+    "day",
+    "symbol"
    ]
   ],
   "bars_end": [

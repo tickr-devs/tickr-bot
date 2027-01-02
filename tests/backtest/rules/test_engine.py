@@ -6,11 +6,11 @@ import copy
 
 import pytest
 
-from tickr.simulation.days import FORMAT, Bar, DayHeader, Stock
-from tickr.simulation.engine import run_day
-from tickr.simulation.errors import SimulationRefused
-from tickr.simulation.lines import Lines, conditions
-from tickr.simulation.rules import parse_rules
+from tickr.backtest.errors import BacktestRefused
+from tickr.backtest.rules.book import parse_rules
+from tickr.backtest.rules.days import FORMAT, Bar, DayHeader, Stock
+from tickr.backtest.rules.engine import run_day
+from tickr.backtest.rules.lines import Lines, conditions
 
 from .helpers import BOOK, RULES, Row, flat
 
@@ -180,7 +180,7 @@ def test_a_stock_never_bought_names_its_closest_minute():
 
 def test_rules_below_the_floors_of_the_day_file_are_refused():
     header = DayHeader(**{**HEADER.__dict__, "min_high_percent": 12.0})
-    with pytest.raises(SimulationRefused) as caught:
+    with pytest.raises(BacktestRefused) as caught:
         run([stock(SIGNAL)], header)
     assert caught.value.cause == "rules_invalid" and "rise_percent" in caught.value.detail
 

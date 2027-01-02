@@ -138,6 +138,7 @@ from tickr.runtime.alerts import AlertKind
 from tickr.settings_schema import Applies, Cause, Compare, Kind, Loosens, Unit
 from tickr.strategy.base import Verdict
 
+from . import backtest_samples
 from .samples import POSITION, T0, account, entry, run_facts, served, status
 from .schema_check import errors
 
@@ -894,6 +895,7 @@ def documents() -> dict[str, object]:
                        "flatten", "read after stop-bot cmd-7: the bot is stopping")), None),
         "day-events-v1.empty": DayEventsV1(
             T0.date(), (), "the bot has not created its database yet"),
+        **backtest_samples.documents(),
         # Saturday: the last 20 sessions replayed for the active version, then compared with
         # the price-action-v2 candidate over the same window; both SIMULATED.
         "lab-replay-v1": LabReplayV1(
