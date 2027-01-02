@@ -17,7 +17,7 @@ regular_close = "16:00"
 early_close = "13:00"
 # A stock is in the day file when its highest price is at least this many percent above the previous close; written into the file's header, because the file does not hold every stock a rule asking for less could buy; percent; read by simulation/importer.py.
 min_high_percent = 5
-# Stocks with the deepest fall at the regular close that are in the day file too, for the list of losers; count; read by simulation/importer.py.
+# Stocks with the deepest fall at the close (the last regular minute traded, or the last minute of all without one) that are in the day file too, for the list of losers; count; read by simulation/importer.py.
 losers_kept = 40
 # A stock whose highest price of the day is below this is left out; US dollars; read by simulation/importer.py.
 min_price_usd = 1
