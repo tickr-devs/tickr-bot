@@ -156,6 +156,11 @@ class Chat:
         self._listening(UNREADABLE)
         self._request(uuid.uuid4().hex, {"kind": CLEAR})
 
+    def renewable(self) -> bool:
+        """Whether a new chat can be started: there is something to forget, or to get out of."""
+        cause = self.cause()
+        return cause == UNREADABLE or cause is None and bool(self.shown())
+
     def shown(self) -> list[Answer]:
         """The chat as it will be once the waiting requests are taken. Empty while `cause` says
         that it cannot be read."""

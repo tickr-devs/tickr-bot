@@ -304,7 +304,8 @@ def test_a_wrong_question_is_refused(make, text, more):
 
 @pytest.mark.parametrize("letter", ["\U0001f4c8", "\x01"])
 def test_a_question_too_large_for_its_file_is_refused(make, letter):
-    worker = make()
+    worker = make(settings=dataclasses.replace(ALL_SETTINGS, runs=dataclasses.replace(
+        ALL_SETTINGS.runs, backtest_request_bytes=8000)))
     with pytest.raises(BacktestRefused, match="question_invalid: at most"):
         worker.chat.ask(letter * AI.question_characters, PARSED, DAYS[0], DAYS[-1])
     assert worker.chat.pending() == []

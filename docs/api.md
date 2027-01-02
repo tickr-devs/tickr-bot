@@ -474,7 +474,7 @@ deflated: a day's `/symbols` or `/flow` is a few MB of JSON that deflates about 
 
 Reads served: every GET route but `/` and `/app-support`. Writes served: every command route,
 `/commands/start-bot`, `/commands/challenge`, `/lab/replay`, `/backtest/run` and
-`/backtest/sets` (POST, DELETE),
+`/backtest/sets` (POST, DELETE), `/backtest/ai` (POST, DELETE), `/backtest/ai/stop`,
 `/settings/validate`, `/settings/apply`, `/settings/rollback` (POST) and `/alerts/routing` (PUT).
 Sign-in, refresh, sign-out, pairing and push tokens stay HTTP, and so does `GET /live-activity`
 (the iPhone reads it while it leaves the front). On the remote port a served read or write sent
@@ -598,8 +598,8 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/journal` | `200` `journal-v1`: the latest `[api] journal_rows` rows of the bot's journal with their numbers (read-only; see GET /journal below). |
 | GET | `/lab/replay` | `200` `lab-replay-v1`: the Lab's latest SIMULATED replay of a strategy version (and the one compared with it) over the last sessions of fetched data or one day, plus the versions and days a run may ask for (see Lab replay below). |
 | POST | `/lab/replay` | Body `{}` or `{"version", "compare", "day"}` (any of them). Starts that replay: `202` `lab-replay-v1` (state `running`), or `409 conflict` with the cause it cannot start now. Not a bot command: nothing goes to the inbox. |
-| GET | `/backtest`, `/backtest/run`, `/backtest/trades`, `/backtest/day`, `/backtest/stock` | `200`: the backtest of rules, SIMULATED (see Backtest of rules below). |
-| POST, DELETE | `/backtest/run`, `/backtest/sets` | Starts or cancels a calculation; saves, replaces or deletes a set of rules. Not a bot command: nothing goes to the inbox. |
+| GET | `/backtest`, `/backtest/run`, `/backtest/trades`, `/backtest/day`, `/backtest/stock`, `/backtest/ai` | `200`: the backtest of rules, SIMULATED (see Backtest of rules below). |
+| POST, DELETE | `/backtest/run`, `/backtest/sets`, `/backtest/ai` | Starts or cancels a calculation; saves, replaces or deletes a set of rules; asks the AI or starts a new chat. Not a bot command: nothing goes to the inbox. |
 | GET | `/trades/whatif?date=<YYYY-MM-DD>&symbol=<ticker>&version=<folder>` | `200` `trade-whatif-v1`: what strategy folder `version` would have done on that symbol and day, SIMULATED from the captured bars (see Another version on one trade below). `409 conflict` during the bot's trading day (pre-market open to extended close). |
 | GET | `/explain?symbol=<ticker>` | `200` `explain-v1`: the latest decision of the active strategy recorded today for one symbol, with every check. `404 not_found` when none is recorded today. |
 | GET | `/observers?date=<YYYY-MM-DD>` | `200` `observers-v1`: every configured observer with its recorded decisions of that date (default today), oldest first, its simulated day result and simulated trades. |
@@ -2044,6 +2044,10 @@ What a set of rules would have bought and sold on past days of the whole market
 | GET | `/backtest/stock?day=&symbol=[&key=]` | `backtest-stock-v1`: bars, lines, trades, the rules on the minute of the signal, and when each rule held |
 | POST | `/backtest/sets` | Body `{"title", "about", "from_ai", "rules"}`, and `"id"` with `"saved_at"` to replace a set; `200` `backtest-v1` |
 | DELETE | `/backtest/sets?id=` | `200` `backtest-v1` without it |
+| GET | `/backtest/ai` | `backtest-ai-v1`: the chat with the AI, one for all devices, and why it answers no question now |
+| POST | `/backtest/ai` | Body `{"question", "rules", "from", "to"}`, and `"day"` with `"symbol"` for the stock on the screen; `202` `backtest-ai-v1` |
+| POST | `/backtest/ai/stop` | Body `{}`. Ends the question being answered |
+| DELETE | `/backtest/ai` | Starts a new chat |
 
 - A rule's `value` is text in the unit of its limit: plain digits, `HH:MM` New York, or `true` for a
   flag. A rule that is off is left out. A value outside its limits is `400`, never adjusted.
@@ -2056,6 +2060,11 @@ What a set of rules would have bought and sold on past days of the whole market
   the settings files of the backtest cannot be used; `404` for a day, stock, set or `key` that is
   not there. Kept results are a cache: a `key` can be gone, and the same rules sent again bring it
   back.
+- The AI is a process of its own (`python -m tickr.backtest rules-assistant`), because the API never
+  holds its key. A question is answered while the chat is read again and again: `state` `working`,
+  `text` and `steps` grow. A proposal is saved with POST `/backtest/sets` and `from_ai` true.
+  `409` while another question is open or when nothing answers (`cause`). `renewable`: whether a new
+  chat can be started now.
 
 ### GET and POST /lab/replay (simulated, never the bot)
 

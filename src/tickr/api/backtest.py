@@ -52,12 +52,18 @@ from tickr.backtest.rules.book import (
     plain,
     rules_as_mapping,
 )
+from tickr.backtest.rules.chat import Answer, Brief, Chat, Proposal
 from tickr.backtest.rules.engine import DayResult, Trade
 from tickr.backtest.rules.hours import trading_until
 from tickr.backtest.rules.lines import Condition, Lines, conditions
 from tickr.backtest.rules.results import Summary, summarise
 from tickr.backtest.rules.sets import SavedSets
-from tickr.backtest.rules.settings import MINUTES_PER_HOUR, RunSettings, load_settings
+from tickr.backtest.rules.settings import (
+    MINUTES_PER_HOUR,
+    AiSettings,
+    RunSettings,
+    load_settings,
+)
 from tickr.backtest.rules.store import KEY, ResultStore, rules_key
 from tickr.calendar import NEW_YORK, CalendarRefused
 from tickr.config import Config, beside, credential_variables, environ_without
@@ -83,6 +89,7 @@ class BacktestSettings:
     folder: Path
     calendar: Path
     runs: RunSettings
+    ai: AiSettings
     book: RuleBook
     scrub: frozenset[str]  # NAMES of the credential variables the child never gets
 
@@ -94,12 +101,13 @@ class BacktestSettings:
             raise BacktestUnavailable(NO_CONFIG)
         path = config_path.resolve()
         try:
-            runs = load_settings(beside(path, None, "backtest.toml")).runs
+            loaded = load_settings(beside(path, None, "backtest.toml"))
+            runs = loaded.runs
             book = load_book(beside(path, None, "backtest-rules.toml"))
         except BacktestRefused as exc:
             raise BacktestUnavailable(safe_cause(exc)) from exc
         return cls(path, cfg.root, cfg.root / cfg.run.data_dir / cfg.api.backtest_dir,
-                   (cfg.root / cfg.session.calendar_file).parent, runs, book,
+                   (cfg.root / cfg.session.calendar_file).parent, runs, loaded.ai, book,
                    credential_variables(cfg))
 
 
@@ -189,6 +197,8 @@ class Backtest:
         self.days_folder = settings.folder / BACKTEST_DAYS
         self.store = ResultStore(settings.folder / "results", settings.runs.results_mb)
         self.sets = SavedSets(settings.folder / "sets.json", settings.book, settings.runs)
+        self.chat = Chat(settings.folder, settings.ai,
+                         settings.runs.backtest_request_bytes, settings.book)
         self._lock = threading.Lock()
         self._running: _Run | None = None
         self._failed: dict[str, str] = {}
@@ -255,6 +265,56 @@ class Backtest:
     def delete(self, set_id: str) -> api.BacktestV1:
         self.sets.delete(set_id)
         return self.state()
+
+    # ------------------------------------------------------------ the AI
+
+    def ai(self) -> api.BacktestAiV1:
+        cause, ai = self.chat.cause(), self.settings.ai
+        if cause is None and self.available_at() is not None:
+            cause = "trading_day"
+        return api.BacktestAiV1(
+            cause, self.chat.renewable(), tuple(self._answer(a) for a in self.chat.shown()),
+            ai.question_characters, ai.worked_percent, ai.ai_min_days)
+
+    def ask(self, text: str, words: Iterable[tuple[str, str, str]], first: date, last: date,
+            day: date | None, symbol: str | None) -> api.BacktestAiV1:
+        """Hands the question to the assistant's process, which has the key (rules/chat.py)."""
+        self._refuse_in_session()
+        with self._lock:
+            self.chat.ask(text, parse_words(words, self.settings.book), first, last, day, symbol)
+        return self.ai()
+
+    def stop_answer(self) -> api.BacktestAiV1:
+        self.chat.stop()
+        return self.ai()
+
+    def new_chat(self) -> api.BacktestAiV1:
+        self.chat.clear()
+        return self.ai()
+
+    def _kept_rules(self, raw: dict[str, Any]) -> tuple[api.BacktestRuleV1, ...]:
+        """Rules the chat holds; none when they are outside today's limits."""
+        try:
+            return _rules(parse_rules(raw, self.settings.book), self.settings.book)
+        except BacktestRefused:
+            return ()
+
+    def _answer(self, a: Answer) -> api.BacktestAnswerV1:
+        def brief(b: Brief) -> api.BacktestBriefV1:
+            return api.BacktestBriefV1(b.days, b.buys, _money(b.net_usd),
+                                       _money(b.without_best_usd))
+
+        def proposal(p: Proposal) -> api.BacktestProposalV1:
+            return api.BacktestProposalV1(
+                p.title, p.about, self._kept_rules(p.rules), p.tried,
+                *map(brief, (p.worked, p.worked_now, p.fresh, p.fresh_now)),
+                api.BacktestVerdict(p.verdict))
+
+        return api.BacktestAnswerV1(
+            a.id, datetime.fromisoformat(a.asked_at), a.question, self._kept_rules(a.rules),
+            api.BacktestAnswerState(a.state), a.cause, a.text,
+            tuple(api.BacktestAnswerStepV1(api.BacktestAiStep(s.kind), s.count, s.done)
+                  for s in a.steps), tuple(map(proposal, a.proposals)))
 
     # ------------------------------------------------------------ runs
 

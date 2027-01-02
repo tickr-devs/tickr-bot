@@ -566,6 +566,39 @@
   "authorization_missing": [
    []
   ],
+  "backtest_ai_busy": [
+   []
+  ],
+  "backtest_ai_day_money": [
+   []
+  ],
+  "backtest_ai_declined": [
+   []
+  ],
+  "backtest_ai_failed": [
+   []
+  ],
+  "backtest_ai_off": [
+   []
+  ],
+  "backtest_ai_question_money": [
+   []
+  ],
+  "backtest_ai_question_time": [
+   []
+  ],
+  "backtest_ai_silent": [
+   []
+  ],
+  "backtest_ai_too_long": [
+   []
+  ],
+  "backtest_ai_trading_day": [
+   []
+  ],
+  "backtest_ai_unreachable": [
+   []
+  ],
   "backtest_cannot_start": [
    [
     "error"
@@ -582,6 +615,11 @@
    ]
   ],
   "backtest_day_unreadable": [
+   [
+    "detail"
+   ]
+  ],
+  "backtest_question_invalid": [
    [
     "detail"
    ]

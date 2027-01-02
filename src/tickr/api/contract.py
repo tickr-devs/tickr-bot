@@ -2983,6 +2983,97 @@ class BacktestTradeV1:
     stops: tuple[BacktestStopV1, ...]
 
 
+class BacktestAnswerState(StrEnum):
+    WORKING = "working"
+    DONE = "done"  # with a `cause`: a limit ended the work early
+    STOPPED = "stopped"
+    FAILED = "failed"  # `cause` says why
+
+
+class BacktestAiStep(StrEnum):
+    TRY_RULES = "try_rules"
+    SEE_TRADES = "see_trades"
+    SEE_STOCK = "see_stock"
+    PROPOSE_RULES = "propose_rules"
+
+
+class BacktestVerdict(StrEnum):
+    """What the fresh days say of proposed rules."""
+
+    NO_BUYS = "no_buys"
+    LOSES = "loses"
+    LUCKY = "lucky"  # in plus only through the best trades
+    WORSE = "worse"  # in plus, below the rules on the screen
+    BETTER = "better"
+
+
+@dataclass(frozen=True)
+class BacktestAnswerStepV1:
+    """What the AI did. `count`: variants calculated so far, 0 for the other steps."""
+
+    step: BacktestAiStep
+    count: int
+    done: bool
+
+
+@dataclass(frozen=True)
+class BacktestBriefV1:
+    days: int
+    buys: int
+    net_usd: Decimal
+    without_best_usd: Decimal  # without the best trades, as in the summary of a run
+
+
+@dataclass(frozen=True)
+class BacktestProposalV1:
+    """Rules the AI proposes. `worked`: on the days it worked with, `fresh`: on the last days of
+    the period, which it never sees; each beside the rules that were on the screen. `tried`:
+    variants calculated before it, since the best of many looks better than it is."""
+
+    title: str
+    about: str
+    rules: tuple[BacktestRuleV1, ...]
+    tried: int
+    worked: BacktestBriefV1
+    worked_now: BacktestBriefV1
+    fresh: BacktestBriefV1
+    fresh_now: BacktestBriefV1
+    verdict: BacktestVerdict
+
+
+@dataclass(frozen=True)
+class BacktestAnswerV1:
+    """One question and its answer so far. `rules`: those on the screen when it was asked."""
+
+    id: str
+    asked_at: datetime
+    question: str
+    rules: tuple[BacktestRuleV1, ...]
+    state: BacktestAnswerState
+    cause: str | None
+    text: str
+    steps: tuple[BacktestAnswerStepV1, ...]
+    proposals: tuple[BacktestProposalV1, ...]
+    cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
+
+
+@dataclass(frozen=True)
+class BacktestAiV1:
+    """GET /backtest/ai: the chat with the AI, one for all devices, oldest first. `cause`: why
+    no question is answered now, null when one would be. `renewable`: a new chat can be started,
+    which is also the way out of a chat that cannot be read. The AI works with the first
+    `worked_percent` of the days of a question and needs `min_days` of them to try rules."""
+
+    cause: str | None
+    renewable: bool
+    answers: tuple[BacktestAnswerV1, ...]
+    question_characters: int
+    worked_percent: int
+    min_days: int
+    api_version: int = _const(API_VERSION)
+    cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
+
+
 class BacktestOrder(StrEnum):
     TIME = "time"
     BEST = "best"
@@ -4446,6 +4537,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "backtest-trades-v1": BacktestTradesV1,
     "backtest-day-v1": BacktestDayV1,
     "backtest-stock-v1": BacktestStockV1,
+    "backtest-ai-v1": BacktestAiV1,
     "trade-whatif-v1": TradeWhatIfV1,
     "explain-v1": ExplainV1,
     "observers-v1": ObserversV1,
